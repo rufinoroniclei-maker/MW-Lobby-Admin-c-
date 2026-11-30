@@ -1,3 +1,4 @@
+
 [README.md](https://github.com/user-attachments/files/35586007/README.md)
 # MW Lobby Admin Roni — C++ / Windows
 
@@ -7,12 +8,13 @@ Aplicativo Windows x64 em C++17, Qt 6 Widgets e Npcap para observar tráfego UDP
 
 - Interface gráfica Qt 6 com tabela, pesquisa e painel de atividade.
 - Captura de pacotes UDP IPv4 Ethernet usando Npcap.
+- Tentativa de identificação automática de nickname procurando tokens ASCII imprimíveis nos payloads UDP.
 - Exportação da lista observada para CSV.
 - Criação/remoção de regras de bloqueio de entrada e saída no Firewall do Windows para o IP selecionado.
 
 ## Limitações importantes
 
-- A identificação de nickname é **heurística**: o formato do payload do jogo pode ser binário, criptografado ou não conter nickname. Portanto, o campo não é uma identificação garantida de jogador.
+- A identificação de nickname é **heurística**: o programa procura sequências ASCII plausíveis nos payloads UDP e mantém o último nome encontrado para aquele IP/porta. O protocolo pode transportar dados binários, comprimidos ou criptografados, ou não incluir nickname nesses pacotes. Portanto, pode não encontrar nomes ou sugerir um texto que não seja nickname. Para uma identificação confiável, precisamos validar a lógica com uma captura PCAP de uma partida real e, se necessário, conhecer o formato do protocolo.
 - A captura seleciona a primeira interface Npcap disponível. Em computadores com várias interfaces, isso pode não ser a interface usada pelo jogo.
 - A captura atual trata Ethernet IPv4 e uma VLAN; não trata IPv6, loopback Npcap nem todos os encapsulamentos.
 - O programa não injeta, altera ou interrompe pacotes do jogo.
