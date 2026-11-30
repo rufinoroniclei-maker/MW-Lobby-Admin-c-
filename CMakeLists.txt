@@ -3,6 +3,8 @@ project(MW_Lobby_Admin_Roni VERSION 1.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTOUIC ON)
 set(CMAKE_AUTORCC ON)
@@ -16,7 +18,10 @@ qt_add_executable(MW-Lobby-Admin-Roni
     src/main.cpp
 )
 
-target_include_directories(MW-Lobby-Admin-Roni PRIVATE "${NPCAP_INCLUDE_DIR}")
+target_include_directories(MW-Lobby-Admin-Roni PRIVATE
+    "${NPCAP_INCLUDE_DIR}"
+)
+
 target_link_libraries(MW-Lobby-Admin-Roni PRIVATE
     Qt6::Widgets
     "${NPCAP_LIBRARY}"
