@@ -45,6 +45,54 @@ bool isTargetPort(quint16 p) {
     return p == 28960 || (p >= 27014 && p <= 27016);
 }
 
+// Heurística conservadora: procura tokens ASCII imprimíveis no payload UDP.
+// Não descriptografa nem interpreta estruturas binárias específicas do protocolo MW3.
+QString extractNickname(const u_char* payload, int length) {
+    if (!payload || length <= 0) return {};
+
+    QByteArray printable;
+    printable.reserve(length);
+    for (int i = 0; i < length; ++i) {
+        const unsigned char ch = payload[i];
+        printable.append((ch >= 0x20 && ch <= 0x7e) ? char(ch) : ' ');
+    }
+
+    static const QRegularExpression tokenRx(QString::fromLatin1(R"([A-Za-z][A-Za-z0-9_\-\[\]{}^~]{2,15})"));
+    static const QSet<QString> ignored = {
+        QStringLiteral("userinfo"), QStringLiteral("connect"), QStringLiteral("challenge"),
+        QStringLiteral("response"), QStringLiteral("heartbeat"), QStringLiteral("disconnect"),
+        QStringLiteral("unknown"), QStringLiteral("player"), QStringLiteral("client"),
+        QStringLiteral("server"), QStringLiteral("protocol"), QStringLiteral("localhost")
+    };
+
+    const QString text = QString::fromLatin1(printable);
+    QRegularExpressionMatchIterator it = tokenRx.globalMatch(text);
+    QString best;
+    int bestScore = -1;
+    while (it.hasNext()) {
+        const QString candidate = it.next().captured(0);
+        const QString lower = candidate.toLower();
+        if (ignored.contains(lower)) continue;
+
+        bool hasLetter = false;
+        bool hasDigit = false;
+        for (const QChar c : candidate) {
+            hasLetter |= c.isLetter();
+            hasDigit |= c.isDigit();
+        }
+        if (!hasLetter) continue;
+
+        // Favorece nomes com mistura de letras/números e evita palavras longas comuns.
+        int score = 1;
+        if (hasDigit) score += 2;
+        if (candidate.contains('_') || candidate.contains('-') || candidate.contains('[')) score += 1;
+        if (candidate.size() >= 4 && candidate.size() <= 12) score += 1;
+        if (candidate == candidate.toUpper() || candidate == candidate.toLower()) score -= 1;
+        if (score > bestScore) { bestScore = score; best = candidate; }
+    }
+    return best;
+}
+
 QString quoteForNetsh(const QString& s) {
     QString v = s;
     v.replace('"', "");
@@ -215,25 +263,39 @@ private:
         if (!isTargetPort(srcPort) && !isTargetPort(dstPort)) return;
         const QString srcIp = ipv4String(ip + 12);
         const QString dstIp = ipv4String(ip + 16);
-        const QString remoteIp = srcIp;
-        const QString port = QString::number(srcPort);
+        // O IP remoto fica no lado que usa a porta de jogo; isso também trata pacotes de saída.
+        const bool sourceIsGamePort = isTargetPort(srcPort);
+        const QString remoteIp = sourceIsGamePort ? srcIp : dstIp;
+        const quint16 remotePort = sourceIsGamePort ? srcPort : dstPort;
+        const quint16 udpLength = (quint16(udp[4]) << 8) | udp[5];
+        const quint16 ipTotalLength = (quint16(ip[2]) << 8) | ip[3];
+        if (udpLength < 8 || ipTotalLength < ipHeaderLen + 8) return;
+        const int capturedPayload = int(h->caplen) - (offset + ipHeaderLen + 8);
+        const int declaredPayload = qMin(int(udpLength - 8), int(ipTotalLength - ipHeaderLen - 8));
+        const int payloadLength = qMin(capturedPayload, declaredPayload);
+        const QString nickname = extractNickname(udp + 8, payloadLength);
+        const QString port = QString::number(remotePort);
         const QString time = QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss");
         if (!self) return;
-        QMetaObject::invokeMethod(self, [self, remoteIp, port, time] {
+        QMetaObject::invokeMethod(self, [self, remoteIp, port, nickname, time] {
             if (!self) return;
-            self->upsertRow(remoteIp, port, time);
+            self->upsertRow(remoteIp, port, nickname, time);
         }, Qt::QueuedConnection);
         Q_UNUSED(dstIp);
     }
 
-    void upsertRow(const QString& ip, const QString& port, const QString& time) {
+    void upsertRow(const QString& ip, const QString& port, const QString& nickname, const QString& time) {
         int row = -1;
         for (int i = 0; i < table_->rowCount(); ++i) {
             if (table_->item(i, 0)->text() == ip && table_->item(i, 1)->text() == port) { row = i; break; }
         }
         if (row < 0) { row = table_->rowCount(); table_->insertRow(row); }
         const QString status = blocked_.contains(ip) ? "Bloqueado" : "Observado";
-        const QString values[] = {ip, port, "Desconhecido", status, time};
+        QString shownNickname = nickname;
+        if (shownNickname.isEmpty()) {
+            shownNickname = (row >= 0 && table_->item(row, 2)) ? table_->item(row, 2)->text() : QStringLiteral("Desconhecido");
+        }
+        const QString values[] = {ip, port, shownNickname, status, time};
         for (int c = 0; c < 5; ++c) {
             if (!table_->item(row, c)) table_->setItem(row, c, new QTableWidgetItem());
             table_->item(row, c)->setText(values[c]);
