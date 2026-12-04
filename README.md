@@ -1,47 +1,38 @@
-[README.md](https://github.com/user-attachments/files/35893774/README.md)
+[README.md](https://github.com/user-attachments/files/35894509/README.md)
 # MW Lobby Admin Roni — C++ / Windows
 
-Captura endpoints UDP do MW2 (portas 28960 / 27014–27016), extrai **nicks reais** de pacotes `partystate` e inclui Force Host externo com pattern scan.
+Captura UDP (28960 / 27014–27016), nicks via **partystate**, Force Host externo com **pattern scan + resolução RIP** de globais (dvar*).
 
-## Captura de nicks (partystate)
+## Force Host 64-bit (Steam vanilla)
 
-Método baseado na engenharia reversa pública e no comportamento do `MW2sa.exe`:
+Offsets absolutos antigos (ex. `133A5A4`) **não funcionam** no `iw4mp.exe` x64.
 
-- Escuta UDP nas portas do jogo (Npcap/Npcap)
-- Detecta payloads de party / `partystate` (marcadores OOB, strings e heurística de estrutura)
-- Extrai nomes no layout documentado:
-  - `playerID` (1 byte) + padding (3) + `playerName` null-terminated
-  - Remove códigos de cor do motor (`^0`…`^9`)
-- Preenche a coluna **Nick** na tabela (e no CSV)
+### AOBs recomendados (analisados nos bins)
 
-Os nicks só aparecem quando o tráfego de lobby/party carrega `partystate` (ao entrar em lobby, atualizar party, etc.). Até lá a coluna mostra `-`.
-
-## Force Host
-
-- Offset manual (legado 32-bit; inválido no Steam vanilla 64-bit pós-set/2026)
-- **Pattern scan (AOB)** no módulo principal do `iw4mp.exe`
-- Opção `ptr+12` (lógica clássica)
-
-## Outros
-
-- Bloqueio de IP no Firewall do Windows
-- Exportação CSV (inclui Nick)
-
-## Compilação
-
-Qt 6 Widgets, Npcap SDK, CMake, VS 2022 x64.
-
-```powershell
-cmake -S . -B build -G Ninja `
-  -DNPCAP_INCLUDE_DIR="C:\NpcapSDK\Include" `
-  -DNPCAP_LIBRARY="C:\NpcapSDK\Lib\x64\wpcap.lib" `
-  -DPACKET_LIBRARY="C:\NpcapSDK\Lib\x64\Packet.lib"
-
-cmake --build build --config Release
+**MW2 (`iw4mp.exe`) — xblive_hostingprivateparty:**
+```
+45 33 C0 48 8D 0D ?? ?? ?? ?? 33 D2 E8 ?? ?? ?? ?? 4C 8D 0D
 ```
 
-Execute como Administrador para captura e firewall.
+**MW3 (`iw5mp.exe`) — xblive_hostingprivateparty:**
+```
+45 33 C0 48 8D 0D ?? ?? ?? ?? 33 D2 E8 ?? ?? ?? ?? 4C 8D 0D
+```
+(mesmo formato; o scan resolve o global em runtime)
 
-## Aviso
+### O que o scan faz agora
 
-Uso apenas em redes/dispositivos que você administra. Manipular memória ou automatizar ações em jogos online pode violar os termos de serviço.
+1. Localiza o AOB no módulo principal  
+2. Procura `mov [rip+disp], rax` (`48 89 05`) na vizinhança  
+3. Resolve o **VA do global** (ponteiro de dvar)  
+4. Preenche o offset manual e usa esse alvo no Force Host  
+
+Marque **ptr+12** só se estiver na lógica clássica de ponteiro de party; para global de dvar, teste também **desmarcado** (escrita direta).
+
+## Nicks
+
+Extraídos de payloads `partystate` (método MW2sa / RE pública).
+
+## Build
+
+Qt 6 + Npcap SDK + CMake, x64. Execute como Administrador.
