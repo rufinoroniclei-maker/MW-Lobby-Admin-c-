@@ -418,6 +418,66 @@ uintptr_t scanMainModule(DWORD pid, const std::vector<int>& pattern) {
     return found;
 }
 
+// Após achar AOB no .text, procura mov [rip+disp], rax (48 89 05 xx xx xx xx)
+// e resolve o VA do global (típico ponteiro de dvar no IW).
+struct ResolvedGlobal {
+    uintptr_t instructionVa = 0;
+    uintptr_t globalVa = 0;
+};
+
+std::vector<ResolvedGlobal> resolveRipGlobalsNear(
+    DWORD pid, uintptr_t hitVa, size_t windowBefore = 64, size_t windowAfter = 128)
+{
+    std::vector<ResolvedGlobal> out;
+    if (pid == 0 || hitVa == 0)
+        return out;
+
+    HANDLE h = OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, FALSE, pid);
+    if (!h)
+        return out;
+
+    const uintptr_t start = hitVa > windowBefore ? hitVa - windowBefore : hitVa;
+    const size_t total = windowBefore + windowAfter;
+    std::vector<uint8_t> buf(total);
+    SIZE_T got = 0;
+    if (!ReadProcessMemory(h, reinterpret_cast<LPCVOID>(start),
+                           buf.data(), total, &got) || got < 7) {
+        CloseHandle(h);
+        return out;
+    }
+    CloseHandle(h);
+
+    for (size_t i = 0; i + 7 <= got; ++i) {
+        // 48 89 05 disp32  => mov qword ptr [rip+disp], rax
+        if (buf[i] == 0x48 && buf[i + 1] == 0x89 && buf[i + 2] == 0x05) {
+            const int32_t disp = *reinterpret_cast<const int32_t*>(&buf[i + 3]);
+            const uintptr_t instrVa = start + i;
+            const uintptr_t nextVa = instrVa + 7;
+            const uintptr_t globalVa = nextVa + static_cast<int64_t>(disp);
+            out.push_back({instrVa, globalVa});
+        }
+    }
+    return out;
+}
+
+// Lê ponteiro de 8 bytes no processo (dvar* em global)
+bool readProcessPointer(DWORD pid, uintptr_t address, uintptr_t* out) {
+    if (pid == 0 || !out)
+        return false;
+    HANDLE h = OpenProcess(PROCESS_VM_READ | PROCESS_VM_OPERATION, FALSE, pid);
+    if (!h)
+        return false;
+    SIZE_T read = 0;
+    uint64_t val = 0;
+    const BOOL ok = ReadProcessMemory(h, reinterpret_cast<LPCVOID>(address),
+                                      &val, sizeof(val), &read);
+    CloseHandle(h);
+    if (!ok || read != sizeof(val))
+        return false;
+    *out = static_cast<uintptr_t>(val);
+    return true;
+}
+
 }  // namespace
 
 class MainWindow final : public QMainWindow {
@@ -492,7 +552,7 @@ public:
         auto* row2 = new QHBoxLayout();
         row2->addWidget(new QLabel("Pattern (AOB):"));
         patternEdit_ = new QLineEdit();
-        patternEdit_->setPlaceholderText("ex: 48 8B 05 ?? ?? ?? ?? 48 85 C0");
+        patternEdit_->setPlaceholderText("MW2 64-bit: 45 33 C0 48 8D 0D ?? ?? ?? ?? 33 D2 E8 ?? ?? ?? ?? 4C 8D 0D");
         row2->addWidget(patternEdit_, 1);
         scanButton_ = new QPushButton("Escanear pattern");
         row2->addWidget(scanButton_);
@@ -970,10 +1030,41 @@ private:
                     .arg(pid).arg(is64 ? "64" : "32"));
             return;
         }
-        resolvedAddress_ = found;
+
+        // Resolve mov [rip+disp], rax próximos ao hit → globais (dvar*)
+        const auto globals = resolveRipGlobalsNear(pid, found);
+        QStringList globalLines;
+        uintptr_t chosen = found;
+        if (!globals.empty()) {
+            chosen = globals.front().globalVa;
+            for (const auto& g : globals) {
+                uintptr_t pointed = 0;
+                QString ptrInfo;
+                if (readProcessPointer(pid, g.globalVa, &pointed) && pointed != 0)
+                    ptrInfo = QString(" -> *0x%1").arg(pointed, 0, 16);
+                globalLines << QString("  global 0x%1%2")
+                                   .arg(g.globalVa, 0, 16)
+                                   .arg(ptrInfo);
+            }
+            offsetEdit_->setText(QString::number(chosen, 16));
+        }
+
+        resolvedAddress_ = chosen;
         forceHostStatus_->setText(
-            QString("PID %1 | %2-bit | pattern em 0x%3")
-                .arg(pid).arg(is64 ? "64" : "32").arg(found, 0, 16));
+            QString("PID %1 | %2-bit | hit 0x%3 | alvo 0x%4")
+                .arg(pid).arg(is64 ? "64" : "32")
+                .arg(found, 0, 16).arg(chosen, 0, 16));
+
+        QString msg = QString("Pattern em 0x%1.\n").arg(found, 0, 16);
+        if (globalLines.isEmpty()) {
+            msg += "Nenhum mov [rip+disp] próximo — usando endereço do pattern.";
+        } else {
+            msg += QString("Globais RIP resolvidos (%1):\n").arg(globals.size());
+            msg += globalLines.join("\n");
+            msg += "\n\nOffset manual = primeiro global. Force Host usa esse alvo.";
+        }
+        status_->setText(QString("Scan OK — alvo 0x%1").arg(chosen, 0, 16));
+        QMessageBox::information(this, "Pattern scan", msg);
     }
 
     void startForceHost() {
