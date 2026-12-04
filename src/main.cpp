@@ -146,56 +146,69 @@ std::optional<QString> readCString(const u_char* data, int len, int offset, int 
 // pelo filtro de porta do jogo (heurística usada por tools externos).
 QStringList extractNicksFromPayload(const u_char* payload, int payloadLen) {
     QStringList found;
-    if (!payload || payloadLen < 8)
+    if (!payload || payloadLen < 4)
         return found;
 
     QSet<QString> unique;
 
-    // 1) Caminho estruturado: id (1) + 3 bytes + nome
-    for (int i = 0; i + 6 < payloadLen; ++i) {
-        // nome começa em i+4
-        auto name = readCString(payload, payloadLen, i + 4, 32);
-        if (!name)
+    auto consider = [&](const QString& raw) {
+        const QString s = stripColorCodes(raw);
+        if (!isPlausibleNick(s))
+            return;
+        // rejeita strings que são claramente protocolo
+        const QString low = s.toLower();
+        if (low.contains("partystate") || low.contains("memberjoin") ||
+            low.startsWith("steam_") || low == "host" || low == "go" ||
+            low == "notpresent" || low == "endlobby")
+            return;
+        if (!unique.contains(s)) {
+            unique.insert(s);
+            found.append(s);
+        }
+    };
+
+    // A) Varredura de C-strings (UTF-8 / Latin1)
+    for (int i = 0; i < payloadLen; ++i) {
+        // começa em byte imprimível
+        if (payload[i] < 0x20 || payload[i] >= 0x7f)
             continue;
-
-        // heurística: byte em i costuma ser um índice pequeno (0..17) ou flag
-        const u_char maybeId = payload[i];
-        const bool idLooksOk = (maybeId <= 32);
-
-        // após o nome null-term, frequentemente há campos fixos (steamID etc.)
-        // não obrigamos, só preferimos
-        if (idLooksOk) {
-            if (!unique.contains(*name)) {
-                unique.insert(*name);
-                found.append(*name);
-            }
-            // pula o nome para não reprocessar
-            i += 4 + name->toUtf8().size();
+        int end = i;
+        while (end < payloadLen && end - i < 32 &&
+               payload[end] >= 0x20 && payload[end] < 0x7f)
+            ++end;
+        // precisa terminar em null ou fim de trecho "nome-like"
+        const bool nullTerm = (end < payloadLen && payload[end] == 0);
+        const int n = end - i;
+        if (n >= 2 && n <= 32 && nullTerm) {
+            QString s = QString::fromUtf8(reinterpret_cast<const char*>(payload + i), n);
+            if (s.contains(QChar::ReplacementCharacter))
+                s = QString::fromLatin1(reinterpret_cast<const char*>(payload + i), n);
+            consider(s);
+        }
+        // estrutura AlicanC: [id][3 pad][name\0] — tenta name em i+4 se i parece id
+        if (i + 6 < payloadLen && payload[i] <= 20) {
+            auto name = readCString(payload, payloadLen, i + 4, 32);
+            if (name)
+                consider(*name);
         }
     }
 
-    // 2) Fallback: qualquer C-string plausível no payload (útil em fragmentos)
-    if (found.isEmpty()) {
-        for (int i = 0; i < payloadLen; ++i) {
+    // B) Após marcador OOB FF FF FF FF + texto
+    if (payloadLen >= 8 &&
+        payload[0] == 0xFF && payload[1] == 0xFF &&
+        payload[2] == 0xFF && payload[3] == 0xFF) {
+        for (int i = 4; i < payloadLen; ++i) {
             auto name = readCString(payload, payloadLen, i, 32);
-            if (!name)
-                continue;
-            if (!unique.contains(*name)) {
-                unique.insert(*name);
-                found.append(*name);
-            }
-            i += name->toUtf8().size(); // avança
+            if (name)
+                consider(*name);
         }
     }
 
-    // Limita para não poluir a UI
-    while (found.size() > 8)
+    while (found.size() > 12)
         found.removeLast();
-
     return found;
 }
 
-// Detecta se o payload parece partystate / party related (marcadores conhecidos)
 bool looksLikePartyPayload(const u_char* payload, int payloadLen) {
     if (!payload || payloadLen < 12)
         return false;
@@ -333,19 +346,39 @@ bool readProcessUInt64(DWORD pid, uintptr_t address, quint64* out) {
 
 std::vector<int> parsePattern(const QString& patternText) {
     std::vector<int> out;
-    const QStringList tokens = patternText.simplified().split(' ', Qt::SkipEmptyParts);
-    for (const QString& t : tokens) {
-        if (t == "??" || t == "?") {
+    // Aceita "45 33 C0 ??", "45 33 C0 ?? ??", e ignora lixo tipo "MW2" "64-bit:"
+    QString cleaned = patternText;
+    cleaned.replace(',', ' ');
+    cleaned.replace(':', ' '); // "64-bit:" vira tokens separados e são ignorados
+    const QStringList tokens = cleaned.simplified().split(' ', Qt::SkipEmptyParts);
+    for (const QString& t0 : tokens) {
+        QString t = t0.trimmed();
+        if (t.startsWith("0x") || t.startsWith("0X"))
+            t = t.mid(2);
+        if (t == "??" || t == "?" || t == "**") {
             out.push_back(-1);
             continue;
         }
+        // só bytes hex de 1-2 dígitos
+        if (t.size() > 2)
+            continue; // ignora palavras (MW2, bit, etc.)
         bool ok = false;
         const int v = t.toInt(&ok, 16);
         if (!ok || v < 0 || v > 255)
-            return {};
+            continue;
         out.push_back(v);
     }
     return out;
+}
+
+bool matchPatternAt(const uint8_t* data, size_t len, const std::vector<int>& pattern) {
+    if (len < pattern.size())
+        return false;
+    for (size_t j = 0; j < pattern.size(); ++j) {
+        if (pattern[j] >= 0 && data[j] != static_cast<uint8_t>(pattern[j]))
+            return false;
+    }
+    return true;
 }
 
 uintptr_t scanRegion(HANDLE hProcess, uintptr_t base, size_t size,
@@ -353,7 +386,7 @@ uintptr_t scanRegion(HANDLE hProcess, uintptr_t base, size_t size,
     if (pattern.empty() || size < pattern.size())
         return 0;
 
-    constexpr size_t kChunk = 64 * 1024;
+    constexpr size_t kChunk = 256 * 1024;
     std::vector<uint8_t> buffer(kChunk + pattern.size());
 
     size_t offset = 0;
@@ -371,14 +404,7 @@ uintptr_t scanRegion(HANDLE hProcess, uintptr_t base, size_t size,
         }
 
         for (size_t i = 0; i + pattern.size() <= bytesRead; ++i) {
-            bool match = true;
-            for (size_t j = 0; j < pattern.size(); ++j) {
-                if (pattern[j] >= 0 && buffer[i + j] != static_cast<uint8_t>(pattern[j])) {
-                    match = false;
-                    break;
-                }
-            }
-            if (match)
+            if (matchPatternAt(buffer.data() + i, bytesRead - i, pattern))
                 return base + offset + i;
         }
 
@@ -390,32 +416,76 @@ uintptr_t scanRegion(HANDLE hProcess, uintptr_t base, size_t size,
     return 0;
 }
 
-uintptr_t scanMainModule(DWORD pid, const std::vector<int>& pattern) {
+// Escaneia páginas committed/readable via VirtualQueryEx (mais confiável no 64-bit)
+uintptr_t scanProcessReadable(DWORD pid, const std::vector<int>& pattern,
+                              uintptr_t* moduleBaseOut = nullptr) {
     if (pid == 0 || pattern.empty())
         return 0;
 
     HANDLE h = OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, FALSE, pid);
     if (!h)
+        h = OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h)
         return 0;
 
+    uintptr_t moduleBase = 0;
+    size_t moduleSize = 0;
     HMODULE modules[1]{};
     DWORD needed = 0;
-    if (!EnumProcessModules(h, modules, sizeof(modules), &needed) || needed == 0) {
-        CloseHandle(h);
-        return 0;
+    if (EnumProcessModules(h, modules, sizeof(modules), &needed) && needed >= sizeof(HMODULE)) {
+        MODULEINFO mi{};
+        if (GetModuleInformation(h, modules[0], &mi, sizeof(mi))) {
+            moduleBase = reinterpret_cast<uintptr_t>(mi.lpBaseOfDll);
+            moduleSize = mi.SizeOfImage;
+        }
+    }
+    if (moduleBaseOut)
+        *moduleBaseOut = moduleBase;
+
+    // 1) tenta só o módulo principal (rápido)
+    if (moduleBase && moduleSize) {
+        const uintptr_t hit = scanRegion(h, moduleBase, moduleSize, pattern);
+        if (hit) {
+            CloseHandle(h);
+            return hit;
+        }
     }
 
-    MODULEINFO mi{};
-    if (!GetModuleInformation(h, modules[0], &mi, sizeof(mi))) {
-        CloseHandle(h);
-        return 0;
+    // 2) fallback: todas as regiões readable do processo
+    MEMORY_BASIC_INFORMATION mbi{};
+    uintptr_t addr = 0;
+    while (VirtualQueryEx(h, reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi))) {
+        const bool committed = (mbi.State == MEM_COMMIT);
+        const bool readable =
+            (mbi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_EXECUTE_READ |
+                            PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY | PAGE_WRITECOPY)) != 0
+            && (mbi.Protect & PAGE_GUARD) == 0
+            && (mbi.Protect & PAGE_NOACCESS) == 0;
+
+        if (committed && readable && mbi.RegionSize >= pattern.size()) {
+            const uintptr_t hit = scanRegion(
+                h,
+                reinterpret_cast<uintptr_t>(mbi.BaseAddress),
+                mbi.RegionSize,
+                pattern);
+            if (hit) {
+                CloseHandle(h);
+                return hit;
+            }
+        }
+
+        const uintptr_t next = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+        if (next <= addr)
+            break;
+        addr = next;
     }
 
-    const uintptr_t base = reinterpret_cast<uintptr_t>(mi.lpBaseOfDll);
-    const size_t size = mi.SizeOfImage;
-    const uintptr_t found = scanRegion(h, base, size, pattern);
     CloseHandle(h);
-    return found;
+    return 0;
+}
+
+uintptr_t scanMainModule(DWORD pid, const std::vector<int>& pattern) {
+    return scanProcessReadable(pid, pattern, nullptr);
 }
 
 // Após achar AOB no .text, procura mov [rip+disp], rax (48 89 05 xx xx xx xx)
@@ -552,6 +622,8 @@ public:
         auto* row2 = new QHBoxLayout();
         row2->addWidget(new QLabel("Pattern (AOB):"));
         patternEdit_ = new QLineEdit();
+        patternEdit_->setText(
+            "45 33 C0 48 8D 0D ?? ?? ?? ?? 33 D2 E8 ?? ?? ?? ?? 4C 8D 0D");
         patternEdit_->setPlaceholderText("MW2 64-bit: 45 33 C0 48 8D 0D ?? ?? ?? ?? 33 D2 E8 ?? ?? ?? ?? 4C 8D 0D");
         row2->addWidget(patternEdit_, 1);
         scanButton_ = new QPushButton("Escanear pattern");
@@ -770,17 +842,11 @@ private:
         const int udpPayloadLen = int(header->caplen) - udpPayloadOffset;
         QString extractedNick;
 
-        if (udpPayloadLen > 8) {
+        if (udpPayloadLen >= 8) {
             const u_char* payload = packet + udpPayloadOffset;
-            // Só tenta parse pesado em candidatos a party/partystate
-            // (ou sempre — o extractor já é conservador)
-            if (looksLikePartyPayload(payload, udpPayloadLen) || udpPayloadLen >= 48) {
-                const QStringList nicks = extractNicksFromPayload(payload, udpPayloadLen);
-                if (!nicks.isEmpty()) {
-                    // No tráfego observado, o primeiro nome útil costuma ser o do peer
-                    extractedNick = nicks.first();
-                }
-            }
+            const QStringList nicks = extractNicksFromPayload(payload, udpPayloadLen);
+            if (!nicks.isEmpty())
+                extractedNick = nicks.first();
         }
 
         const QString port = QString::number(remotePort);
@@ -1017,17 +1083,36 @@ private:
         }
         const std::vector<int> pattern = parsePattern(patText);
         if (pattern.empty()) {
-            QMessageBox::warning(this, "Scan", "Pattern inválido.");
+            QMessageBox::warning(
+                this, "Scan",
+                "Pattern inválido ou vazio.\n\n"
+                "Use só bytes hex e ??, por exemplo:\n"
+                "45 33 C0 48 8D 0D ?? ?? ?? ?? 33 D2 E8 ?? ?? ?? ?? 4C 8D 0D\n\n"
+                "Não deixe só o texto cinza do placeholder — o campo precisa ter valor.");
             return;
         }
+        forceHostStatus_->setText(
+            QString("PID %1 | %2-bit | escaneando %3 bytes...")
+                .arg(pid).arg(is64 ? "64" : "32").arg(pattern.size()));
         QApplication::setOverrideCursor(Qt::WaitCursor);
-        const uintptr_t found = scanMainModule(pid, pattern);
+        QApplication::processEvents();
+        uintptr_t modBase = 0;
+        const uintptr_t found = scanProcessReadable(pid, pattern, &modBase);
         QApplication::restoreOverrideCursor();
         if (found == 0) {
             resolvedAddress_ = 0;
             forceHostStatus_->setText(
-                QString("PID %1 | %2-bit | pattern NÃO encontrado")
-                    .arg(pid).arg(is64 ? "64" : "32"));
+                QString("PID %1 | %2-bit | pattern NÃO encontrado (%3 bytes)")
+                    .arg(pid).arg(is64 ? "64" : "32").arg(pattern.size()));
+            QMessageBox::warning(
+                this, "Scan",
+                QString("Pattern não encontrado.\n"
+                        "Bytes do pattern: %1\n"
+                        "Base do módulo: 0x%2\n\n"
+                        "Confirme que o jogo está aberto, o app está como Admin, "
+                        "e o AOB corresponde a este build.")
+                    .arg(pattern.size())
+                    .arg(modBase, 0, 16));
             return;
         }
 
