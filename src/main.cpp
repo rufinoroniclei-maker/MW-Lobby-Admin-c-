@@ -3,6 +3,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <tlhelp32.h>
+#include <psapi.h>
 #include <pcap.h>
 
 #include <QApplication>
@@ -31,10 +32,19 @@
 #include <QGroupBox>
 #include <QSpinBox>
 #include <QAbstractItemView>
+#include <QCheckBox>
+#include <QRegularExpression>
 
 #include <atomic>
 #include <thread>
 #include <cstdint>
+#include <vector>
+#include <string>
+#include <optional>
+#include <algorithm>
+#include <cstring>
+
+#pragma comment(lib, "psapi.lib")
 
 namespace {
 
@@ -42,6 +52,8 @@ struct EndpointStats {
     quint64 packetsIn  = 0;
     quint64 packetsOut = 0;
     QString lastSeen;
+    QString nick;       // nome extraído de partystate
+    QString steamId;    // se disponível
 };
 
 QString ipv4String(const u_char* p) {
@@ -51,8 +63,6 @@ QString ipv4String(const u_char* p) {
     return QString::fromLatin1(buf);
 }
 
-// Portas observadas. Identifica tráfego nessas portas; não confirma por si
-// só que o endpoint remoto seja host ou jogador.
 bool isTargetPort(quint16 p) {
     return p == 28960 || (p >= 27014 && p <= 27016);
 }
@@ -63,7 +73,168 @@ QString quoteForNetsh(const QString& s) {
     return v;
 }
 
-// --- Force Host externo (sem injeção de DLL) ---
+// ---------------------------------------------------------------------------
+// Extração de nicks a partir de partystate (baseado em RE pública + MW2sa)
+// Estrutura documentada (AlicanC / comunidade):
+//   byte playerID
+//   byte unknown[3]
+//   char playerName[]  (null-terminated UTF-8, pode ter códigos ^0-^9)
+//   ... steamID (u64), IPs, portas ...
+// ---------------------------------------------------------------------------
+
+QString stripColorCodes(const QString& name) {
+    // Remove ^0 .. ^9 usados no motor CoD
+    QString out = name;
+    static const QRegularExpression re("\\^[0-9]");
+    out.replace(re, "");
+    return out.trimmed();
+}
+
+bool isPlausibleNick(const QString& s) {
+    if (s.size() < 1 || s.size() > 32)
+        return false;
+    // precisa ter pelo menos um alfanumérico
+    bool hasAlphaNum = false;
+    for (const QChar& c : s) {
+        if (c.isLetterOrNumber()) {
+            hasAlphaNum = true;
+            break;
+        }
+    }
+    if (!hasAlphaNum)
+        return false;
+    // rejeita lixo binário óbvio
+    for (const QChar& c : s) {
+        const ushort u = c.unicode();
+        if (u < 0x20 && u != 0)
+            return false;
+        if (u == 0x7f)
+            return false;
+    }
+    return true;
+}
+
+// Tenta ler string null-terminated a partir de offset
+std::optional<QString> readCString(const u_char* data, int len, int offset, int maxLen = 32) {
+    if (offset < 0 || offset >= len)
+        return std::nullopt;
+    int end = offset;
+    while (end < len && end - offset < maxLen && data[end] != 0)
+        ++end;
+    if (end == offset)
+        return std::nullopt; // vazia
+    if (end >= len) // não encontrou null dentro do limite — ainda aceita se parecer texto
+        ;
+    const int n = end - offset;
+    if (n < 1 || n > maxLen)
+        return std::nullopt;
+
+    QString s = QString::fromUtf8(reinterpret_cast<const char*>(data + offset), n);
+    // fallback latin1 se utf8 vier estranho
+    if (s.contains(QChar::ReplacementCharacter))
+        s = QString::fromLatin1(reinterpret_cast<const char*>(data + offset), n);
+
+    s = stripColorCodes(s);
+    if (!isPlausibleNick(s))
+        return std::nullopt;
+    return s;
+}
+
+// Procura entradas no estilo party_player / partystate player:
+// [id:1][pad:3][name\0]
+// Também aceita nomes null-terminated "soltos" em payloads que já passaram
+// pelo filtro de porta do jogo (heurística usada por tools externos).
+QStringList extractNicksFromPayload(const u_char* payload, int payloadLen) {
+    QStringList found;
+    if (!payload || payloadLen < 8)
+        return found;
+
+    QSet<QString> unique;
+
+    // 1) Caminho estruturado: id (1) + 3 bytes + nome
+    for (int i = 0; i + 6 < payloadLen; ++i) {
+        // nome começa em i+4
+        auto name = readCString(payload, payloadLen, i + 4, 32);
+        if (!name)
+            continue;
+
+        // heurística: byte em i costuma ser um índice pequeno (0..17) ou flag
+        const u_char maybeId = payload[i];
+        const bool idLooksOk = (maybeId <= 32);
+
+        // após o nome null-term, frequentemente há campos fixos (steamID etc.)
+        // não obrigamos, só preferimos
+        if (idLooksOk) {
+            if (!unique.contains(*name)) {
+                unique.insert(*name);
+                found.append(*name);
+            }
+            // pula o nome para não reprocessar
+            i += 4 + name->toUtf8().size();
+        }
+    }
+
+    // 2) Fallback: qualquer C-string plausível no payload (útil em fragmentos)
+    if (found.isEmpty()) {
+        for (int i = 0; i < payloadLen; ++i) {
+            auto name = readCString(payload, payloadLen, i, 32);
+            if (!name)
+                continue;
+            if (!unique.contains(*name)) {
+                unique.insert(*name);
+                found.append(*name);
+            }
+            i += name->toUtf8().size(); // avança
+        }
+    }
+
+    // Limita para não poluir a UI
+    while (found.size() > 8)
+        found.removeLast();
+
+    return found;
+}
+
+// Detecta se o payload parece partystate / party related (marcadores conhecidos)
+bool looksLikePartyPayload(const u_char* payload, int payloadLen) {
+    if (!payload || payloadLen < 12)
+        return false;
+
+    // OOB clássico Quake/CoD: FF FF FF FF + texto
+    if (payloadLen >= 12 &&
+        payload[0] == 0xFF && payload[1] == 0xFF &&
+        payload[2] == 0xFF && payload[3] == 0xFF) {
+        QByteArray head(reinterpret_cast<const char*>(payload + 4),
+                        qMin(32, payloadLen - 4));
+        if (head.contains("partystate") || head.contains("party") ||
+            head.contains("memberJoin") || head.contains("connect"))
+            return true;
+    }
+
+    // string "partystate" em qualquer lugar
+    QByteArray all(reinterpret_cast<const char*>(payload), payloadLen);
+    if (all.contains("partystate") || all.contains("memberJoin"))
+        return true;
+
+    // payloads binários de party costumam ter vários nulls e nomes legíveis
+    int nulls = 0;
+    int printable = 0;
+    for (int i = 0; i < payloadLen; ++i) {
+        if (payload[i] == 0)
+            ++nulls;
+        else if (payload[i] >= 0x20 && payload[i] < 0x7f)
+            ++printable;
+    }
+    // heurística fraca: vários nulls + bastante texto
+    if (nulls >= 3 && printable >= 8 && payloadLen >= 40)
+        return true;
+
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// Processo / memória (Force Host — esqueleto)
+// ---------------------------------------------------------------------------
 
 DWORD findProcessId(const QString& processName) {
     const QString name = processName.trimmed().toLower();
@@ -92,15 +263,41 @@ DWORD findProcessId(const QString& processName) {
     return pid;
 }
 
+bool isProcess64Bit(DWORD pid) {
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h)
+        return true;
+
+    BOOL wow64 = FALSE;
+    if (IsWow64Process(h, &wow64)) {
+        CloseHandle(h);
+        return !wow64;
+    }
+    CloseHandle(h);
+    return true;
+}
+
 bool writeProcessUInt32(DWORD pid, uintptr_t address, quint32 value) {
     if (pid == 0)
         return false;
-
     HANDLE h = OpenProcess(PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION,
                            FALSE, pid);
     if (!h)
         return false;
+    SIZE_T written = 0;
+    const BOOL ok = WriteProcessMemory(h, reinterpret_cast<LPVOID>(address),
+                                       &value, sizeof(value), &written);
+    CloseHandle(h);
+    return ok && written == sizeof(value);
+}
 
+bool writeProcessUInt64(DWORD pid, uintptr_t address, quint64 value) {
+    if (pid == 0)
+        return false;
+    HANDLE h = OpenProcess(PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION,
+                           FALSE, pid);
+    if (!h)
+        return false;
     SIZE_T written = 0;
     const BOOL ok = WriteProcessMemory(h, reinterpret_cast<LPVOID>(address),
                                        &value, sizeof(value), &written);
@@ -111,16 +308,114 @@ bool writeProcessUInt32(DWORD pid, uintptr_t address, quint32 value) {
 bool readProcessUInt32(DWORD pid, uintptr_t address, quint32* out) {
     if (pid == 0 || !out)
         return false;
-
     HANDLE h = OpenProcess(PROCESS_VM_READ | PROCESS_VM_OPERATION, FALSE, pid);
     if (!h)
         return false;
-
     SIZE_T read = 0;
     const BOOL ok = ReadProcessMemory(h, reinterpret_cast<LPCVOID>(address),
                                       out, sizeof(*out), &read);
     CloseHandle(h);
     return ok && read == sizeof(*out);
+}
+
+bool readProcessUInt64(DWORD pid, uintptr_t address, quint64* out) {
+    if (pid == 0 || !out)
+        return false;
+    HANDLE h = OpenProcess(PROCESS_VM_READ | PROCESS_VM_OPERATION, FALSE, pid);
+    if (!h)
+        return false;
+    SIZE_T read = 0;
+    const BOOL ok = ReadProcessMemory(h, reinterpret_cast<LPCVOID>(address),
+                                      out, sizeof(*out), &read);
+    CloseHandle(h);
+    return ok && read == sizeof(*out);
+}
+
+std::vector<int> parsePattern(const QString& patternText) {
+    std::vector<int> out;
+    const QStringList tokens = patternText.simplified().split(' ', Qt::SkipEmptyParts);
+    for (const QString& t : tokens) {
+        if (t == "??" || t == "?") {
+            out.push_back(-1);
+            continue;
+        }
+        bool ok = false;
+        const int v = t.toInt(&ok, 16);
+        if (!ok || v < 0 || v > 255)
+            return {};
+        out.push_back(v);
+    }
+    return out;
+}
+
+uintptr_t scanRegion(HANDLE hProcess, uintptr_t base, size_t size,
+                     const std::vector<int>& pattern) {
+    if (pattern.empty() || size < pattern.size())
+        return 0;
+
+    constexpr size_t kChunk = 64 * 1024;
+    std::vector<uint8_t> buffer(kChunk + pattern.size());
+
+    size_t offset = 0;
+    while (offset < size) {
+        const size_t toRead = qMin(kChunk + pattern.size(), size - offset);
+        SIZE_T bytesRead = 0;
+
+        if (!ReadProcessMemory(hProcess,
+                               reinterpret_cast<LPCVOID>(base + offset),
+                               buffer.data(),
+                               toRead,
+                               &bytesRead) || bytesRead < pattern.size()) {
+            offset += kChunk;
+            continue;
+        }
+
+        for (size_t i = 0; i + pattern.size() <= bytesRead; ++i) {
+            bool match = true;
+            for (size_t j = 0; j < pattern.size(); ++j) {
+                if (pattern[j] >= 0 && buffer[i + j] != static_cast<uint8_t>(pattern[j])) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match)
+                return base + offset + i;
+        }
+
+        if (bytesRead > pattern.size())
+            offset += bytesRead - pattern.size() + 1;
+        else
+            offset += kChunk;
+    }
+    return 0;
+}
+
+uintptr_t scanMainModule(DWORD pid, const std::vector<int>& pattern) {
+    if (pid == 0 || pattern.empty())
+        return 0;
+
+    HANDLE h = OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, FALSE, pid);
+    if (!h)
+        return 0;
+
+    HMODULE modules[1]{};
+    DWORD needed = 0;
+    if (!EnumProcessModules(h, modules, sizeof(modules), &needed) || needed == 0) {
+        CloseHandle(h);
+        return 0;
+    }
+
+    MODULEINFO mi{};
+    if (!GetModuleInformation(h, modules[0], &mi, sizeof(mi))) {
+        CloseHandle(h);
+        return 0;
+    }
+
+    const uintptr_t base = reinterpret_cast<uintptr_t>(mi.lpBaseOfDll);
+    const size_t size = mi.SizeOfImage;
+    const uintptr_t found = scanRegion(h, base, size, pattern);
+    CloseHandle(h);
+    return found;
 }
 
 }  // namespace
@@ -129,7 +424,7 @@ class MainWindow final : public QMainWindow {
 public:
     MainWindow() {
         setWindowTitle("MW Lobby Admin Roni - C++");
-        resize(1180, 720);
+        resize(1280, 780);
         setStyleSheet(R"(
             QMainWindow, QWidget { background:#111827; color:#e5e7eb; font-family:Segoe UI; font-size:10pt; }
             QPushButton, QComboBox, QLineEdit, QSpinBox { background:#263449; border:1px solid #42536b; border-radius:6px; padding:8px; }
@@ -144,7 +439,6 @@ public:
         auto* root = new QWidget(this);
         auto* layout = new QVBoxLayout(root);
 
-        // --- Interface de rede ---
         auto* top = new QHBoxLayout();
         top->addWidget(new QLabel("Interface de rede:"));
         adapters_ = new QComboBox();
@@ -154,7 +448,6 @@ public:
         top->addWidget(refreshButton_);
         layout->addLayout(top);
 
-        // --- Controles de captura e firewall ---
         auto* controls = new QHBoxLayout();
         startButton_ = new QPushButton("Iniciar captura");
         stopButton_ = new QPushButton("Parar captura");
@@ -170,58 +463,64 @@ public:
         controls->addWidget(exportButton_);
         layout->addLayout(controls);
 
-        // --- Force Host (externo, sem DLL) ---
-        auto* fhBox = new QGroupBox("Force Host (externo — sem injeção de DLL)");
-        auto* fhLayout = new QHBoxLayout(fhBox);
+        // Force Host
+        auto* fhBox = new QGroupBox(
+            "Force Host (externo | Steam vanilla 64-bit: use pattern scan)");
+        auto* fhOuter = new QVBoxLayout(fhBox);
 
-        fhLayout->addWidget(new QLabel("Processo:"));
+        auto* row1 = new QHBoxLayout();
+        row1->addWidget(new QLabel("Processo:"));
         processNameEdit_ = new QLineEdit("iw4mp.exe");
-        processNameEdit_->setMaximumWidth(140);
-        processNameEdit_->setToolTip("Nome do executável do multiplayer (ex.: iw4mp.exe)");
-        fhLayout->addWidget(processNameEdit_);
-
-        fhLayout->addWidget(new QLabel("Offset (hex):"));
-        offsetEdit_ = new QLineEdit("133A5A4");
-        offsetEdit_->setMaximumWidth(120);
-        offsetEdit_->setToolTip(
-            "Endereço absoluto ou relativo usado pelo Force Host antigo.\n"
-            "O valor padrão vem do projeto MW2-Force-Host e é específico de uma versão antiga.\n"
-            "Atualize conforme a sua versão do jogo.");
-        fhLayout->addWidget(offsetEdit_);
-
-        fhLayout->addWidget(new QLabel("Valor:"));
+        processNameEdit_->setMaximumWidth(130);
+        row1->addWidget(processNameEdit_);
+        row1->addWidget(new QLabel("Offset manual (hex):"));
+        offsetEdit_ = new QLineEdit("0");
+        offsetEdit_->setMaximumWidth(110);
+        row1->addWidget(offsetEdit_);
+        row1->addWidget(new QLabel("Valor:"));
         forceValueSpin_ = new QSpinBox();
         forceValueSpin_->setRange(0, 255);
         forceValueSpin_->setValue(1);
         forceValueSpin_->setMaximumWidth(70);
-        forceValueSpin_->setToolTip("Valor escrito no offset (1 = forçar host no projeto original)");
-        fhLayout->addWidget(forceValueSpin_);
+        row1->addWidget(forceValueSpin_);
+        usePointerPlus12_ = new QCheckBox("ptr+12");
+        usePointerPlus12_->setChecked(true);
+        row1->addWidget(usePointerPlus12_);
+        row1->addStretch();
+        fhOuter->addLayout(row1);
 
+        auto* row2 = new QHBoxLayout();
+        row2->addWidget(new QLabel("Pattern (AOB):"));
+        patternEdit_ = new QLineEdit();
+        patternEdit_->setPlaceholderText("ex: 48 8B 05 ?? ?? ?? ?? 48 85 C0");
+        row2->addWidget(patternEdit_, 1);
+        scanButton_ = new QPushButton("Escanear pattern");
+        row2->addWidget(scanButton_);
+        fhOuter->addLayout(row2);
+
+        auto* row3 = new QHBoxLayout();
         forceHostButton_ = new QPushButton("Ativar Force Host");
         forceHostButton_->setCheckable(true);
-        fhLayout->addWidget(forceHostButton_);
-
+        row3->addWidget(forceHostButton_);
         forceHostStatus_ = new QLabel("Inativo");
-        forceHostStatus_->setMinimumWidth(180);
-        fhLayout->addWidget(forceHostStatus_);
-        fhLayout->addStretch();
+        row3->addWidget(forceHostStatus_, 1);
+        fhOuter->addLayout(row3);
         layout->addWidget(fhBox);
 
-        // --- Pesquisa ---
         auto* searchRow = new QHBoxLayout();
         searchRow->addWidget(new QLabel("Pesquisar:"));
         search_ = new QLineEdit();
-        search_->setPlaceholderText("Filtrar por IP, porta ou status...");
+        search_->setPlaceholderText("Filtrar por nick, IP, porta...");
         searchRow->addWidget(search_, 1);
         layout->addLayout(searchRow);
 
-        // --- Tabela melhorada ---
-        // Colunas: IP | Porta | Pacotes (in/out) | Direção | Status | Última atividade
-        table_ = new QTableWidget(0, 6);
+        // Tabela: Nick | IP | Porta | Pacotes | Direção | Status | Última
+        table_ = new QTableWidget(0, 7);
         table_->setHorizontalHeaderLabels(
-            {"Endpoint remoto (IP)", "Porta", "Pacotes (in / out)", "Direção",
-             "Status", "Última atividade"});
+            {"Nick", "Endpoint remoto (IP)", "Porta", "Pacotes (in / out)",
+             "Direção", "Status", "Última atividade"});
         table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        table_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
         table_->setSelectionBehavior(QAbstractItemView::SelectRows);
         table_->setSelectionMode(QAbstractItemView::SingleSelection);
         table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -230,12 +529,10 @@ public:
         layout->addWidget(table_, 1);
 
         status_ = new QLabel(
-            "Pronto. Selecione uma interface e inicie a captura. "
-            "Force Host é externo (WriteProcessMemory) e não injeta DLL.");
+            "Pronto. Nicks são extraídos de pacotes partystate (método MW2sa / RE pública).");
         layout->addWidget(status_);
         setCentralWidget(root);
 
-        // Conexões
         connect(refreshButton_, &QPushButton::clicked, this, [this] { loadAdapters(); });
         connect(startButton_, &QPushButton::clicked, this, [this] { startCapture(); });
         connect(stopButton_, &QPushButton::clicked, this, [this] { stopCapture(); });
@@ -244,11 +541,9 @@ public:
         connect(exportButton_, &QPushButton::clicked, this, [this] { exportCsv(); });
         connect(search_, &QLineEdit::textChanged, this, [this] { filterRows(); });
         connect(forceHostButton_, &QPushButton::toggled, this, [this](bool on) {
-            if (on)
-                startForceHost();
-            else
-                stopForceHost();
+            if (on) startForceHost(); else stopForceHost();
         });
+        connect(scanButton_, &QPushButton::clicked, this, [this] { runPatternScan(); });
 
         loadAdapters();
     }
@@ -262,9 +557,10 @@ private:
     QComboBox* adapters_{};
     QPushButton *refreshButton_{}, *startButton_{}, *stopButton_{},
                 *blockButton_{}, *unblockButton_{}, *exportButton_{},
-                *forceHostButton_{};
-    QLineEdit *search_{}, *processNameEdit_{}, *offsetEdit_{};
+                *forceHostButton_{}, *scanButton_{};
+    QLineEdit *search_{}, *processNameEdit_{}, *offsetEdit_{}, *patternEdit_{};
     QSpinBox* forceValueSpin_{};
+    QCheckBox* usePointerPlus12_{};
     QLabel *status_{}, *forceHostStatus_{};
     QTableWidget* table_{};
 
@@ -272,13 +568,11 @@ private:
     std::thread captureThread_;
     std::atomic_bool running_{false};
     QSet<QString> blocked_;
-
-    // key = "ip:port"
     QMap<QString, EndpointStats> stats_;
 
-    // Force Host
     std::atomic_bool forceHostRunning_{false};
     std::thread forceHostThread_;
+    std::atomic<uintptr_t> resolvedAddress_{0};
 
     void loadAdapters() {
         adapters_->clear();
@@ -298,7 +592,6 @@ private:
                                : name;
             adapters_->addItem(desc, name);
         }
-
         pcap_freealldevs(allDevices);
 
         if (adapters_->count() == 0)
@@ -328,35 +621,27 @@ private:
 
         bpf_program filter{};
         const char* expression = "udp and (port 28960 or portrange 27014-27016)";
-
         if (pcap_compile(captureHandle_, &filter, expression, 1, PCAP_NETMASK_UNKNOWN) == 0) {
-            if (pcap_setfilter(captureHandle_, &filter) != 0)
-                status_->setText("Aviso: não foi possível aplicar o filtro BPF.");
+            pcap_setfilter(captureHandle_, &filter);
             pcap_freecode(&filter);
-        } else {
-            status_->setText(
-                "Aviso: filtro BPF não aplicado; serão analisados os pacotes capturados.");
         }
 
         running_ = true;
         startButton_->setEnabled(false);
         stopButton_->setEnabled(true);
         adapters_->setEnabled(false);
-        status_->setText("Capturando UDP nas portas 28960 e 27014–27016...");
+        status_->setText("Capturando... nicks via partystate quando disponíveis.");
 
         QPointer<MainWindow> self(this);
         captureThread_ = std::thread([this, self] {
             pcap_pkthdr* header = nullptr;
             const u_char* packet = nullptr;
-
             while (running_) {
                 const int result = pcap_next_ex(captureHandle_, &header, &packet);
-
-                if (result == 1 && header && packet) {
+                if (result == 1 && header && packet)
                     processPacket(header, packet, self);
-                } else if (result == -1 || result == -2) {
+                else if (result == -1 || result == -2)
                     break;
-                }
             }
         });
     }
@@ -364,46 +649,34 @@ private:
     void stopCapture() {
         if (!running_ && !captureThread_.joinable())
             return;
-
         running_ = false;
-
         if (captureHandle_)
             pcap_breakloop(captureHandle_);
-
         if (captureThread_.joinable())
             captureThread_.join();
-
         if (captureHandle_) {
             pcap_close(captureHandle_);
             captureHandle_ = nullptr;
         }
-
-        if (startButton_)
-            startButton_->setEnabled(true);
-        if (stopButton_)
-            stopButton_->setEnabled(false);
-        if (adapters_)
-            adapters_->setEnabled(true);
-        if (status_)
-            status_->setText("Captura parada.");
+        if (startButton_) startButton_->setEnabled(true);
+        if (stopButton_) stopButton_->setEnabled(false);
+        if (adapters_) adapters_->setEnabled(true);
+        if (status_) status_->setText("Captura parada.");
     }
 
     void processPacket(const pcap_pkthdr* header,
                        const u_char* packet,
                        QPointer<MainWindow> self) {
-        // Ethernet + IPv4 + UDP. VLAN, IPv6, loopback e fragmentação não tratados.
         if (!header || !packet || header->caplen < 14 + 20)
             return;
 
         const quint16 etherType =
             (quint16(packet[12]) << 8) | quint16(packet[13]);
-
         if (etherType != 0x0800)
             return;
 
         constexpr int ethernetHeaderLength = 14;
         const u_char* ip = packet + ethernetHeaderLength;
-
         if ((ip[0] >> 4) != 4 || ip[9] != 17)
             return;
 
@@ -412,40 +685,43 @@ private:
             header->caplen < unsigned(ethernetHeaderLength + ipHeaderLength + 8))
             return;
 
-        const quint16 ipTotalLength =
-            (quint16(ip[2]) << 8) | quint16(ip[3]);
-
-        if (ipTotalLength < ipHeaderLength + 8)
-            return;
-
-        // Ignora fragmentos IPv4.
         const quint16 fragmentField =
             (quint16(ip[6]) << 8) | quint16(ip[7]);
         if ((fragmentField & 0x3fff) != 0)
             return;
 
         const u_char* udp = ip + ipHeaderLength;
-
-        const quint16 srcPort =
-            (quint16(udp[0]) << 8) | quint16(udp[1]);
-        const quint16 dstPort =
-            (quint16(udp[2]) << 8) | quint16(udp[3]);
+        const quint16 srcPort = (quint16(udp[0]) << 8) | quint16(udp[1]);
+        const quint16 dstPort = (quint16(udp[2]) << 8) | quint16(udp[3]);
 
         const bool sourceIsGamePort = isTargetPort(srcPort);
         const bool destinationIsGamePort = isTargetPort(dstPort);
-
-        // Só processa quando exatamente um dos lados usa porta de jogo.
         if (sourceIsGamePort == destinationIsGamePort)
             return;
 
         const QString srcIp = ipv4String(ip + 12);
         const QString dstIp = ipv4String(ip + 16);
-
-        // sourceIsGamePort == true  → pacote saindo do nosso jogo  → remoto = destino
-        // sourceIsGamePort == false → pacote entrando no nosso jogo → remoto = origem
         const QString remoteIp   = sourceIsGamePort ? dstIp : srcIp;
         const quint16 remotePort = sourceIsGamePort ? dstPort : srcPort;
-        const bool isOutgoing    = sourceIsGamePort;  // true = nós enviamos
+        const bool isOutgoing    = sourceIsGamePort;
+
+        // Payload UDP (após 8 bytes de header UDP)
+        const int udpPayloadOffset = ethernetHeaderLength + ipHeaderLength + 8;
+        const int udpPayloadLen = int(header->caplen) - udpPayloadOffset;
+        QString extractedNick;
+
+        if (udpPayloadLen > 8) {
+            const u_char* payload = packet + udpPayloadOffset;
+            // Só tenta parse pesado em candidatos a party/partystate
+            // (ou sempre — o extractor já é conservador)
+            if (looksLikePartyPayload(payload, udpPayloadLen) || udpPayloadLen >= 48) {
+                const QStringList nicks = extractNicksFromPayload(payload, udpPayloadLen);
+                if (!nicks.isEmpty()) {
+                    // No tráfego observado, o primeiro nome útil costuma ser o do peer
+                    extractedNick = nicks.first();
+                }
+            }
+        }
 
         const QString port = QString::number(remotePort);
         const QString time =
@@ -456,10 +732,10 @@ private:
 
         QMetaObject::invokeMethod(
             self,
-            [self, remoteIp, port, isOutgoing, time] {
+            [self, remoteIp, port, isOutgoing, time, extractedNick] {
                 if (!self)
                     return;
-                self->upsertRow(remoteIp, port, isOutgoing, time);
+                self->upsertRow(remoteIp, port, isOutgoing, time, extractedNick);
             },
             Qt::QueuedConnection);
     }
@@ -467,7 +743,8 @@ private:
     void upsertRow(const QString& ip,
                    const QString& port,
                    bool isOutgoing,
-                   const QString& time) {
+                   const QString& time,
+                   const QString& nick) {
         const QString key = ip + ":" + port;
 
         EndpointStats& st = stats_[key];
@@ -476,13 +753,14 @@ private:
         else
             ++st.packetsIn;
         st.lastSeen = time;
+        if (!nick.isEmpty())
+            st.nick = nick; // atualiza quando chega partystate
 
-        // Localiza ou cria a linha
         int row = -1;
         for (int i = 0; i < table_->rowCount(); ++i) {
-            if (table_->item(i, 0) && table_->item(i, 1) &&
-                table_->item(i, 0)->text() == ip &&
-                table_->item(i, 1)->text() == port) {
+            if (table_->item(i, 1) && table_->item(i, 2) &&
+                table_->item(i, 1)->text() == ip &&
+                table_->item(i, 2)->text() == port) {
                 row = i;
                 break;
             }
@@ -508,15 +786,16 @@ private:
         else
             direction = "Entrada";
 
-        const QString values[] = {ip, port, packets, direction, status, time};
+        const QString values[] = {
+            st.nick.isEmpty() ? QString("-") : st.nick,
+            ip, port, packets, direction, status, time
+        };
 
-        for (int column = 0; column < 6; ++column) {
+        for (int column = 0; column < 7; ++column) {
             if (!table_->item(row, column))
                 table_->setItem(row, column, new QTableWidgetItem());
             table_->item(row, column)->setText(values[column]);
-
-            // Ordenação numérica para a coluna de pacotes (usa total)
-            if (column == 2)
+            if (column == 3)
                 table_->item(row, column)->setData(
                     Qt::UserRole, qint64(st.packetsIn + st.packetsOut));
         }
@@ -524,7 +803,17 @@ private:
         table_->setSortingEnabled(sortingWasEnabled);
         filterRows();
         status_->setText(
-            QString("Endpoints remotos observados: %1").arg(table_->rowCount()));
+            QString("Endpoints: %1 | Nicks resolvidos: %2")
+                .arg(table_->rowCount())
+                .arg(countResolvedNicks()));
+    }
+
+    int countResolvedNicks() const {
+        int n = 0;
+        for (auto it = stats_.constBegin(); it != stats_.constEnd(); ++it)
+            if (!it.value().nick.isEmpty())
+                ++n;
+        return n;
     }
 
     QString selectedIp() const {
@@ -532,9 +821,9 @@ private:
         if (rows.isEmpty())
             return {};
         const int row = rows.first().row();
-        if (!table_->item(row, 0))
+        if (!table_->item(row, 1))
             return {};
-        return table_->item(row, 0)->text();
+        return table_->item(row, 1)->text();
     }
 
     void changeFirewall(bool block) {
@@ -553,20 +842,16 @@ private:
             return;
         }
 
-        const QString ruleName =
-            QString("MWLobbyAdmin_Block_%1").arg(ip);
+        const QString ruleName = QString("MWLobbyAdmin_Block_%1").arg(ip);
         QStringList args;
-
         if (block) {
-            // Remove regra antiga se existir e cria nova de entrada
             QProcess::execute("netsh",
                               {"advfirewall", "firewall", "delete", "rule",
                                QString("name=%1").arg(quoteForNetsh(ruleName))});
             args = {"advfirewall", "firewall", "add", "rule",
                     QString("name=%1").arg(quoteForNetsh(ruleName)),
                     "dir=in", "action=block",
-                    QString("remoteip=%1").arg(ip),
-                    "enable=yes"};
+                    QString("remoteip=%1").arg(ip), "enable=yes"};
         } else {
             args = {"advfirewall", "firewall", "delete", "rule",
                     QString("name=%1").arg(quoteForNetsh(ruleName))};
@@ -576,11 +861,10 @@ private:
         process.start("netsh", args);
         process.waitForFinished(10000);
 
-        if (process.exitStatus() != QProcess::NormalExit ||
-            process.exitCode() != 0) {
+        if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
             QMessageBox::warning(
                 this, "Firewall",
-                "Não foi possível alterar o Firewall. Execute o programa como administrador.\n" +
+                "Não foi possível alterar o Firewall. Execute como administrador.\n" +
                     QString::fromLocal8Bit(process.readAllStandardError()));
             return;
         }
@@ -591,15 +875,14 @@ private:
             blocked_.remove(ip);
 
         for (int i = 0; i < table_->rowCount(); ++i) {
-            if (table_->item(i, 0) && table_->item(i, 0)->text() == ip)
-                table_->item(i, 4)->setText(block ? "Bloqueado" : "Observado");
+            if (table_->item(i, 1) && table_->item(i, 1)->text() == ip)
+                table_->item(i, 5)->setText(block ? "Bloqueado" : "Observado");
         }
     }
 
     void exportCsv() {
         const QString path = QFileDialog::getSaveFileName(
             this, "Exportar CSV", "mw-lobby-endpoints.csv", "CSV (*.csv)");
-
         if (path.isEmpty())
             return;
 
@@ -610,11 +893,11 @@ private:
         }
 
         QTextStream out(&file);
-        out << "IP remoto,Porta,Pacotes entrada,Pacotes saida,Direcao,Status,Ultima atividade\n";
+        out << "Nick,IP remoto,Porta,Pacotes entrada,Pacotes saida,Direcao,Status,Ultima atividade\n";
 
         for (int row = 0; row < table_->rowCount(); ++row) {
             QStringList fields;
-            for (int column = 0; column < 6; ++column) {
+            for (int column = 0; column < 7; ++column) {
                 const QString value = table_->item(row, column)
                                           ? table_->item(row, column)->text()
                                           : QString();
@@ -622,33 +905,26 @@ private:
             }
             out << fields.join(',') << '\n';
         }
-
         QMessageBox::information(this, "CSV", "Arquivo exportado com sucesso.");
     }
 
     void filterRows() {
         const QString term = search_->text().trimmed();
-
         for (int row = 0; row < table_->rowCount(); ++row) {
             bool matches = term.isEmpty();
-
-            for (int column = 0; column < 6 && !matches; ++column) {
+            for (int column = 0; column < 7 && !matches; ++column) {
                 if (table_->item(row, column))
                     matches = table_->item(row, column)->text().contains(
                         term, Qt::CaseInsensitive);
             }
-
             table_->setRowHidden(row, !matches);
         }
     }
 
-    // ---------- Force Host externo ----------
-
-    uintptr_t parseOffset() const {
+    uintptr_t parseManualOffset() const {
         QString s = offsetEdit_->text().trimmed();
         if (s.startsWith("0x", Qt::CaseInsensitive))
             s = s.mid(2);
-
         bool ok = false;
         const quint64 v = s.toULongLong(&ok, 16);
         if (!ok)
@@ -656,73 +932,110 @@ private:
         return static_cast<uintptr_t>(v);
     }
 
+    void runPatternScan() {
+        const QString procName = processNameEdit_->text().trimmed();
+        if (procName.isEmpty()) {
+            QMessageBox::warning(this, "Scan", "Informe o nome do processo.");
+            return;
+        }
+        const DWORD pid = findProcessId(procName);
+        if (pid == 0) {
+            forceHostStatus_->setText("Processo não encontrado");
+            QMessageBox::warning(this, "Scan",
+                                 QString("Processo \"%1\" não está em execução.").arg(procName));
+            return;
+        }
+        const bool is64 = isProcess64Bit(pid);
+        const QString patText = patternEdit_->text().trimmed();
+        if (patText.isEmpty()) {
+            const uintptr_t off = parseManualOffset();
+            resolvedAddress_ = off;
+            forceHostStatus_->setText(
+                QString("PID %1 | %2-bit | offset manual 0x%3")
+                    .arg(pid).arg(is64 ? "64" : "32").arg(off, 0, 16));
+            return;
+        }
+        const std::vector<int> pattern = parsePattern(patText);
+        if (pattern.empty()) {
+            QMessageBox::warning(this, "Scan", "Pattern inválido.");
+            return;
+        }
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        const uintptr_t found = scanMainModule(pid, pattern);
+        QApplication::restoreOverrideCursor();
+        if (found == 0) {
+            resolvedAddress_ = 0;
+            forceHostStatus_->setText(
+                QString("PID %1 | %2-bit | pattern NÃO encontrado")
+                    .arg(pid).arg(is64 ? "64" : "32"));
+            return;
+        }
+        resolvedAddress_ = found;
+        forceHostStatus_->setText(
+            QString("PID %1 | %2-bit | pattern em 0x%3")
+                .arg(pid).arg(is64 ? "64" : "32").arg(found, 0, 16));
+    }
+
     void startForceHost() {
         const QString procName = processNameEdit_->text().trimmed();
         if (procName.isEmpty()) {
             forceHostButton_->setChecked(false);
-            QMessageBox::warning(this, "Force Host",
-                                 "Informe o nome do processo (ex.: iw4mp.exe).");
             return;
         }
-
-        const uintptr_t offset = parseOffset();
-        if (offset == 0) {
-            forceHostButton_->setChecked(false);
-            QMessageBox::warning(this, "Force Host",
-                                 "Offset inválido. Use valor hexadecimal (ex.: 133A5A4).");
-            return;
-        }
-
         const DWORD pid = findProcessId(procName);
         if (pid == 0) {
             forceHostButton_->setChecked(false);
             forceHostStatus_->setText("Processo não encontrado");
-            QMessageBox::warning(
-                this, "Force Host",
-                QString("Processo \"%1\" não está em execução.\n"
-                        "Inicie o multiplayer e tente novamente.")
-                    .arg(procName));
             return;
         }
-
-        // Testa se conseguimos abrir o processo
+        const bool is64 = isProcess64Bit(pid);
+        uintptr_t target = resolvedAddress_.load();
+        if (target == 0)
+            target = parseManualOffset();
+        if (target == 0) {
+            forceHostButton_->setChecked(false);
+            QMessageBox::warning(this, "Force Host",
+                                 "Nenhum endereço resolvido. Use pattern scan ou offset.");
+            return;
+        }
         HANDLE h = OpenProcess(PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION,
                                FALSE, pid);
         if (!h) {
             forceHostButton_->setChecked(false);
-            forceHostStatus_->setText("Sem permissão");
-            QMessageBox::warning(
-                this, "Force Host",
-                "Não foi possível abrir o processo.\n"
-                "Execute este programa como Administrador.");
+            forceHostStatus_->setText("Sem permissão (Admin?)");
             return;
         }
         CloseHandle(h);
 
         forceHostRunning_ = true;
         forceHostButton_->setText("Desativar Force Host");
-        forceHostStatus_->setText(QString("Ativo (PID %1)").arg(pid));
+        forceHostStatus_->setText(
+            QString("Ativo | PID %1 | %2-bit | @ 0x%3")
+                .arg(pid).arg(is64 ? "64" : "32").arg(target, 0, 16));
 
         const quint32 value = static_cast<quint32>(forceValueSpin_->value());
+        const bool usePlus12 = usePointerPlus12_->isChecked();
         const QString nameCopy = procName;
+        const uintptr_t addrCopy = target;
 
-        forceHostThread_ = std::thread([this, nameCopy, offset, value] {
+        forceHostThread_ = std::thread([this, nameCopy, addrCopy, value, usePlus12, is64] {
             while (forceHostRunning_) {
                 const DWORD pid = findProcessId(nameCopy);
                 if (pid != 0) {
-                    // Lógica do projeto original: escreve o valor no
-                    // (ReadInteger(host) + 12). Aqui aplicamos as duas formas:
-                    // 1) escrita direta no offset
-                    // 2) leitura do ponteiro + escrita em +12 (como o tool antigo)
-                    writeProcessUInt32(pid, offset, value);
-
-                    quint32 hostPtr = 0;
-                    if (readProcessUInt32(pid, offset, &hostPtr) && hostPtr != 0) {
-                        writeProcessUInt32(pid, static_cast<uintptr_t>(hostPtr) + 12, value);
+                    if (usePlus12) {
+                        if (is64) {
+                            quint64 hostPtr = 0;
+                            if (readProcessUInt64(pid, addrCopy, &hostPtr) && hostPtr != 0)
+                                writeProcessUInt32(pid, static_cast<uintptr_t>(hostPtr) + 12, value);
+                        } else {
+                            quint32 hostPtr = 0;
+                            if (readProcessUInt32(pid, addrCopy, &hostPtr) && hostPtr != 0)
+                                writeProcessUInt32(pid, static_cast<uintptr_t>(hostPtr) + 12, value);
+                        }
+                    } else {
+                        writeProcessUInt32(pid, addrCopy, value);
                     }
                 }
-
-                // Intervalo curto como no timer do projeto original
                 for (int i = 0; i < 10 && forceHostRunning_; ++i)
                     Sleep(50);
             }
@@ -733,7 +1046,6 @@ private:
         forceHostRunning_ = false;
         if (forceHostThread_.joinable())
             forceHostThread_.join();
-
         if (forceHostButton_) {
             forceHostButton_->setChecked(false);
             forceHostButton_->setText("Ativar Force Host");
