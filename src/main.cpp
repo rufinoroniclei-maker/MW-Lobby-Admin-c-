@@ -544,6 +544,15 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
     static qint64 pendingAtMs = 0;
 
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (pendingAtMs != 0 && now - pendingAtMs > 10000) {
+        pendingPlayers.clear();
+        pendingHostIp.clear();
+        pendingHostInternalIp.clear();
+        pendingHostPort = 0;
+        pendingHostInternalPort = 0;
+        pendingLobbyId = 0;
+        pendingAtMs = 0;
+    }
     if (snap.packetKind == 0x8) {
         pendingPlayers = snap.players;
         pendingHostIp = snap.hostIp;
@@ -577,13 +586,6 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
             snap.hostInternalPort = pendingHostInternalPort;
             snap.lobbyId = pendingLobbyId;
         }
-        pendingPlayers.clear();
-        pendingHostIp.clear();
-        pendingHostInternalIp.clear();
-        pendingHostPort = 0;
-        pendingHostInternalPort = 0;
-        pendingLobbyId = 0;
-        pendingAtMs = 0;
     } else if (snap.packetKind == 0x4) {
         pendingPlayers.clear();
         pendingHostIp.clear();
@@ -730,6 +732,19 @@ static bool runPartystateParserSelfTests(QString* failure) {
     if (combined.players.size() != 3 || combined.lobbyId != lobbyId ||
         combined.hostIp != QStringLiteral("203.0.113.7"))
         return failure ? (*failure = QStringLiteral("MW2 partystate 0x?9 merge/lobby restore failed"), false) : false;
+
+    QByteArray repeatedFollow = makeSyntheticPartystate(0x9, 0, 0, {}, {}, 0, 0);
+    repeatedFollow.append(makeSyntheticPlayer(3, QStringLiteral("FourthPlayer"), 1004,
+                                              thirdInternal, thirdExternal, 28963, 31004,
+                                              true, false));
+    const ParsedPlayers repeated = extractPlayersMw2saStyle(
+        reinterpret_cast<const u_char*>(repeatedFollow.constData()), repeatedFollow.size());
+    if (repeated.players.size() != 3 ||
+        repeated.byEndpoint.value(endpointKey(QStringLiteral("203.0.113.7"), 31002)) !=
+            QStringLiteral("GuestBeta") ||
+        repeated.byEndpoint.value(endpointKey(QStringLiteral("198.51.100.9"), 31004)) !=
+            QStringLiteral("FourthPlayer"))
+        return failure ? (*failure = QStringLiteral("Repeated 0x?9 packet did not reuse first-half state"), false) : false;
 
     QByteArray malformed = makeSyntheticPartystate(0x4, 0x03, lobbyId,
                                                     hostInternal, hostExternal, 28960, 31001);
