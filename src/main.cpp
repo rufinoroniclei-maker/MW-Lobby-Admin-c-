@@ -1106,14 +1106,6 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
     QMap<QString, QString> ipCandidates;
     QMap<QString, QString> endpointIdentity;
     for (PartyPlayerInfo& player : result.players) {
-        const bool externalHostMatch = !result.hostIp.isEmpty() &&
-            player.externalIp == result.hostIp &&
-            (result.hostPort == 0 || player.externalPort == result.hostPort);
-        const bool internalHostMatch = !result.hostInternalIp.isEmpty() &&
-            player.internalIp == result.hostInternalIp &&
-            (result.hostInternalPort == 0 || player.internalPort == result.hostInternalPort);
-        player.isHost = externalHostMatch || internalHostMatch;
-
         const auto addEndpoint = [&](const QString& ip, quint16 port) {
             if (ip.isEmpty() || ip == QLatin1String("0.0.0.0") || port == 0)
                 return;
@@ -1149,6 +1141,32 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
         };
         addIpCandidate(player.externalIp);
         addIpCandidate(player.internalIp);
+    }
+
+    // Decide host identity only after endpoint collisions are known. A shared
+    // public IP:port must never mark every member behind that relay/NAT as host.
+    const auto hostEndpointIsAmbiguous = [&](const QString& ip, quint16 port) {
+        if (ip.isEmpty() || ip == QLatin1String("0.0.0.0"))
+            return false;
+        return port != 0
+            ? result.ambiguousEndpoints.contains(endpointKey(ip, port))
+            : result.ambiguousIps.contains(ip);
+    };
+    const bool externalHostEndpointAmbiguous =
+        hostEndpointIsAmbiguous(result.hostIp, result.hostPort);
+    const bool internalHostEndpointAmbiguous =
+        hostEndpointIsAmbiguous(result.hostInternalIp, result.hostInternalPort);
+
+    for (PartyPlayerInfo& player : result.players) {
+        const bool externalHostMatch = !result.hostIp.isEmpty() &&
+            player.externalIp == result.hostIp &&
+            (result.hostPort == 0 || player.externalPort == result.hostPort);
+        const bool internalHostMatch = !result.hostInternalIp.isEmpty() &&
+            player.internalIp == result.hostInternalIp &&
+            (result.hostInternalPort == 0 || player.internalPort == result.hostInternalPort);
+        player.isHost =
+            (externalHostMatch && !externalHostEndpointAmbiguous) ||
+            (internalHostMatch && !internalHostEndpointAmbiguous);
     }
     return result;
 }
@@ -1588,7 +1606,7 @@ static bool runPartystateParserSelfTests(QString* failure) {
     const QByteArray sharedInternalOne = QByteArray::fromHex("C0A80021");
     const QByteArray sharedInternalTwo = QByteArray::fromHex("C0A80022");
     QByteArray collisionPacket = makeSyntheticPartystate(
-        0x4, 0x0C, lobbyId + 10, hostInternal, hostExternal, 28960, 31001, 2);
+        0x4, 0x0C, lobbyId + 10, sharedInternalOne, sharedExternal, 28961, 28960, 2);
     collisionPacket.append(makeSyntheticPlayer(1, QStringLiteral("NatPlayerOne"), 9011,
         sharedInternalOne, sharedExternal, 28961, 28960, false, true));
     collisionPacket.append(makeSyntheticPlayer(2, QStringLiteral("NatPlayerTwo"), 9012,
@@ -1600,8 +1618,10 @@ static bool runPartystateParserSelfTests(QString* failure) {
         !collisionResult.ambiguousEndpoints.contains(sharedEndpoint) ||
         collisionResult.byEndpoint.contains(sharedEndpoint) ||
         collisionResult.byEndpoint.value(endpointKey(QStringLiteral("192.168.0.33"), 28961)) !=
-            QStringLiteral("NatPlayerOne"))
-        return failure ? (*failure = QStringLiteral("Same public endpoint collision was not marked ambiguous while preserving SteamID roster"), false) : false;
+            QStringLiteral("NatPlayerOne") ||
+        !collisionResult.players[0].isHost || collisionResult.players[1].isHost)
+        return failure ? (*failure = QStringLiteral(
+            "Shared public host endpoint marked multiple players as host instead of resolving via the unique internal endpoint"), false) : false;
 
     // Regression: a 12-player lobby split over 0x?8 + 0x?9 packets.
     // The first 0x?9 record repeats the final 0x?8 player and must be deduped.
@@ -3759,6 +3779,34 @@ private:
                     .arg(describePartystateRosterStatus(
                         partyPacketKind, pendingFirstHalfAvailable,
                         combinedPlayerCount, advertisedPlayerCount));
+                report << QStringLiteral("Host externo no cabecalho: %1")
+                    .arg(packetHostIp.isEmpty() || packetHostPort == 0
+                        ? QStringLiteral("(indisponivel)")
+                        : QStringLiteral("%1:%2").arg(packetHostIp).arg(packetHostPort));
+                report << QStringLiteral("Host interno no cabecalho: %1")
+                    .arg(packetHostInternalIp.isEmpty() || packetHostInternalPort == 0
+                        ? QStringLiteral("(indisponivel)")
+                        : QStringLiteral("%1:%2").arg(packetHostInternalIp).arg(packetHostInternalPort));
+                const bool hostExternalAmbiguous = !packetHostIp.isEmpty() &&
+                    (packetHostPort != 0
+                        ? ambiguousPartyEndpoints.contains(endpointKey(packetHostIp, packetHostPort))
+                        : ambiguousPlayerIps.contains(packetHostIp));
+                const bool hostInternalAmbiguous = !packetHostInternalIp.isEmpty() &&
+                    (packetHostInternalPort != 0
+                        ? ambiguousPartyEndpoints.contains(endpointKey(packetHostInternalIp, packetHostInternalPort))
+                        : ambiguousPlayerIps.contains(packetHostInternalIp));
+                QStringList headerHostPlayers;
+                for (const PartyPlayerInfo& player : partyPlayers) {
+                    if (player.isHost)
+                        headerHostPlayers << QStringLiteral("%1 (slot=%2)")
+                            .arg(player.name).arg(player.wirePlayerId);
+                }
+                const QString hostResolution = !headerHostPlayers.isEmpty()
+                    ? QStringLiteral("ASSOCIADO: %1").arg(headerHostPlayers.join(QStringLiteral(", ")))
+                    : ((hostExternalAmbiguous || hostInternalAmbiguous)
+                        ? QStringLiteral("AMBIGUO - endpoint do cabecalho compartilhado; nenhum jogador foi marcado por esse endpoint")
+                        : QStringLiteral("NAO ASSOCIADO a um jogador do roster"));
+                report << QStringLiteral("Associacao do host pelo cabecalho: %1").arg(hostResolution);
                 report << QStringLiteral("Endpoints IP:porta ambiguos: %1")
                               .arg(ambiguousPartyEndpoints.size());
                 report << QStringLiteral("");
@@ -3782,10 +3830,14 @@ private:
                          ambiguousPartyEndpoints.contains(endpointKey(player.externalIp, player.externalPort))) ||
                         (!player.internalIp.isEmpty() && player.internalPort != 0 &&
                          ambiguousPartyEndpoints.contains(endpointKey(player.internalIp, player.internalPort)));
-                    report << QStringLiteral("[%1] %2 | slot=%3 | SteamID-hash=%4 | externo=%5 | interno=%6%7")
+                    const QString hostMarker = player.isHost
+                        ? QStringLiteral(" | HOST INDICADO PELO CABECALHO")
+                        : QString();
+                    report << QStringLiteral("[%1] %2 | slot=%3 | SteamID-hash=%4 | externo=%5 | interno=%6%7%8")
                         .arg(playerNumber).arg(player.name).arg(player.wirePlayerId)
                         .arg(steam).arg(external).arg(internal)
-                        .arg(collision ? QStringLiteral(" | COLISAO IP:PORTA") : QString());
+                        .arg(collision ? QStringLiteral(" | COLISAO IP:PORTA") : QString())
+                        .arg(hostMarker);
                 }
                 report << QStringLiteral("");
                 report << QStringLiteral("Observacao: PlayerCount e o byte bruto do cabecalho; no 0x?9 ele nao e usado como quantidade de registros neste datagrama.");
