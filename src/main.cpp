@@ -1483,7 +1483,7 @@ private:
             }
             if (packetLobbyId != 0)
                 self->lobbyId_ = packetLobbyId;
-            if (!packetHostIp.isEmpty()) {
+            if (!packetHostIp.isEmpty() || !packetHostInternalIp.isEmpty()) {
                 self->hostIp_ = packetHostIp;
                 self->hostInternalIp_ = packetHostInternalIp;
                 self->hostPort_ = packetHostPort;
@@ -1581,12 +1581,14 @@ private:
                 table_->setItem(row, 3, new QTableWidgetItem());
             const QString port = table_->item(row, 2)
                 ? table_->item(row, 2)->text() : QString();
+            const bool hostKnown = !hostIp_.isEmpty() || !hostInternalIp_.isEmpty();
             const bool isHost =
                 (ip == hostIp_ && (hostPort_ == 0 || port.toUShort() == hostPort_)) ||
                 (ip == hostInternalIp_ &&
                  (hostInternalPort_ == 0 || port.toUShort() == hostInternalPort_));
-            table_->item(row, 3)->setText(isHost ? QStringLiteral("SIM")
-                                                 : QStringLiteral("NÃO"));
+            table_->item(row, 3)->setText(!hostKnown ? QStringLiteral("—")
+                                                 : (isHost ? QStringLiteral("SIM")
+                                                           : QStringLiteral("NÃO")));
         }
     }
 
