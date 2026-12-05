@@ -924,6 +924,7 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
     static qint64 pendingAtMs = 0;
     static int pendingFirstHalfCount = 0;
     static int pendingFollowUpPackets = 0;
+    static bool pendingFirstHalfSeen = false;
 
     if (resetState) {
         pendingPlayers.clear();
@@ -935,6 +936,7 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
         pendingAtMs = 0;
         pendingFirstHalfCount = 0;
         pendingFollowUpPackets = 0;
+        pendingFirstHalfSeen = false;
         return result;
     }
 
@@ -953,8 +955,12 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
         pendingAtMs = 0;
         pendingFirstHalfCount = 0;
         pendingFollowUpPackets = 0;
+        pendingFirstHalfSeen = false;
     }
+
+    const bool pendingFresh = pendingAtMs != 0 && now - pendingAtMs <= 10000;
     if (snap.packetKind == 0x8) {
+        // A new 0x?8 packet is the start of a multipart roster.
         pendingPlayers = snap.players;
         pendingHostIp = snap.hostIp;
         pendingHostInternalIp = snap.hostInternalIp;
@@ -964,37 +970,60 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
         pendingAtMs = now;
         pendingFirstHalfCount = pendingPlayers.size();
         pendingFollowUpPackets = 0;
+        pendingFirstHalfSeen = true;
+        snap.players = pendingPlayers;
     } else if (snap.packetKind == 0x9) {
-        const bool pendingFresh = !pendingPlayers.isEmpty() &&
-                                  now - pendingAtMs <= 10000;
-        if (pendingFresh) {
-            QSet<quint64> seen;
-            QList<PartyPlayerInfo> combined;
-            for (const PartyPlayerInfo& player : pendingPlayers) {
-                combined.append(player);
-                if (player.steamId)
-                    seen.insert(player.steamId);
-            }
-            for (const PartyPlayerInfo& player : snap.players) {
-                if (!player.steamId || !seen.contains(player.steamId)) {
-                    combined.append(player);
-                    if (player.steamId)
-                        seen.insert(player.steamId);
-                }
-            }
-            // Keep the merged roster so a lobby split over more than one
-            // 0x?9 datagram does not lose players decoded from earlier parts.
-            pendingPlayers = combined;
-            pendingAtMs = now;
-            ++pendingFollowUpPackets;
-            snap.players = pendingPlayers;
-            snap.hostIp = pendingHostIp;
-            snap.hostInternalIp = pendingHostInternalIp;
-            snap.hostPort = pendingHostPort;
-            snap.hostInternalPort = pendingHostInternalPort;
-            snap.lobbyId = pendingLobbyId;
+        // Some captures begin after the 0x?8 first half was already sent.
+        // Keep accumulating 0x?9 datagrams in that case instead of showing
+        // each continuation as an isolated, incomplete three-player roster.
+        if (!pendingFresh) {
+            pendingPlayers.clear();
+            pendingHostIp.clear();
+            pendingHostInternalIp.clear();
+            pendingHostPort = 0;
+            pendingHostInternalPort = 0;
+            pendingLobbyId = 0;
+            pendingFirstHalfCount = 0;
+            pendingFollowUpPackets = 0;
+            pendingFirstHalfSeen = false;
         }
+
+        QSet<QString> seen;
+        QList<PartyPlayerInfo> combined;
+        const auto rosterKey = [](const PartyPlayerInfo& player) {
+            if (player.steamId != 0)
+                return QStringLiteral("steam:%1").arg(player.steamId);
+            return QStringLiteral("endpoint:%1|%2|%3")
+                .arg(player.externalIp.isEmpty() ? player.internalIp : player.externalIp)
+                .arg(player.externalPort ? player.externalPort : player.internalPort)
+                .arg(player.name);
+        };
+        for (const PartyPlayerInfo& player : pendingPlayers) {
+            const QString key = rosterKey(player);
+            if (!seen.contains(key) && combined.size() < 18) {
+                seen.insert(key);
+                combined.append(player);
+            }
+        }
+        for (const PartyPlayerInfo& player : snap.players) {
+            const QString key = rosterKey(player);
+            if (!seen.contains(key) && combined.size() < 18) {
+                seen.insert(key);
+                combined.append(player);
+            }
+        }
+
+        pendingPlayers = combined;
+        pendingAtMs = now;
+        ++pendingFollowUpPackets;
+        snap.players = pendingPlayers;
+        snap.hostIp = pendingHostIp;
+        snap.hostInternalIp = pendingHostInternalIp;
+        snap.hostPort = pendingHostPort;
+        snap.hostInternalPort = pendingHostInternalPort;
+        snap.lobbyId = pendingLobbyId;
     } else if (snap.packetKind == 0x4) {
+        // 0x?4 is an authoritative, complete roster packet, not a match-end marker.
         pendingPlayers.clear();
         pendingHostIp.clear();
         pendingHostInternalIp.clear();
@@ -1004,6 +1033,7 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
         pendingAtMs = 0;
         pendingFirstHalfCount = 0;
         pendingFollowUpPackets = 0;
+        pendingFirstHalfSeen = false;
     }
 
     result.packetKind = snap.packetKind;
@@ -1016,7 +1046,7 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
     result.trailingBytes = snap.trailingBytes;
     result.parserStopReason = snap.parserStopReason;
     result.stoppedOnInvalidPlayer = snap.stoppedOnInvalidPlayer;
-    result.pendingFirstHalfAvailable = !pendingPlayers.isEmpty() &&
+    result.pendingFirstHalfAvailable = pendingFirstHalfSeen &&
         pendingAtMs != 0 && now - pendingAtMs <= 10000;
     result.pendingFirstHalfCount = pendingFirstHalfCount;
     result.pendingFollowUpPackets = pendingFollowUpPackets;
@@ -1266,6 +1296,33 @@ static bool runPartystateParserSelfTests(QString* failure) {
             .arg(decodedNames.join(QStringLiteral(", ")));
         return failure ? (*failure = details, false) : false;
     }
+
+    // Regression: capture can start after the 0x?8 first half. In that
+    // case, successive 0x?9 datagrams must still accumulate into one roster.
+    extractPlayersMw2saStyle(nullptr, 0, true);
+    QByteArray orphanFollowOne = makeSyntheticPartystate(0x9, 0, 0, {}, {}, 0, 0, 13);
+    orphanFollowOne.append(makeSyntheticPlayer(20, QStringLiteral("LateJoinOne"), 5020,
+                                                thirdInternal, thirdExternal, 29020, 31020,
+                                                true, false));
+    orphanFollowOne.append(makeSyntheticPlayer(21, QStringLiteral("LateJoinTwo"), 5021,
+                                                thirdInternal, thirdExternal, 29021, 31021,
+                                                true, true));
+    const ParsedPlayers orphanFirst = extractPlayersMw2saStyle(
+        reinterpret_cast<const u_char*>(orphanFollowOne.constData()), orphanFollowOne.size());
+    QByteArray orphanFollowTwo = makeSyntheticPartystate(0x9, 0, 0, {}, {}, 0, 0, 13);
+    orphanFollowTwo.append(makeSyntheticPlayer(21, QStringLiteral("LateJoinTwo"), 5021,
+                                                thirdInternal, thirdExternal, 29021, 31021,
+                                                true, false));
+    orphanFollowTwo.append(makeSyntheticPlayer(22, QStringLiteral("LateJoinThree"), 5022,
+                                                thirdInternal, thirdExternal, 29022, 31022,
+                                                true, true));
+    const ParsedPlayers orphanSecond = extractPlayersMw2saStyle(
+        reinterpret_cast<const u_char*>(orphanFollowTwo.constData()), orphanFollowTwo.size());
+    if (orphanFirst.players.size() != 2 || orphanFirst.pendingFirstHalfAvailable ||
+        orphanFirst.pendingFollowUpPackets != 1 ||
+        orphanSecond.players.size() != 3 || orphanSecond.pendingFirstHalfAvailable ||
+        orphanSecond.pendingFirstHalfCount != 0 || orphanSecond.pendingFollowUpPackets != 2)
+        return failure ? (*failure = QStringLiteral("0x?9-only capture regression: continuations were not accumulated without a 0x?8 first half"), false) : false;
 
     // A valid name may exceed 32 characters while remaining inside the
     // protocol's bounded 64-byte name field.
@@ -1733,6 +1790,9 @@ public:
         detectButton_ = new QPushButton(QStringLiteral("Detectar MW2/MW3"));
         gameRow->addWidget(gameLabel_, 1);
         gameRow->addWidget(detectButton_);
+        autoCaptureCheck_ = new QCheckBox(QStringLiteral("Captura automatica ao abrir o MW2"));
+        autoCaptureCheck_->setChecked(true);
+        gameRow->addWidget(autoCaptureCheck_);
         layout->addLayout(gameRow);
 
         auto* top = new QHBoxLayout();
@@ -1765,7 +1825,7 @@ public:
         layout->addLayout(controls);
 
         // Force Host
-        auto* fhBox = new QGroupBox(QStringLiteral("Force Host (externo, sem DLL)"));
+        auto* fhBox = new QGroupBox(QStringLiteral("PRIORIDADE — Force Host (assistente externo/manual)"));
         auto* fh = new QVBoxLayout(fhBox);
         auto* r1 = new QHBoxLayout();
         r1->addWidget(new QLabel(QStringLiteral("Processo:")));
@@ -1802,7 +1862,7 @@ public:
         copyForceHostOffButton_ = new QPushButton(QStringLiteral("Copiar comandos OFF"));
         r3->addWidget(copyForceHostOnButton_);
         r3->addWidget(copyForceHostOffButton_);
-        forceHostStatus_ = new QLabel(QStringLiteral("Automacao bloqueada; alternativa por console disponivel"));
+        forceHostStatus_ = new QLabel(QStringLiteral("PRIORIDADE: Force Host | perfil x64 nao validado; assistente manual parcial"));
         r3->addWidget(forceHostStatus_, 1);
         fh->addLayout(r3);
         layout->addWidget(fhBox);
@@ -1829,8 +1889,16 @@ public:
 
         connect(detectButton_, &QPushButton::clicked, this, [this] { detectAndApplyGame(); });
         connect(refreshButton_, &QPushButton::clicked, this, [this] { loadAdapters(); });
-        connect(startButton_, &QPushButton::clicked, this, [this] { startCapture(); });
-        connect(stopButton_, &QPushButton::clicked, this, [this] { stopCapture(); });
+        connect(startButton_, &QPushButton::clicked, this, [this] { startCapture(false); });
+        connect(stopButton_, &QPushButton::clicked, this, [this] { stopCapture(true); });
+        connect(autoCaptureCheck_, &QCheckBox::toggled, this, [this](bool enabled) {
+            manualCaptureStopSuppressed_ = false;
+            autoCaptureAttemptedPid_ = 0;
+            if (!enabled && running_)
+                stopCapture(false);
+            else if (enabled)
+                monitorGameProcess();
+        });
         connect(memNickButton_, &QPushButton::clicked, this, [this] { readNicksFromMemory(); });
         connect(blockButton_, &QPushButton::clicked, this, [this] { changeFirewall(true); });
         connect(unblockButton_, &QPushButton::clicked, this, [this] { changeFirewall(false); });
@@ -1860,26 +1928,27 @@ public:
         });
 
         loadAdapters();
-        detectAndApplyGame();
+        monitorGameProcess();
 
-        // redetect periodico
-        auto* timer = new QTimer(this);
-        connect(timer, &QTimer::timeout, this, [this] {
-            if (game_ == GameKind::Unknown)
-                detectAndApplyGame();
-        });
-        timer->start(5000);
+        // Monitora o processo continuamente para iniciar a captura antes
+        // de o primeiro partystate (0x?8) do lobby ser perdido.
+        gameMonitorTimer_ = new QTimer(this);
+        connect(gameMonitorTimer_, &QTimer::timeout, this,
+                [this] { monitorGameProcess(); });
+        gameMonitorTimer_->start(1500);
     }
 
     ~MainWindow() override {
         stopForceHost();
-        stopCapture();
+        stopCapture(false);
     }
 
 private:
     GameKind game_{GameKind::Unknown};
     QLabel* gameLabel_{};
     QPushButton* detectButton_{};
+    QCheckBox* autoCaptureCheck_{};
+    QTimer* gameMonitorTimer_{};
     QComboBox* adapters_{};
     QPushButton *refreshButton_{}, *startButton_{}, *stopButton_{}, *memNickButton_{};
     QPushButton *blockButton_{}, *unblockButton_{}, *exportButton_{};
@@ -1901,6 +1970,12 @@ private:
     std::atomic_bool running_{false};
     // Invalidates queued UI updates when a capture session stops/restarts.
     std::atomic<quint64> captureGeneration_{0};
+    DWORD monitoredProcessId_ = 0;
+    DWORD autoCaptureAttemptedPid_ = 0;
+    bool manualCaptureStopSuppressed_ = false;
+    bool partySessionActive_ = false;
+    qint64 partySessionStartedAtMs_ = 0;
+    qint64 lastPartystateAtMs_ = 0;
     QSet<QString> blocked_;
     QMap<QString, EndpointStats> stats_;
     QMap<QString, QString> playerNickByEndpoint_;
@@ -1915,8 +1990,11 @@ private:
     QString lastPartyDiagnosticReport_;
 
     void detectAndApplyGame() {
-        QString proc;
-        game_ = detectGame(&proc);
+        monitorGameProcess();
+    }
+
+    void updateDetectedGameUi(GameKind detected, const QString& proc) {
+        game_ = detected;
         if (game_ == GameKind::MW2) {
             gameLabel_->setText(QStringLiteral("Jogo: MW2 (iw4mp.exe) | portas 28960+ / 30000+"));
             processNameEdit_->setText(QStringLiteral("iw4mp.exe"));
@@ -1931,6 +2009,71 @@ private:
         status_->setText(game_ == GameKind::Unknown
                              ? QStringLiteral("Aguardando iw4mp.exe ou iw5mp.exe...")
                              : QStringLiteral("Jogo detectado: %1").arg(proc));
+    }
+
+    void resetPlayerSessionUi() {
+        extractPlayersMw2saStyle(nullptr, 0, true);
+        fragmentCache_.clear();
+        stats_.clear();
+        playerNickByEndpoint_.clear();
+        if (table_)
+            table_->setRowCount(0);
+        hostIp_.clear();
+        hostInternalIp_.clear();
+        hostPort_ = 0;
+        hostInternalPort_ = 0;
+        lobbyId_ = 0;
+        partySessionActive_ = false;
+        partySessionStartedAtMs_ = 0;
+        lastPartystateAtMs_ = 0;
+        lastPartyDiagnosticReport_.clear();
+        if (copyPartyDiagnosticButton_)
+            copyPartyDiagnosticButton_->setEnabled(false);
+    }
+
+    void monitorGameProcess() {
+        QString proc;
+        const GameKind detected = detectGame(&proc);
+        DWORD pid = 0;
+        if (detected == GameKind::MW2)
+            pid = findProcessId(QStringLiteral("iw4mp.exe"));
+        else if (detected == GameKind::MW3)
+            pid = findProcessId(QStringLiteral("iw5mp.exe"));
+
+        if (detected == GameKind::Unknown || pid == 0) {
+            if (running_ || captureThread_.joinable())
+                stopCapture(false);
+            if (monitoredProcessId_ != 0 || game_ != GameKind::Unknown) {
+                resetPlayerSessionUi();
+                monitoredProcessId_ = 0;
+                autoCaptureAttemptedPid_ = 0;
+                manualCaptureStopSuppressed_ = false;
+                updateDetectedGameUi(GameKind::Unknown, QString());
+                status_->setText(QStringLiteral("Jogo encerrado; captura e sessao do lobby finalizadas."));
+            } else if (game_ == GameKind::Unknown) {
+                gameLabel_->setText(QStringLiteral("Jogo: aguardando MW2 (iw4mp.exe)"));
+                if (!running_)
+                    status_->setText(QStringLiteral("Aguardando o MW2. A captura iniciara automaticamente."));
+            }
+            return;
+        }
+
+        if (detected != game_ || pid != monitoredProcessId_) {
+            if (running_ || captureThread_.joinable())
+                stopCapture(false);
+            resetPlayerSessionUi();
+            monitoredProcessId_ = pid;
+            autoCaptureAttemptedPid_ = 0;
+            manualCaptureStopSuppressed_ = false;
+            updateDetectedGameUi(detected, proc);
+        }
+
+        if (autoCaptureCheck_ && autoCaptureCheck_->isChecked() &&
+            !running_ && !manualCaptureStopSuppressed_ &&
+            autoCaptureAttemptedPid_ != pid) {
+            autoCaptureAttemptedPid_ = pid;
+            startCapture(true);
+        }
     }
 
     void loadAdapters() {
@@ -1956,21 +2099,30 @@ private:
         status_->setText(QStringLiteral("%1 interface(s)").arg(adapters_->count()));
     }
 
-    void startCapture() {
+    void startCapture(bool automatic = false) {
         if (running_)
             return;
+        if (!automatic)
+            manualCaptureStopSuppressed_ = false;
         if (game_ == GameKind::Unknown) {
-            QMessageBox::warning(this, QStringLiteral("Captura"),
-                QStringLiteral("Abra o MW2 ou MW3 e clique em Detectar MW2/MW3 antes de iniciar a captura."));
+            const QString message = QStringLiteral("Abra o MW2 antes de iniciar a captura.");
+            status_->setText(message);
+            if (!automatic)
+                QMessageBox::warning(this, QStringLiteral("Captura"), message);
             return;
         }
         if (!ensureNpcapRuntime()) {
-            QMessageBox::warning(this, QStringLiteral("Npcap"),
-                QStringLiteral("O runtime wpcap.dll nao foi encontrado. Instale o Npcap antes de iniciar a captura."));
+            const QString message = QStringLiteral("Npcap nao encontrado. Instale o runtime para capturar.");
+            status_->setText(message);
+            if (!automatic)
+                QMessageBox::warning(this, QStringLiteral("Npcap"), message);
             return;
         }
         if (adapters_->currentIndex() < 0) {
-            QMessageBox::warning(this, QStringLiteral("Npcap"), QStringLiteral("Sem interface."));
+            const QString message = QStringLiteral("Nenhuma interface Npcap disponivel. Atualize a lista de interfaces.");
+            status_->setText(message);
+            if (!automatic)
+                QMessageBox::warning(this, QStringLiteral("Npcap"), message);
             return;
         }
         const QString selectedDevice = adapters_->currentData().toString();
@@ -1989,11 +2141,17 @@ private:
         hostPort_ = 0;
         hostInternalPort_ = 0;
         lobbyId_ = 0;
+        partySessionActive_ = false;
+        partySessionStartedAtMs_ = 0;
+        lastPartystateAtMs_ = 0;
         const QByteArray device = selectedDevice.toLocal8Bit();
         char errbuf[PCAP_ERRBUF_SIZE]{};
         captureHandle_ = pcap_open_live(device.constData(), 65536, 1, 1000, errbuf);
         if (!captureHandle_) {
-            QMessageBox::critical(this, QStringLiteral("Erro"), QString::fromLocal8Bit(errbuf));
+            const QString message = QString::fromLocal8Bit(errbuf);
+            status_->setText(QStringLiteral("Falha ao abrir interface: %1").arg(message));
+            if (!automatic)
+                QMessageBox::critical(this, QStringLiteral("Erro"), message);
             return;
         }
         captureLinkType_ = pcap_datalink(captureHandle_);
@@ -2003,9 +2161,11 @@ private:
             const QString error = QString::fromLocal8Bit(pcap_geterr(captureHandle_));
             pcap_close(captureHandle_);
             captureHandle_ = nullptr;
-            QMessageBox::critical(this, QStringLiteral("Filtro Npcap"),
-                QStringLiteral("Nao foi possivel compilar o filtro de captura UDP.\\n\\n%1")
-                    .arg(error));
+            status_->setText(QStringLiteral("Falha ao compilar filtro UDP: %1").arg(error));
+            if (!automatic)
+                QMessageBox::critical(this, QStringLiteral("Filtro Npcap"),
+                    QStringLiteral("Nao foi possivel compilar o filtro de captura UDP.\\n\\n%1")
+                        .arg(error));
             return;
         }
         if (pcap_setfilter(captureHandle_, &filter) != 0) {
@@ -2013,9 +2173,11 @@ private:
             pcap_freecode(&filter);
             pcap_close(captureHandle_);
             captureHandle_ = nullptr;
-            QMessageBox::critical(this, QStringLiteral("Filtro Npcap"),
-                QStringLiteral("Nao foi possivel instalar o filtro de captura UDP.\\n\\n%1")
-                    .arg(error));
+            status_->setText(QStringLiteral("Falha ao instalar filtro UDP: %1").arg(error));
+            if (!automatic)
+                QMessageBox::critical(this, QStringLiteral("Filtro Npcap"),
+                    QStringLiteral("Nao foi possivel instalar o filtro de captura UDP.\\n\\n%1")
+                        .arg(error));
             return;
         }
         pcap_freecode(&filter);
@@ -2025,7 +2187,9 @@ private:
         adapters_->setEnabled(false);
         refreshButton_->setEnabled(false);
         detectButton_->setEnabled(false);
-        status_->setText(QStringLiteral("Capturando..."));
+        status_->setText(automatic
+            ? QStringLiteral("Captura automatica ativa; aguardando entrada no lobby MW2...")
+            : QStringLiteral("Capturando..."));
 
         QPointer<MainWindow> self(this);
         const quint64 captureGeneration = captureGeneration_.fetch_add(1) + 1;
@@ -2053,7 +2217,7 @@ private:
                 QMetaObject::invokeMethod(self, [self, captureError, captureGeneration] {
                     if (!self || self->captureGeneration_.load() != captureGeneration)
                         return;
-                    self->stopCapture();
+                    self->stopCapture(false);
                     if (!captureError.isEmpty())
                         self->status_->setText(
                             QStringLiteral("Falha na captura: %1").arg(captureError));
@@ -2062,7 +2226,9 @@ private:
         });
     }
 
-    void stopCapture() {
+    void stopCapture(bool userInitiated = true) {
+        if (userInitiated && monitoredProcessId_ != 0)
+            manualCaptureStopSuppressed_ = true;
         if (!running_ && !captureThread_.joinable())
             return;
         // Discard packet/UI callbacks queued by this or any earlier session.
@@ -2081,7 +2247,11 @@ private:
         if (adapters_) adapters_->setEnabled(true);
         if (refreshButton_) refreshButton_->setEnabled(true);
         if (detectButton_) detectButton_->setEnabled(true);
-        if (status_) status_->setText(QStringLiteral("Captura parada."));
+        extractPlayersMw2saStyle(nullptr, 0, true);
+        fragmentCache_.clear();
+        if (status_) status_->setText(userInitiated
+            ? QStringLiteral("Captura parada manualmente. A captura automatica volta quando o jogo for reaberto ou reativada.")
+            : QStringLiteral("Captura encerrada."));
     }
 
     void processPacket(const pcap_pkthdr* header, const u_char* packet,
@@ -2382,6 +2552,20 @@ private:
                 self->hostInternalPort_ = packetHostInternalPort;
                 self->refreshHostColumn();
             }
+            if (partyPacketKind == 0x4) {
+                // MW2KT defines 0x?4 as a complete roster. Remove departed
+                // members instead of leaving stale rows from earlier updates.
+                self->table_->setRowCount(0);
+                self->stats_.clear();
+                self->playerNickByEndpoint_.clear();
+            }
+            if (partyPacketKind != 0 && !self->partySessionActive_) {
+                self->partySessionActive_ = true;
+                self->partySessionStartedAtMs_ = QDateTime::currentMSecsSinceEpoch();
+            }
+            if (partyPacketKind != 0)
+                self->lastPartystateAtMs_ = QDateTime::currentMSecsSinceEpoch();
+
             // Popula a lista diretamente dos membros do partystate, incluindo
             // o proprio host quando ele e o jogador local desta maquina.
             for (const PartyPlayerInfo& player : partyPlayers) {
@@ -2434,10 +2618,11 @@ private:
                 }
                 report << QStringLiteral("");
                 report << QStringLiteral("Observacao: PlayerCount e o byte bruto do cabecalho; compare com a lista combinada, especialmente no pacote 0x?9.");
+                report << QStringLiteral("Sem 0x?8, pacotes 0x?9 consecutivos agora sao acumulados por ate 10 segundos; a primeira metade continua marcada como ausente.");
                 self->lastPartyDiagnosticReport_ = report.join(QLatin1Char('\n'));
                 self->copyPartyDiagnosticButton_->setEnabled(true);
                 self->status_->setText(
-                    QStringLiteral("Jogadores identificados: %1 | partystate 0x%2: cabecalho=%3, pacote=%4, combinados=%5%6")
+                    QStringLiteral("Lobby detectado | jogadores=%1 | partystate 0x%2: cabecalho=%3, pacote=%4, combinados=%5%6")
                         .arg(self->table_->rowCount())
                         .arg(partyPacketKind, 1, 16)
                         .arg(advertisedPlayerCount)
@@ -2639,23 +2824,21 @@ private:
         const QString commands = enable
             ? QStringLiteral("party_hostmigration 0\n"
                              "party_connectTimeout 1\n"
-                             "party_minplayers 2\n"
-                             "set requireOpenNat 1\n")
+                             "party_minplayers 2\n")
             : QStringLiteral("party_hostmigration 1\n"
                              "party_connectTimeout 0\n"
-                             "party_minplayers 1\n"
-                             "set requireOpenNat 0\n");
+                             "party_minplayers 1\n");
         QApplication::clipboard()->setText(commands);
         forceHostStatus_->setText(enable
             ? QStringLiteral("Comandos ON copiados; cole no console do MW2")
             : QStringLiteral("Comandos OFF copiados; cole no console do MW2"));
         QMessageBox::information(this, QStringLiteral("Force Host - console"),
-            QStringLiteral("Os comandos foram copiados. Abra o console do MW2 e cole-os.\n\n"
-                           "Baseados no projeto MW2 Lobby Tools (Steam v1.2.211). "
-                           "A compatibilidade com seu executavel ainda nao foi confirmada. "
-                           "A linha requireOpenNat pode ser bloqueada: o projeto original "
-                           "altera esse DVAR por uma funcao interna. "
-                           "A copia nao significa que voce virou host."));
+            QStringLiteral("Os tres comandos de console foram copiados.\n\n"
+                           "O projeto de referencia também chama internamente "
+                           "DVAR::SetBoolByName(\"requireOpenNat\", true/false); "
+                           "isso nao equivale a um comando 'set' e nao e reproduzido por este assistente externo. "
+                           "O helper e parcial, nao escolhe o host por si so e nao altera memoria do jogo. "
+                           "A compatibilidade dos comandos com esta build ainda precisa ser testada."));
     }
 
     void diagnoseLegacyForceHostProfile() {
