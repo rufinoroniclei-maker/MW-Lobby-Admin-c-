@@ -1928,7 +1928,16 @@ private:
 int main(int argc, char* argv[]) {
     if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--self-test")) {
         QString failure;
-        return runPartystateParserSelfTests(&failure) ? 0 : 1;
+        if (runPartystateParserSelfTests(&failure)) {
+            QFile::remove(QStringLiteral("partystate-self-test-failure.txt"));
+            return 0;
+        }
+        QFile report(QStringLiteral("partystate-self-test-failure.txt"));
+        if (report.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            QTextStream out(&report);
+            out << failure;
+        }
+        return 1;
     }
     QApplication app(argc, argv);
     MainWindow w;
