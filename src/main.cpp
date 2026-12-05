@@ -379,7 +379,7 @@ struct PartySnapshot {
 
 static QString ipFromBytes(const u_char* b) {
     return QStringLiteral("%1.%2.%3.%4")
-        .arg(b[0]).arg(b[1]).arg(b[2]).arg(b[3]);
+        .arg(int(b[0])).arg(int(b[1])).arg(int(b[2])).arg(int(b[3]));
 }
 
 static bool parseOnePartyPlayer(const u_char* p, int len, int& off,
