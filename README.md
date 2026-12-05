@@ -76,6 +76,7 @@ This is a manual, experimental console route—not proof that the current execut
 
 ### Validation still required
 
+- Npcap runtime is required only when starting packet capture; the executable now delay-loads Npcap so the parser self-tests and UI can start without the runtime installed.
 - Build with the Windows workflow (Qt 6 / MSVC / Npcap SDK); CI runs `--self-test` against synthetic MW2 `0x?8` + `0x?9` and `0x?4` packets, invalid validation bytes, UTF-8 names, host identification and two players sharing one public NAT IP.
 - Compare the parser output against a real MW2 capture / MW2KT output before treating live results as verified.
 - Capture a real MW2 lobby and compare decoded party members against MW2sa output or another trusted reference.
