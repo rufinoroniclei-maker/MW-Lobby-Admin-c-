@@ -1594,7 +1594,7 @@ private:
             table_->insertRow(row);
         }
 
-remove unused direction        const QString values[] = {
+        const QString values[] = {
             st.nick.isEmpty() ? QStringLiteral("—") : st.nick,
             ip, port,
             (hostIp_.isEmpty() && hostInternalIp_.isEmpty())
