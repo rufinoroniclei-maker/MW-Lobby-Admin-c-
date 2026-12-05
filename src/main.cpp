@@ -2605,6 +2605,97 @@ QString defaultAobFor(GameKind g) {
     return QStringLiteral("45 33 C0 48 8D 0D ?? ?? ?? ?? 33 D2 E8 ?? ?? ?? ?? 4C 8D 0D");
 }
 
+
+QString lobbyParameterCategory(const QString& name) {
+    if (name == QStringLiteral("party_host"))
+        return QStringLiteral("Estado do host (IW4x x64: DVAR_ROM)");
+    if (name == QStringLiteral("party_hostmigration") ||
+        name.startsWith(QStringLiteral("partymigrate_")))
+        return QStringLiteral("Migracao do host");
+    if (name == QStringLiteral("requireOpenNat") ||
+        name == QStringLiteral("Live_CanHostServer") ||
+        name == QStringLiteral("CanHostServer") ||
+        name == QStringLiteral("xblive_hostingprivateparty"))
+        return QStringLiteral("Elegibilidade/seleção de host");
+    if (name.startsWith(QStringLiteral("party_search")) ||
+        name == QStringLiteral("party_connectToOthers") ||
+        name == QStringLiteral("party_currentSearchTier") ||
+        name == QStringLiteral("party_defaultSearchTier") ||
+        name == QStringLiteral("party_maxSearchTier") ||
+        name == QStringLiteral("party_minplayers"))
+        return QStringLiteral("Busca e matchmaking");
+    if (name == QStringLiteral("party_enable") ||
+        name == QStringLiteral("sv_lanonly") ||
+        name == QStringLiteral("net_port") ||
+        name.startsWith(QStringLiteral("sv_")))
+        return QStringLiteral("Configuracao de servidor IW4x");
+    if (name.startsWith(QStringLiteral("party_")))
+        return QStringLiteral("Configuracao de party/lobby");
+    return {};
+}
+
+QStringList buildIw4xDediResearchGuide() {
+    return {
+        QStringLiteral("MW2 / IW4x / DEDI - NOTAS DE COMPATIBILIDADE"),
+        QStringLiteral("Escopo: referencias documentais e diagnostico somente leitura; nao aplica configuracoes."),
+        QStringLiteral(""),
+        QStringLiteral("1. IW4x x64 - party_host"),
+        QStringLiteral("No codigo atual do IW4x, party_host e registrado como DVAR_ROM (somente leitura para o usuario). O proprio codigo o atualiza internamente ao iniciar/parar uma party e durante a migracao. A presenca da string nao autoriza usar 'set party_host' como Force Host."),
+        QStringLiteral(""),
+        QStringLiteral("2. IW4x x64 - party_hostmigration"),
+        QStringLiteral("A fonte do IW4x informa que, em x64, a condicao foi compilada como sempre verdadeira e nao resta um DVAR equivalente para desligar a migracao. O projeto contorna comportamentos de migracao por alteracoes internas especificas dessa build. O antigo conselho x86 'party_hostmigration 0' nao deve ser transplantado para IW4x x64."),
+        QStringLiteral(""),
+        QStringLiteral("3. Binarios diferentes"),
+        QStringLiteral("IW4x e o multiplayer Steam original (iw4mp.exe) sao alvos distintos. Assinaturas, enderecos, RVAs, ABI, estruturas e flags DVAR do IW4x nao sao perfil validado para o iw4mp.exe do usuario. A assinatura PartyHost_Frame e apenas uma referencia candidata; hash igual/semelhante ou hit unico nao prova funcao nem autoriza hook."),
+        QStringLiteral(""),
+        QStringLiteral("4. Servidor dedicado IW4x versus lobby MW2 DEDI"),
+        QStringLiteral("O IW4x documenta servidor dedicado iniciado pelo proprio iw4x.exe com -dedicated. Parametros como party_enable, sv_lanonly, net_port e sv_maxclients pertencem ao contexto de configuracao de servidor IW4x; sua presenca/ausencia no iw4mp.exe original nao prova equivalencia."),
+        QStringLiteral("No MW2 Steam original, a discussao publica sobre DediGamer descreve uma hipotese de peer persistente/super-peer eleito pelo matchmaking. Isso e relato comunitario, nao especificacao oficial nem prova dos parametros internos do produto. O programa nao presume que exista um executavel dedicado separado ou uma lista de DVARs confirmada para DediGamer."),
+        QStringLiteral(""),
+        QStringLiteral("5. Como interpretar a varredura"),
+        QStringLiteral("Encontrar uma string comprova somente que os bytes do nome existem no modulo. Nao comprova que seja um DVAR ativo, que aceite comando, que seja gravavel ou que altere a eleicao do host. Ausencia tambem nao prova inexistencia: nomes podem ser removidos, hashados ou montados dinamicamente."),
+        QStringLiteral(""),
+        QStringLiteral("6. Protecoes mantidas"),
+        QStringLiteral("Force Host automatico continua bloqueado. Este diagnostico nao escreve na memoria, nao injeta DLL, nao instala detours e nao altera matchmaking. Comandos de console copiados pelo assistente continuam experimentais e precisam de validacao na build exata."),
+        QStringLiteral(""),
+        QStringLiteral("Fontes de referencia:"),
+        QStringLiteral("IW4x Party.cpp: https://github.com/iw4x/iw4x-client/blob/main/src/Components/Modules/Party.cpp"),
+        QStringLiteral("IW4x Dvar.cpp: https://github.com/iw4x/iw4x-client/blob/main/src/Components/Modules/Dvar.cpp"),
+        QStringLiteral("IW4x Structs.hpp (flag DVAR_ROM): https://github.com/iw4x/iw4x-client/blob/main/src/Game/Structs.hpp"),
+        QStringLiteral("IW4x README/dedicated: https://github.com/iw4x/iw4x-client"),
+        QStringLiteral("Discussao comunitaria DediGamer (13/08/2025): https://steamcommunity.com/app/10190/discussions/0/595157217621064942/")
+    };
+}
+
+bool runResearchGuardSelfTests(QString* failure) {
+    const auto fail = [failure](const QString& message) {
+        if (failure) *failure = QStringLiteral("Research guard self-test: ") + message;
+        return false;
+    };
+    if (!lobbyParameterCategory(QStringLiteral("party_host")).contains(QStringLiteral("DVAR_ROM")))
+        return fail(QStringLiteral("party_host deve ser classificado como estado ROM no IW4x x64"));
+    if (lobbyParameterCategory(QStringLiteral("party_hostmigration")) !=
+        QStringLiteral("Migracao do host"))
+        return fail(QStringLiteral("party_hostmigration deve ser classificado como migracao"));
+    if (lobbyParameterCategory(QStringLiteral("partymigrate_timeout")) !=
+        QStringLiteral("Migracao do host"))
+        return fail(QStringLiteral("partymigrate_* deve ser classificado como migracao"));
+    if (lobbyParameterCategory(QStringLiteral("party_searchRandomDelay")) !=
+        QStringLiteral("Busca e matchmaking"))
+        return fail(QStringLiteral("party_search* deve ser classificado como matchmaking"));
+    if (lobbyParameterCategory(QStringLiteral("sv_lanonly")) !=
+        QStringLiteral("Configuracao de servidor IW4x"))
+        return fail(QStringLiteral("sv_lanonly deve ser classificado como configuracao de servidor"));
+    const QString guide = buildIw4xDediResearchGuide().join(QLatin1Char('\n'));
+    if (!guide.contains(QStringLiteral("DVAR_ROM")) ||
+        !guide.contains(QStringLiteral("sempre verdadeira")) ||
+        !guide.contains(QStringLiteral("peer persistente/super-peer")) ||
+        !guide.contains(QStringLiteral("nao escreve na memoria")))
+        return fail(QStringLiteral("guia deve preservar as ressalvas tecnicas e de seguranca"));
+    if (failure) failure->clear();
+    return true;
+}
+
 }  // namespace
 
 class MainWindow final : public QMainWindow {
@@ -2690,6 +2781,8 @@ public:
         auto* r2b = new QHBoxLayout();
         forceHostXrefButton_ = new QPushButton(QStringLiteral("Buscar referencias x64 (somente leitura)"));
         r2b->addWidget(forceHostXrefButton_);
+        iw4xDediGuideButton_ = new QPushButton(QStringLiteral("Guia IW4x / DEDI"));
+        r2b->addWidget(iw4xDediGuideButton_);
         legacyDiagnosticButton_ = new QPushButton(QStringLiteral("Diagnosticar perfil legado"));
         r2b->addWidget(legacyDiagnosticButton_);
         copyDiagnosticButton_ = new QPushButton(QStringLiteral("Copiar diagnostico"));
@@ -2763,6 +2856,8 @@ public:
         connect(scanButton_, &QPushButton::clicked, this, [this] { runPatternScan(); });
         connect(forceHostXrefButton_, &QPushButton::clicked, this,
                 [this] { scanForceHostXrefs(); });
+        connect(iw4xDediGuideButton_, &QPushButton::clicked, this,
+                [this] { copyIw4xDediGuide(); });
         connect(copyForceHostOnButton_, &QPushButton::clicked, this,
                 [this] { copyForceHostCommands(true); });
         connect(copyForceHostOffButton_, &QPushButton::clicked, this,
@@ -2808,6 +2903,7 @@ private:
     QPushButton *forceHostButton_{}, *scanButton_{}, *forceHostXrefButton_{};
     QPushButton *copyForceHostOnButton_{}, *copyForceHostOffButton_{};
     QPushButton *legacyDiagnosticButton_{}, *copyDiagnosticButton_{};
+    QPushButton *iw4xDediGuideButton_{};
     QLineEdit *search_{}, *processNameEdit_{}, *offsetEdit_{}, *patternEdit_{};
     QSpinBox* forceValueSpin_{};
     QCheckBox* usePointerPlus12_{};
@@ -3697,6 +3793,19 @@ private:
                            "A compatibilidade dos comandos com esta build ainda precisa ser testada."));
     }
 
+    void copyIw4xDediGuide() {
+        lastForceHostReport_ = buildIw4xDediResearchGuide().join(QLatin1Char('\n'));
+        QApplication::clipboard()->setText(lastForceHostReport_);
+        copyDiagnosticButton_->setEnabled(true);
+        forceHostStatus_->setText(QStringLiteral("Guia IW4x / DEDI copiado | Force Host permanece somente leitura"));
+        QMessageBox box(this);
+        box.setIcon(QMessageBox::Information);
+        box.setWindowTitle(QStringLiteral("Guia IW4x / DEDI"));
+        box.setText(QStringLiteral("O guia de compatibilidade foi copiado. Ele separa o servidor dedicado IW4x do modelo de lobby P2P do MW2 Steam."));
+        box.setDetailedText(lastForceHostReport_);
+        box.exec();
+    }
+
     void scanForceHostXrefs() {
         const QString proc = processNameEdit_->text().trimmed();
         if (proc.compare(QStringLiteral("iw4mp.exe"), Qt::CaseInsensitive) != 0) {
@@ -3777,7 +3886,18 @@ private:
             QStringLiteral("onlinegame"),
             QStringLiteral("onlinegameandhost"),
             QStringLiteral("onlineunrankedgameandhost"),
-            QStringLiteral("sv_maxclients")
+            QStringLiteral("sv_maxclients"),
+            // Dedicated-server DVARs documented by IW4x. These are not
+            // presumed to exist or behave the same in stock Steam iw4mp.exe.
+            QStringLiteral("party_enable"),
+            QStringLiteral("sv_lanonly"),
+            QStringLiteral("net_port"),
+            QStringLiteral("sv_timeout"),
+            QStringLiteral("sv_reconnectlimit"),
+            QStringLiteral("sv_replaceBots"),
+            QStringLiteral("sv_voice"),
+            QStringLiteral("sv_voicequality"),
+            QStringLiteral("sv_hostname")
         };
 
         forceHostStatus_->setText(QStringLiteral("Buscando referências x64 no código (somente leitura)..."));
@@ -3828,6 +3948,18 @@ private:
             }
             lines << QStringLiteral("%1: %2 ocorrencia(s): %3")
                          .arg(name).arg(hits.size()).arg(addresses.join(QStringLiteral(", ")));
+        }
+
+        lines << QStringLiteral("");
+        lines << QStringLiteral("CLASSIFICACAO DOS NOMES CANDIDATOS:");
+        lines << QStringLiteral("Grupo e quantidade de strings encontradas; a classificacao e contextual, nao confirma DVAR ativo ou editavel.");
+        for (const QString& name : names) {
+            const QString category = lobbyParameterCategory(name);
+            if (category.isEmpty())
+                continue;
+            const QList<uintptr_t> hits = stringHits.value(name);
+            lines << QStringLiteral("%1 | grupo=%2 | ocorrencias=%3")
+                         .arg(name).arg(category).arg(hits.size());
         }
 
         lines << QStringLiteral("");
@@ -4083,6 +4215,11 @@ private:
                              .arg(QString::fromLatin1(ref.instructionBytes.toHex(' ').toUpper()));
             }
         }
+
+        lines << QStringLiteral("");
+        lines << QStringLiteral("NOTAS DE PESQUISA IW4X / MW2 DEDI:");
+        for (const QString& note : buildIw4xDediResearchGuide())
+            lines << note;
 
         lines << QStringLiteral("");
         lines << QStringLiteral("INTERPRETACAO:");
@@ -4365,7 +4502,7 @@ private:
 int main(int argc, char* argv[]) {
     if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--self-test")) {
         QString failure;
-        if (runPartystateParserSelfTests(&failure)) {
+        if (runPartystateParserSelfTests(&failure) && runResearchGuardSelfTests(&failure)) {
             QFile::remove(QStringLiteral("partystate-self-test-failure.txt"));
             return 0;
         }
