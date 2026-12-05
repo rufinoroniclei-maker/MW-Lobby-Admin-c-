@@ -1,33 +1,21 @@
 [README.md](https://github.com/user-attachments/files/35911989/README.md)
 # MW Lobby Admin Roni — C++ / Windows
 
-Captura UDP (28960 / 27014–27016), nicks via **partystate**, Force Host externo com **pattern scan + resolução RIP** de globais (dvar*).
+Aplicativo Windows em C++/Qt para observar tráfego UDP de lobbies MW2, decodificar membros de `partystate`, identificar endpoints, marcar o host anunciado pelo pacote e exportar CSV.
 
-## Force Host 64-bit (Steam vanilla)
+## Estado do Force Host
 
-Offsets absolutos antigos (ex. `133A5A4`) **não funcionam** no `iw4mp.exe` x64.
+**A automação Force Host está desativada e o scanner é somente leitura.** O executável MW2 Steam analisado nesta investigação é x64; o projeto legado fornecido é x86 e seu endereço absoluto não se aplica.
 
-### AOBs recomendados (analisados nos bins)
+A assinatura AOB abaixo é apenas uma âncora experimental para diagnóstico de inicialização/DVAR. No executável testado, o destino de `LEA RCX` é a string `com_statmon`, e o destino de `LEA R9` contém uma descrição de Streaming SIMD Extensions. Isso **não** identifica `xblive_hostingprivateparty` nem o mecanismo que seleciona o host.
 
-**MW2 (`iw4mp.exe`) — xblive_hostingprivateparty:**
 ```
 45 33 C0 48 8D 0D ?? ?? ?? ?? 33 D2 E8 ?? ?? ?? ?? 4C 8D 0D
 ```
 
-**MW3 (`iw5mp.exe`) — xblive_hostingprivateparty:**
-```
-45 33 C0 48 8D 0D ?? ?? ?? ?? 33 D2 E8 ?? ?? ?? ?? 4C 8D 0D
-```
-(mesmo formato; o scan resolve o global em runtime)
+O scanner lê apenas o módulo principal e mostra destinos RIP-relative, referências globais candidatas e prévias de memória. Esses resultados são evidências para análise, não endereços de escrita. Não há `WriteProcessMemory` nem permissões `PROCESS_VM_WRITE`/`PROCESS_VM_OPERATION` no código. O botão de Force Host automático permanece bloqueado até que a função e o layout exatos de uma build sejam demonstrados.
 
-### O que o scan faz agora
-
-1. Localiza o AOB no módulo principal  
-2. Procura `mov [rip+disp], rax` (`48 89 05`) na vizinhança  
-3. Resolve o **VA do global** (ponteiro de dvar)  
-4. Preenche o offset manual e usa esse alvo no Force Host  
-
-Marque **ptr+12** só se estiver na lógica clássica de ponteiro de party; para global de dvar, teste também **desmarcado** (escrita direta).
+A alternativa de console é experimental: copiar comandos não prova que o executável os aceitou nem que o matchmaking escolheu este computador como host. O comando `requireOpenNat` pode exigir a função interna DVAR usada pelo projeto de referência.
 
 ## Nicks
 
@@ -36,3 +24,119 @@ Extraídos de payloads `partystate` (método MW2sa / RE pública).
 ## Build
 
 Qt 6 + Npcap SDK + CMake, x64. Execute como Administrador.
+
+## Licença
+
+O código-fonte original deste projeto é disponibilizado sob a licença **MIT**. Consulte o arquivo [LICENSE](LICENSE) para o texto completo e as permissões.
+
+A licença MIT deste repositório não substitui nem amplia as licenças de bibliotecas, SDKs ou ferramentas de terceiros. Componentes como Qt e Npcap permanecem sujeitos aos respectivos termos. Marcas, jogos, conteúdo e arquivos de Call of Duty / Modern Warfare pertencem aos respectivos titulares e não são licenciados por este arquivo.
+
+## Development branch: player detection and safe host status
+
+This branch introduces a conservative UI and packet-processing pass:
+
+- The main table now contains only **confirmed** player records and has four columns: Nickname, IP, Port, Host.
+- Unidentified network endpoints are kept in internal counters rather than displayed as players.
+- The CSV export now matches the four visible columns.
+- MW2 `partystate` decoding follows the supplied MW2KT source offsets, including the validation byte, host internal/external IPs and ports, UTF-8 names, and packet variants (`0x?4`, `0x?8`, `0x?9`). Split packets are merged by SteamID with a bounded timeout.
+- Host identity is read from the partystate header's external host IP; it is not inferred from member order.
+- Remote endpoint direction prefers local IPv4 addresses enumerated from Windows adapters, avoiding the previous mistake of treating a peer port (30000+) as the local game port. Ethernet VLAN tags and raw/loopback link types are also handled.
+- The MW2-style parser is not applied to MW3 traffic.
+- UDP payload parsing respects the IPv4 total-length field.
+- The parser no longer assumes that the first member in a partystate packet is the host.
+
+### Important limitations
+
+**Player identification still needs live validation.** The MW2 parser now follows the MW2KT `PckPartystate` / `PckPartystatePlayer` offsets and packet-type flow, but must be tested against real captures and compared with MW2KT output. MW3 requires a separately verified parser. Memory string scanning is diagnostic only and must not be used to associate a nickname with an IP. Bounded IPv4 fragment reassembly is implemented, including overlap rejection and expiry. IPv6 is not implemented. The capture still needs testing against the exact Npcap adapter/link type and real lobby traffic.
+
+**Force Host console fallback.** The UI can copy the command set used by the public MW2 Lobby Tools reference project for MW2 (Steam v1.2.211). Enable:
+```
+party_hostmigration 0
+party_connectTimeout 1
+party_minplayers 2
+set requireOpenNat 1
+```
+Disable:
+```
+party_hostmigration 1
+party_connectTimeout 0
+party_minplayers 1
+set requireOpenNat 0
+```
+This is a manual, experimental console route—not proof that the current executable accepts every DVAR or that matchmaking selected this PC as host. In the reference source, `requireOpenNat` is changed through an internal DVAR function, so the copied `set requireOpenNat` line may be rejected by the console. The original reference project uses an injected DLL and internal game functions; this project does not inject it.
+
+**Legacy Force Host profile diagnostics.** The supplied `MW2-Force-Host-main` C# source targets x86, sets the process name to `iw4mp`, and uses absolute pointer-slot VA `0x01333D24` (decimal `20135204`). It reads a 32-bit pointer there and writes a 32-bit value at pointer `+12`: `1` while enabled and `4` when disabled, on a 500 ms timer. The source does not relocate that VA using the process module base. This is a build-specific memory layout, not a universal MW2 address.
+
+The application now has **Diagnosticar perfil legado**. It is read-only and reports executable path/file SHA-256, process architecture, image base/size, SHA-256 of executable sections as loaded in memory, whether the legacy pointer slot is in the expected x86 image, the pointer currently stored there, and the readability/writability/current value of the `+12` field. The in-memory code hash helps identify the actual game build when a Steam wrapper changes the on-disk executable. It never writes to the game. **The automatic Force Host remains disabled** until the exact `iw4mp.exe` hash and layout have been validated. Run the game, click this diagnostic button, and share the copied report to proceed with the correct profile.
+
+**Force Host is intentionally fail-closed in this branch.** An AOB hit and nearby RIP-relative global are only candidates; they do not prove the target variable's type, layout, game build, or safe value. The scan is restricted to the main executable module and displays the process executable SHA-256 so a future profile can be tied to an exact build. The application therefore refuses to write to the guessed address. A version-specific profile and independent validation are required before enabling writes. The UI must not report Force Host as active merely because a scan succeeded.
+
+### Validation still required
+
+- Npcap runtime is required only when starting packet capture; the executable now delay-loads Npcap so the parser self-tests and UI can start without the runtime installed.
+- Build with the Windows workflow (Qt 6 / MSVC / Npcap SDK); CI runs `--self-test` against synthetic MW2 `0x?8` + `0x?9` and `0x?4` packets, invalid validation bytes, UTF-8 names, host identification and two players sharing one public NAT IP.
+- Compare the parser output against a real MW2 capture / MW2KT output before treating live results as verified.
+- Capture a real MW2 lobby and compare decoded party members against MW2sa output or another trusted reference.
+- Test packet fragmentation/reassembly and multiple network adapters.
+- Implement and test MW3 parsing independently.
+- Validate a version-specific Force Host profile before re-enabling memory writes.
+
+### Captura Npcap: ciclo de vida e filtro
+
+- Se `pcap_next_ex` encerrar a captura com erro inesperado, a aplicação agenda a recuperação da interface na thread Qt, junta a thread de captura e fecha o handle sem deixar o botão preso em “Capturando...”.
+- Se o filtro BPF UDP não puder ser compilado ou instalado, a inicialização é interrompida e o erro de `pcap_geterr` é exibido. A aplicação não continua silenciosamente com a captura sem o filtro previsto.
+- O encerramento manual continua separado da recuperação por erro, evitando uma segunda rotina de parada.
+
+### Diagnóstico de salas com 12 jogadores
+
+- Pacotes UDP MW2 com a assinatura exata `FF FF FF FF 30 "partystate" 00` são reconhecidos antes do filtro de portas. Isso permite processar partystate recebido em portas P2P/peer fora da faixa observada, sem aceitar tráfego UDP genérico fora das portas configuradas.
+- Se a direção do pacote não puder ser determinada porque os dois endpoints não correspondem a um IP local e usam portas peer equivalentes, a lista de jogadores do partystate ainda é processada, mas o endpoint remoto do próprio pacote não é inventado.
+- O parser preserva separadamente o byte `PlayerCount` do cabeçalho e a quantidade de registros decodificados. A interface inclui **Copiar diagnostico dos jogadores**, com tipo do pacote, contagem bruta, registros do pacote, lista combinada após 0x?8/0x?9 e a relação dos jogadores.
+- O self-test agora cobre uma sala sintética de 12 jogadores dividida entre 0x?8 e 0x?9, incluindo a deduplicação do último jogador repetido no início do pacote de continuação.
+- The protocol's 64-byte UTF-8 name bound is retained, but a separate 32-character restriction was removed; a regression now verifies a valid 40-character nickname is not discarded.
+- Player roster diagnostics distinguish the raw header count, successfully parsed records in the current packet, and the unique combined roster.
+- The 12-player split-packet regression now includes detailed decoded-name/count output on failure so any boundary mismatch is diagnosable from CI.
+- The 0x?9 follow-up parser now reads the raw PlayerCount byte at offset 21, matching MW2KT's constructor behavior; the 12-player regression checks this header field as well as the merged roster.
+- Starting a new capture clears the previous player-diagnostic report until the new lobby produces a valid partystate packet, preventing stale reports from being copied accidentally.
+
+### Salas grandes e continuações múltiplas MW2
+
+- A lista pendente agora acumula registros únicos de cada datagrama `0x?9` sucessivo, deduplicando por SteamID contra a primeira metade `0x?8` e contra continuações anteriores.
+- O parser mantém a regra do protocolo de ler registros por limite de bytes disponíveis; o byte `PlayerCount` é registrado como valor bruto e não usado como quantidade de registros dentro de cada datagrama.
+- O diagnóstico mostra comprimento do payload, offset inicial dos registros, bytes consumidos, bytes restantes e motivo exato do fim da leitura (`REGISTRO_INVALIDO`, `CAUDA_MENOR_QUE_73_BYTES`, `LIMITE_DE_18_REGISTROS` ou `FIM_EXATO_DO_PAYLOAD`).
+- O diagnóstico informa se a primeira metade `0x?8` está disponível, quantos registros vieram nela, quantos pacotes `0x?9` foram acumulados e a idade do estado pendente.
+- O self-test de 12 jogadores agora divide a continuação em dois datagramas `0x?9`, repetindo o jogador de fronteira e verificando a lista final com 12 SteamIDs únicos.
+
+## Assinatura digital e reputação do executável
+
+Os ZIPs produzidos atualmente pelo GitHub Actions são **não assinados com Authenticode**. Uma compilação aprovada e um SHA-256 verificável comprovam a origem do artefato dentro do fluxo do projeto, mas não significam que Microsoft Defender ou Avast tenham certificado o programa.
+
+Para distribuição pública, o projeto ainda precisa de:
+- Uma identidade de editor e um certificado de assinatura de código (por exemplo, OV de uma autoridade certificadora), ou aprovação em um programa de assinatura para software open source elegível.
+- Assinatura Authenticode do EXE final com carimbo de tempo confiável, executada no pipeline protegido; a chave privada nunca deve ser enviada no chat nem armazenada no repositório.
+- Verificação pós-assinatura e publicação do SHA-256 do EXE e do ZIP.
+
+A assinatura permite ao Windows exibir o editor verificado, mas não garante ausência imediata de alertas SmartScreen: arquivos e certificados novos precisam construir reputação. O SmartScreen avalia reputação do editor e do hash do arquivo. Consulte [SmartScreen para desenvolvedores](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation) e [opções de assinatura do Windows](https://learn.microsoft.com/windows/apps/package-and-deploy/code-signing-options).
+
+O Avast mantém revisão e whitelist próprias. Se um build for detectado incorretamente, envie o arquivo detectado e os dados da detecção pelo [formulário oficial de falso positivo](https://www.avast.com/en-us/submit-a-sample). O programa de whitelist da Avast tem critérios próprios e exclui hacks de jogos, cracks e keygens; portanto, a elegibilidade deste projeto precisa ser avaliada pela Avast, não pode ser garantida pelo desenvolvedor.
+
+
+## Monitoramento automatico de lobby MW2
+
+- A opção **Captura automatica ao abrir MW2** vem ativada por padrão. O programa monitora o processo `iw4mp.exe` e inicia a captura Npcap assim que ele aparece, antes de o usuário entrar no lobby, para reduzir a chance de perder o primeiro pacote `0x?8`.
+- A sessão de jogadores começa quando chega um `partystate` válido. Um novo Lobby ID limpa os jogadores da sala anterior. Um pacote `0x?4` é tratado como roster completo e substitui a lista anterior, removendo jogadores que saíram.
+- Se a captura começar depois da primeira metade `0x?8`, continuações `0x?9` consecutivas são agora acumuladas por até 10 segundos, mesmo sem a primeira metade. A deduplicação usa SteamID; se ele não estiver disponível, usa endpoint e nickname. O diagnóstico mantém **Primeira metade 0x?8 disponivel: NAO** nesse cenário e mostra a idade real da sequência pendente.
+- Ao fechar o processo do jogo, a captura termina e o estado dos jogadores é limpo. Troca de processo/PID ou novo Lobby ID também inicia um contexto separado.
+- **Limitação conhecida:** ainda não há um marcador de fim de partida validado para esta build. Portanto, a aplicação não apaga a lista no intervalo entre partidas nem usa o pacote `0x?4` como sinal de fim: esse pacote significa roster completo. A captura permanece ativa enquanto `iw4mp.exe` estiver aberto e a lista é renovada por novos estados completos/Lobby IDs. A detecção precisa de fim de partida dentro do processo continua pendente de evidência de protocolo confiável.
+- A captura automática de jogadores é habilitada somente para MW2. O processo MW3 pode ser reconhecido na interface, mas o parser MW3 ainda não está validado.
+
+## Prioridade Force Host — estado atual
+
+O Force Host foi promovido na interface, mas a automação continua bloqueada para não aplicar alterações em endereços x64 não comprovados.
+
+A investigação do projeto de referência [MW2 Lobby Tools](https://github.com/Scoudcorp/MW2-Lobby-Tools) confirmou que seu toggle combina comandos de console para `party_hostmigration`, `party_connectTimeout`, `party_minplayers` com uma chamada interna `DVAR::SetBoolByName("requireOpenNat", true/false)`. O README do projeto de referência descreve uma DLL injetada em `iw4mp.exe` Steam v1.2.211. O botão externo deste projeto copia apenas os três comandos de console; ele **não** executa a chamada interna de DVAR, não força por si só a eleição do host e não modifica a memória do jogo.
+
+O mecanismo legado x86 e os padrões AOB examinados até agora não comprovam um perfil equivalente para o executável Steam x64 do usuário. Para avançar, ainda é necessário localizar e validar a função/estado relevante na build exata, identificar os parâmetros/ABI e comprovar o resultado em lobbies de teste. Até lá, o scanner continua somente leitura e o botão Force Host automático fica desativado. A prioridade de pesquisa não altera esse bloqueio de segurança.
+
+
+Uma segunda referência de código, [Scoudcorp/Ultimate](https://github.com/Scoudcorp/Ultimate), mostra outro caminho histórico: um detour em `Live_CanHostServer` no endereço fixo `0x5C7430` que retorna `true`. Esse endereço e implementação também pertencem ao binário antigo x86; servem para identificar a função semântica a investigar, não para copiar o endereço para o executável x64 atual. O scanner deste projeto já procura os nomes `Live_CanHostServer` e `CanHostServer` em modo somente leitura.

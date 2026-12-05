@@ -32,4 +32,6 @@ target_link_libraries(MW-Lobby-Admin-Roni PRIVATE
 
 if(MSVC)
     target_compile_options(MW-Lobby-Admin-Roni PRIVATE /W4 /permissive-)
+    target_link_options(MW-Lobby-Admin-Roni PRIVATE "/DELAYLOAD:wpcap.dll" "/DELAYLOAD:Packet.dll")
+    target_link_libraries(MW-Lobby-Admin-Roni PRIVATE delayimp)
 endif()

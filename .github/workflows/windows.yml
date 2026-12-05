@@ -2,7 +2,7 @@ name: Build Windows EXE (C++ / Qt)
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, "feature/**"]
   pull_request:
     branches: [main, master]
   workflow_dispatch:
@@ -29,9 +29,6 @@ jobs:
         with:
           arch: x64
 
-      - name: Install Ninja
-        run: choco install ninja -y
-
       - name: Download Npcap SDK
         shell: pwsh
         run: |
@@ -55,6 +52,17 @@ jobs:
           $exe = "build\MW-Lobby-Admin-Roni.exe"
           if (!(Test-Path $exe)) { throw "Executável não encontrado: $exe" }
           windeployqt --release --compiler-runtime $exe
+
+      - name: Run MW2 parser self-tests
+        shell: pwsh
+        run: |
+          & "build\MW-Lobby-Admin-Roni.exe" --self-test
+          if ($LASTEXITCODE -ne 0) {
+            if (Test-Path "partystate-self-test-failure.txt") {
+              Get-Content "partystate-self-test-failure.txt"
+            }
+            throw "MW2 partystate parser self-tests failed"
+          }
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
