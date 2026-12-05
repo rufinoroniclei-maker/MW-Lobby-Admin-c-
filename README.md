@@ -114,3 +114,10 @@ The application now has **Diagnosticar perfil legado**. It is read-only and repo
 - The 12-player split-packet regression now includes detailed decoded-name/count output on failure so any boundary mismatch is diagnosable from CI.
 - The 0x?9 follow-up parser now reads the raw PlayerCount byte at offset 21, matching MW2KT's constructor behavior; the 12-player regression checks this header field as well as the merged roster.
 - Starting a new capture clears the previous player-diagnostic report until the new lobby produces a valid partystate packet, preventing stale reports from being copied accidentally.
+### Salas grandes e continuações múltiplas MW2
+
+- A lista pendente agora acumula registros únicos de cada datagrama `0x?9` sucessivo, deduplicando por SteamID contra a primeira metade `0x?8` e contra continuações anteriores.
+- O parser mantém a regra do protocolo de ler registros por limite de bytes disponíveis; o byte `PlayerCount` é registrado como valor bruto e não usado como quantidade de registros dentro de cada datagrama.
+- O diagnóstico mostra comprimento do payload, offset inicial dos registros, bytes consumidos, bytes restantes e motivo exato do fim da leitura (`REGISTRO_INVALIDO`, `CAUDA_MENOR_QUE_73_BYTES`, `LIMITE_DE_18_REGISTROS` ou `FIM_EXATO_DO_PAYLOAD`).
+- O diagnóstico informa se a primeira metade `0x?8` está disponível, quantos registros vieram nela, quantos pacotes `0x?9` foram acumulados e a idade do estado pendente.
+- O self-test de 12 jogadores agora divide a continuação em dois datagramas `0x?9`, repetindo o jogador de fronteira e verificando a lista final com 12 SteamIDs únicos.
