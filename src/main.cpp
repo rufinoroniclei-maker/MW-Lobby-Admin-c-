@@ -1761,6 +1761,194 @@ QString remoteAsciiCString(DWORD pid, uintptr_t address, size_t maxBytes = 96) {
     return QString::fromLatin1(bytes);
 }
 
+
+struct RipStringReference {
+    QString label;
+    uintptr_t instructionVa = 0;
+    uintptr_t targetVa = 0;
+    QByteArray instructionBytes;
+};
+
+// Finds only plausible x64 RIP-relative memory operands whose resolved target
+// exactly matches one of the known ASCII strings in the main module. This is
+// a read-only triage aid, not a disassembler or proof of a semantic call path.
+std::vector<RipStringReference> scanModuleForRipStringReferences(
+    DWORD pid, const MainModuleInfo& module,
+    const QMap<QString, QList<uintptr_t>>& stringHits,
+    size_t maxResults = 128) {
+    std::vector<RipStringReference> results;
+    if (!pid || !module.base || !module.imageSize || stringHits.isEmpty() ||
+        module.base > (std::numeric_limits<uintptr_t>::max)() - module.imageSize)
+        return results;
+
+    QMap<uintptr_t, QString> labelsByAddress;
+    for (auto it = stringHits.constBegin(); it != stringHits.constEnd(); ++it) {
+        for (const uintptr_t address : it.value())
+            labelsByAddress.insert(address, it.key());
+    }
+    if (labelsByAddress.isEmpty())
+        return results;
+
+    HANDLE process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
+    if (!process)
+        return results;
+
+    constexpr size_t kChunkBytes = 256 * 1024;
+    constexpr size_t kOverlapBytes = 16;
+    const uintptr_t moduleEnd = module.base + module.imageSize;
+    uintptr_t cursor = module.base;
+
+    auto isSupportedOneByteOpcode = [](uint8_t opcode) {
+        switch (opcode) {
+        case 0x01: case 0x03: case 0x09: case 0x0B:
+        case 0x31: case 0x33: case 0x39: case 0x3B:
+        case 0x63: case 0x88: case 0x89: case 0x8A: case 0x8B:
+        case 0x8D: case 0x8F: case 0x85: case 0xFF:
+        case 0xC6: case 0xC7:
+            return true;
+        default:
+            return false;
+        }
+    };
+    auto isSupportedTwoByteOpcode = [](uint8_t opcode) {
+        switch (opcode) {
+        case 0x10: case 0x11: case 0x28: case 0x29:
+        case 0x2E: case 0x2F: case 0xAF:
+        case 0xB6: case 0xB7: case 0xBE: case 0xBF:
+        case 0xBA:
+            return true;
+        default:
+            return false;
+        }
+    };
+
+    while (cursor < moduleEnd && results.size() < maxResults) {
+        MEMORY_BASIC_INFORMATION info{};
+        const SIZE_T queried = VirtualQueryEx(
+            process, reinterpret_cast<LPCVOID>(cursor), &info, sizeof(info));
+        if (queried != sizeof(info) || info.RegionSize == 0)
+            break;
+
+        const uintptr_t regionStart = reinterpret_cast<uintptr_t>(info.BaseAddress);
+        if (regionStart > (std::numeric_limits<uintptr_t>::max)() - info.RegionSize)
+            break;
+        const uintptr_t regionEnd = regionStart + info.RegionSize;
+        const uintptr_t scanStart = (std::max)(cursor, regionStart);
+        const uintptr_t scanEnd = (std::min)(moduleEnd, regionEnd);
+        if (scanEnd <= cursor)
+            break;
+
+        const DWORD protection = info.Protect & 0xFF;
+        const bool executableReadable = info.State == MEM_COMMIT &&
+            !(info.Protect & PAGE_GUARD) &&
+            (protection == PAGE_EXECUTE_READ ||
+             protection == PAGE_EXECUTE_READWRITE ||
+             protection == PAGE_EXECUTE_WRITECOPY);
+
+        if (executableReadable && scanEnd > scanStart) {
+            const size_t regionLength = static_cast<size_t>(scanEnd - scanStart);
+            size_t offset = 0;
+            while (offset < regionLength && results.size() < maxResults) {
+                const size_t primary = (std::min)(kChunkBytes, regionLength - offset);
+                const size_t request = (std::min)(
+                    regionLength - offset, primary + kOverlapBytes);
+                std::vector<uint8_t> buffer(request);
+                SIZE_T received = 0;
+                const uintptr_t readAddress = scanStart + offset;
+
+                if (ReadProcessMemory(process, reinterpret_cast<LPCVOID>(readAddress),
+                                      buffer.data(), request, &received) && received >= 7) {
+                    const size_t available = static_cast<size_t>(received);
+                    for (size_t i = 0; i < primary && i + 7 <= available &&
+                         results.size() < maxResults; ++i) {
+                        size_t opcodePos = i;
+                        if (buffer[opcodePos] == 0x67) // address-size override: not RIP-relative
+                            continue;
+
+                        if (buffer[opcodePos] >= 0x40 && buffer[opcodePos] <= 0x4F)
+                            ++opcodePos; // optional REX prefix
+                        if (opcodePos >= available)
+                            continue;
+
+                        size_t opcodeLength = 1;
+                        uint8_t opcode = buffer[opcodePos];
+                        bool twoByteOpcode = false;
+                        if (opcode == 0x0F) {
+                            if (opcodePos + 1 >= available)
+                                continue;
+                            opcode = buffer[opcodePos + 1];
+                            opcodeLength = 2;
+                            twoByteOpcode = true;
+                            if (!isSupportedTwoByteOpcode(opcode))
+                                continue;
+                        } else if (!isSupportedOneByteOpcode(opcode)) {
+                            continue;
+                        }
+
+                        const size_t modrmPos = opcodePos + opcodeLength;
+                        if (modrmPos >= available)
+                            continue;
+                        const uint8_t modrm = buffer[modrmPos];
+                        if ((modrm & 0xC7) != 0x05) // mod=00, r/m=101
+                            continue;
+
+                        const size_t displacementPos = modrmPos + 1;
+                        size_t instructionLength = displacementPos + sizeof(int32_t) - i;
+                        if ((!twoByteOpcode && opcode == 0xC7) ||
+                            (twoByteOpcode && opcode == 0xBA))
+                            instructionLength += 4;
+                        else if (!twoByteOpcode && opcode == 0xC6)
+                            instructionLength += 1;
+
+                        if (instructionLength < 7 ||
+                            instructionLength > 16 ||
+                            i + instructionLength > available)
+                            continue;
+
+                        int32_t displacement = 0;
+                        memcpy(&displacement, buffer.data() + displacementPos,
+                               sizeof(displacement));
+                        const uintptr_t instructionVa = readAddress + i;
+                        if (instructionVa > (std::numeric_limits<uintptr_t>::max)() -
+                                             instructionLength)
+                            continue;
+                        const uintptr_t nextInstruction = instructionVa + instructionLength;
+                        uintptr_t target = 0;
+                        if (displacement >= 0) {
+                            const uintptr_t positive = static_cast<uintptr_t>(displacement);
+                            if (nextInstruction > (std::numeric_limits<uintptr_t>::max)() -
+                                                   positive)
+                                continue;
+                            target = nextInstruction + positive;
+                        } else {
+                            const uintptr_t negative =
+                                static_cast<uintptr_t>(-static_cast<int64_t>(displacement));
+                            if (nextInstruction < negative)
+                                continue;
+                            target = nextInstruction - negative;
+                        }
+
+                        const auto label = labelsByAddress.constFind(target);
+                        if (label == labelsByAddress.constEnd())
+                            continue;
+
+                        QByteArray instructionBytes(
+                            reinterpret_cast<const char*>(buffer.data() + i),
+                            static_cast<qsizetype>(instructionLength));
+                        results.push_back({label.value(), instructionVa, target,
+                                           std::move(instructionBytes)});
+                    }
+                }
+                offset += primary;
+            }
+        }
+        cursor = scanEnd;
+    }
+
+    CloseHandle(process);
+    return results;
+}
+
 QString defaultAobFor(GameKind g) {
     Q_UNUSED(g);
     // Ancora AOB experimental de uma rotina de inicializacao/DVAR; nao identifica por si so Force Host.
@@ -1847,12 +2035,18 @@ public:
         r2->addWidget(patternEdit_, 1);
         scanButton_ = new QPushButton(QStringLiteral("Escanear pattern"));
         r2->addWidget(scanButton_);
+        fh->addLayout(r2);
+
+        auto* r2b = new QHBoxLayout();
+        forceHostXrefButton_ = new QPushButton(QStringLiteral("Buscar referencias x64 (somente leitura)"));
+        r2b->addWidget(forceHostXrefButton_);
         legacyDiagnosticButton_ = new QPushButton(QStringLiteral("Diagnosticar perfil legado"));
-        r2->addWidget(legacyDiagnosticButton_);
+        r2b->addWidget(legacyDiagnosticButton_);
         copyDiagnosticButton_ = new QPushButton(QStringLiteral("Copiar diagnostico"));
         copyDiagnosticButton_->setEnabled(false);
-        r2->addWidget(copyDiagnosticButton_);
-        fh->addLayout(r2);
+        r2b->addWidget(copyDiagnosticButton_);
+        r2b->addStretch();
+        fh->addLayout(r2b);
 
         auto* r3 = new QHBoxLayout();
         forceHostButton_ = new QPushButton(QStringLiteral("Force Host automatico (perfil pendente)"));
@@ -1917,6 +2111,8 @@ public:
         });
         connect(search_, &QLineEdit::textChanged, this, [this] { filterRows(); });
         connect(scanButton_, &QPushButton::clicked, this, [this] { runPatternScan(); });
+        connect(forceHostXrefButton_, &QPushButton::clicked, this,
+                [this] { scanForceHostXrefs(); });
         connect(copyForceHostOnButton_, &QPushButton::clicked, this,
                 [this] { copyForceHostCommands(true); });
         connect(copyForceHostOffButton_, &QPushButton::clicked, this,
@@ -1959,7 +2155,7 @@ private:
     QPushButton *refreshButton_{}, *startButton_{}, *stopButton_{}, *memNickButton_{};
     QPushButton *blockButton_{}, *unblockButton_{}, *exportButton_{};
     QPushButton *copyPartyDiagnosticButton_{};
-    QPushButton *forceHostButton_{}, *scanButton_{};
+    QPushButton *forceHostButton_{}, *scanButton_{}, *forceHostXrefButton_{};
     QPushButton *copyForceHostOnButton_{}, *copyForceHostOffButton_{};
     QPushButton *legacyDiagnosticButton_{}, *copyDiagnosticButton_{};
     QLineEdit *search_{}, *processNameEdit_{}, *offsetEdit_{}, *patternEdit_{};
@@ -2849,6 +3045,138 @@ private:
                            "isso nao equivale a um comando 'set' e nao e reproduzido por este assistente externo. "
                            "O helper e parcial, nao escolhe o host por si so e nao altera memoria do jogo. "
                            "A compatibilidade dos comandos com esta build ainda precisa ser testada."));
+    }
+
+    void scanForceHostXrefs() {
+        const QString proc = processNameEdit_->text().trimmed();
+        if (proc.compare(QStringLiteral("iw4mp.exe"), Qt::CaseInsensitive) != 0) {
+            QMessageBox::warning(this, QStringLiteral("Force Host - referencias x64"),
+                QStringLiteral("Este scan foi preparado para o multiplayer MW2 (iw4mp.exe)."));
+            return;
+        }
+
+        const DWORD pid = findProcessId(proc);
+        if (!pid) {
+            QMessageBox::warning(this, QStringLiteral("Force Host - referencias x64"),
+                QStringLiteral("Processo iw4mp.exe nao encontrado. Abra o MW2 antes do scan."));
+            return;
+        }
+
+        const auto bitness = processIs64Bit(pid);
+        if (!bitness || !*bitness) {
+            QMessageBox::warning(this, QStringLiteral("Force Host - referencias x64"),
+                QStringLiteral("O processo detectado nao e x64 ou sua arquitetura nao pode ser confirmada. "
+                               "Nenhum scan foi executado."));
+            return;
+        }
+
+        MainModuleInfo module;
+        if (!getMainModuleInfo(pid, &module)) {
+            QMessageBox::warning(this, QStringLiteral("Force Host - referencias x64"),
+                QStringLiteral("Nao foi possivel consultar o modulo principal."));
+            return;
+        }
+
+        const QString imagePath = processImagePath(pid);
+        const QString imageHash = processSha256(pid);
+        const QStringList names = {
+            QStringLiteral("Live_CanHostServer"),
+            QStringLiteral("CanHostServer"),
+            QStringLiteral("requireOpenNat"),
+            QStringLiteral("xblive_hostingprivateparty"),
+            QStringLiteral("hostingprivateparty"),
+            QStringLiteral("xblive_privatematch"),
+            QStringLiteral("party_host"),
+            QStringLiteral("party_hostmigration"),
+            QStringLiteral("party_connectTimeout"),
+            QStringLiteral("party_connecttimeout"),
+            QStringLiteral("party_minplayers"),
+            QStringLiteral("party_IAmSelected")
+        };
+
+        forceHostStatus_->setText(QStringLiteral("Buscando referências x64 no código (somente leitura)..."));
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        QApplication::processEvents();
+        const auto stringHits = scanModuleForAsciiStrings(pid, module, names, 32);
+        const auto references = scanModuleForRipStringReferences(
+            pid, module, stringHits, 128);
+        QApplication::restoreOverrideCursor();
+
+        QStringList lines;
+        lines << QStringLiteral("MW2 FORCE HOST - REFERENCIAS RIP-RELATIVAS x64");
+        lines << QStringLiteral("Modo: SOMENTE LEITURA");
+        lines << QStringLiteral("PID: %1").arg(pid);
+        lines << QStringLiteral("Executavel: %1").arg(imagePath.isEmpty()
+            ? QStringLiteral("(indisponivel)") : imagePath);
+        lines << QStringLiteral("SHA256 do arquivo: %1").arg(imageHash.isEmpty()
+            ? QStringLiteral("(indisponivel)") : imageHash);
+        lines << QStringLiteral("Arquitetura: 64-bit (confirmada)");
+        lines << QStringLiteral("Base do modulo: 0x%1").arg(module.base, 0, 16);
+        lines << QStringLiteral("Tamanho da imagem: 0x%1").arg(module.imageSize, 0, 16);
+        lines << QStringLiteral("");
+        lines << QStringLiteral("STRINGS NO MODULO PRINCIPAL:");
+        for (const QString& name : names) {
+            const QList<uintptr_t> hits = stringHits.value(name);
+            if (hits.isEmpty()) {
+                lines << QStringLiteral("%1: nao encontrada").arg(name);
+                continue;
+            }
+            QStringList addresses;
+            for (const uintptr_t address : hits) {
+                const QString rva = address >= module.base
+                    ? QStringLiteral(" (RVA +0x%1)").arg(address - module.base, 0, 16)
+                    : QString();
+                addresses << QStringLiteral("0x%1%2").arg(address, 0, 16).arg(rva);
+            }
+            lines << QStringLiteral("%1: %2 ocorrencia(s): %3")
+                         .arg(name).arg(hits.size()).arg(addresses.join(QStringLiteral(", ")));
+        }
+
+        lines << QStringLiteral("");
+        lines << QStringLiteral("REFERENCIAS ENCONTRADAS NO CODIGO EXECUTAVEL:");
+        if (references.empty()) {
+            lines << QStringLiteral("(nenhuma referencia RIP-relativa direta para as strings pesquisadas)");
+        } else {
+            for (size_t i = 0; i < references.size(); ++i) {
+                const RipStringReference& ref = references[i];
+                const QString instructionRva = ref.instructionVa >= module.base
+                    ? QStringLiteral(" RVA +0x%1").arg(ref.instructionVa - module.base, 0, 16)
+                    : QString();
+                const QString targetRva = ref.targetVa >= module.base
+                    ? QStringLiteral(" RVA +0x%1").arg(ref.targetVa - module.base, 0, 16)
+                    : QString();
+                lines << QStringLiteral("[%1] string=\"%2\" instrucao=0x%3%4 destino=0x%5%6 bytes=%7")
+                             .arg(i + 1)
+                             .arg(ref.label)
+                             .arg(ref.instructionVa, 0, 16)
+                             .arg(instructionRva)
+                             .arg(ref.targetVa, 0, 16)
+                             .arg(targetRva)
+                             .arg(QString::fromLatin1(ref.instructionBytes.toHex(' ').toUpper()));
+            }
+        }
+
+        lines << QStringLiteral("");
+        lines << QStringLiteral("INTERPRETACAO:");
+        lines << QStringLiteral("- Cada linha e um candidato de referencia RIP-relative cujo destino coincide exatamente com uma string encontrada.");
+        lines << QStringLiteral("- O scanner nao faz disassembly completo: bytes coincidentes nao provam funcao, chamada ou variavel semantica.");
+        lines << QStringLiteral("- Nomes ausentes podem estar removidos, armazenados por hash ou construidos dinamicamente.");
+        lines << QStringLiteral("- Enderecos e offsets de fontes x86/iw4sp.exe nao foram reutilizados no iw4mp.exe.");
+        lines << QStringLiteral("RESULTADO: TRIAGEM ESTATICA x64 - nenhuma memoria foi modificada.");
+        lastForceHostReport_ = lines.join(QLatin1Char('\n'));
+        QApplication::clipboard()->setText(lastForceHostReport_);
+        copyDiagnosticButton_->setEnabled(true);
+        forceHostStatus_->setText(QStringLiteral("Scan x64 concluido | %1 referencia(s) candidata(s) | SHA256 %2")
+            .arg(references.size())
+            .arg(imageHash.isEmpty() ? QStringLiteral("indisponivel") : imageHash));
+
+        QMessageBox box(this);
+        box.setIcon(QMessageBox::Information);
+        box.setWindowTitle(QStringLiteral("Force Host - referencias x64"));
+        box.setText(QStringLiteral("Relatorio copiado para a area de transferencia. "
+                                   "O resultado e somente uma triagem de referencias; nao habilita escrita nem ativa Force Host."));
+        box.setDetailedText(lastForceHostReport_);
+        box.exec();
     }
 
     void diagnoseLegacyForceHostProfile() {
