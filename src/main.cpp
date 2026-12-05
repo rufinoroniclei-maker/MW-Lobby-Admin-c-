@@ -534,11 +534,9 @@ static bool parsePartystatePayload(const u_char* payload, int payloadLen, PartyS
 
     snap->players = players;
     snap->playerCount = players.size();
-    // host = primeiro com porta / ou source sera preenchido fora
-    if (!players.isEmpty()) {
-        snap->hostIp = players.first().externalIp;
-        snap->hostPort = players.first().externalPort;
-    }
+    // Nao inferir o host pela ordem dos membros: aguardar marcador validado.
+    snap->hostIp.clear();
+    snap->hostPort = 0;
     snap->updatedMs = QDateTime::currentMSecsSinceEpoch();
     return true;
 }
@@ -882,11 +880,10 @@ public:
         search_->setPlaceholderText(QStringLiteral("Filtrar..."));
         layout->addWidget(search_);
 
-        table_ = new QTableWidget(0, 7);
+        table_ = new QTableWidget(0, 4);
         table_->setHorizontalHeaderLabels(
-            {QStringLiteral("Nick"), QStringLiteral("IP"), QStringLiteral("Porta"),
-             QStringLiteral("Pacotes in/out"), QStringLiteral("Direcao"),
-             QStringLiteral("Status"), QStringLiteral("Ultima atividade")});
+            {QStringLiteral("Nickname"), QStringLiteral("IP"), QStringLiteral("Porta"),
+             QStringLiteral("Host")});
         table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
         table_->setSelectionBehavior(QAbstractItemView::SelectRows);
         table_->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -1076,9 +1073,14 @@ private:
         const bool outgoing = srcGame;
 
         const int payOff = 14 + ihl + 8;
-        const int payLen = int(header->caplen) - payOff;
+        const quint16 ipTotalLength = (quint16(ip[2]) << 8) | ip[3];
+        const int ipPayloadLength = int(ipTotalLength) - ihl - 8;
+        const int capturedPayloadLength = int(header->caplen) - payOff;
+        const int payLen = (std::min)(ipPayloadLength, capturedPayloadLength);
+        if (payLen < 0)
+            return;
         QMap<QString, QString> ipToNick;
-        if (payLen >= 32)
+        if (game_ == GameKind::MW2 && payLen >= 32)
             ipToNick = extractPlayersMw2saStyle(packet + payOff, payLen);
 
         const QString time = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
@@ -1137,14 +1139,11 @@ private:
         else if (st.packetsOut) dir = QStringLiteral("Saida");
 
         const QString values[] = {
-            st.nick.isEmpty() ? QStringLiteral("-") : st.nick,
+            st.nick.isEmpty() ? QStringLiteral("—") : st.nick,
             ip, port,
-            QStringLiteral("%1 / %2").arg(st.packetsIn).arg(st.packetsOut),
-            dir,
-            blocked_.contains(ip) ? QStringLiteral("Bloqueado") : QStringLiteral("Observado"),
-            time
+            QStringLiteral("—")
         };
-        for (int c = 0; c < 7; ++c) {
+        for (int c = 0; c < 4; ++c) {
             if (!table_->item(row, c))
                 table_->setItem(row, c, new QTableWidgetItem());
             table_->item(row, c)->setText(values[c]);
@@ -1260,10 +1259,10 @@ private:
         if (!f.open(QIODevice::WriteOnly | QIODevice::Text))
             return;
         QTextStream out(&f);
-        out << "Nick,IP,Porta,In,Out,Direcao,Status,Ultima\n";
+        out << "Nickname,IP,Porta,Host\n";
         for (int r = 0; r < table_->rowCount(); ++r) {
             QStringList cols;
-            for (int c = 0; c < 7; ++c) {
+            for (int c = 0; c < 4; ++c) {
                 const QString v = table_->item(r, c) ? table_->item(r, c)->text() : QString();
                 cols << QStringLiteral("\"%1\"").arg(QString(v).replace(QLatin1Char('"'), QStringLiteral("\"\"")));
             }
@@ -1275,7 +1274,7 @@ private:
         const QString term = search_->text().trimmed();
         for (int r = 0; r < table_->rowCount(); ++r) {
             bool ok = term.isEmpty();
-            for (int c = 0; c < 7 && !ok; ++c)
+            for (int c = 0; c < 4 && !ok; ++c)
                 if (table_->item(r, c))
                     ok = table_->item(r, c)->text().contains(term, Qt::CaseInsensitive);
             table_->setRowHidden(r, !ok);
@@ -1331,9 +1330,10 @@ private:
             }
             offsetEdit_->setText(QString::number(chosen, 16));
         }
-        resolvedAddress_ = chosen;
+        // Nao promover candidato RIP a endereco gravavel.
+        resolvedAddress_ = 0;
         forceHostStatus_->setText(
-            QStringLiteral("PID %1 | %2-bit | alvo 0x%3")
+            QStringLiteral("PID %1 | %2-bit | candidato 0x%3 (nao validado)")
                 .arg(pid).arg(is64 ? 64 : 32).arg(chosen, 0, 16));
         QMessageBox::information(
             this, QStringLiteral("Scan OK"),
@@ -1352,12 +1352,18 @@ private:
         }
         const bool is64 = isProcess64Bit(pid);
         uintptr_t target = resolvedAddress_.load();
-        if (!target)
-            target = parseManualOffset();
+        // Nao aceitar offset manual presumido.
         if (!target) {
             forceHostButton_->setChecked(false);
             QMessageBox::warning(this, QStringLiteral("Force Host"),
                                  QStringLiteral("Sem endereco. Rode Escanear pattern antes."));
+            return;
+        }
+        if (!resolvedAddress_.load()) {
+            forceHostButton_->setChecked(false);
+            QMessageBox::warning(this, QStringLiteral("Force Host"),
+                QStringLiteral("Force Host bloqueado: o AOB encontrado ainda nao valida o tipo e a estrutura do alvo.\\n"
+                               "Nao sera feita escrita em endereco presumido. Precisamos de um perfil validado para esta versao do jogo."));
             return;
         }
         HANDLE h = OpenProcess(PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION, FALSE, pid);
