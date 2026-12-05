@@ -1415,6 +1415,122 @@ QString remoteMemoryPreview(DWORD pid, uintptr_t address, size_t maxBytes = 40) 
         .arg(ascii);
 }
 
+
+QMap<QString, QList<uintptr_t>> scanModuleForAsciiStrings(
+    DWORD pid, const MainModuleInfo& module, const QStringList& strings,
+    int maxHitsPerString = 8) {
+    QMap<QString, QList<uintptr_t>> results;
+    if (!pid || !module.base || !module.imageSize || strings.isEmpty() ||
+        module.base > (std::numeric_limits<uintptr_t>::max)() - module.imageSize)
+        return results;
+
+    struct SearchNeedle {
+        QString label;
+        QByteArray bytes;
+    };
+    QList<SearchNeedle> needles;
+    size_t overlap = 0;
+    for (const QString& value : strings) {
+        const QByteArray bytes = value.toLatin1();
+        if (bytes.isEmpty())
+            continue;
+        needles.append({value, bytes});
+        overlap = (std::max)(overlap, static_cast<size_t>(bytes.size() - 1));
+        results.insert(value, {});
+    }
+    if (needles.isEmpty())
+        return results;
+
+    HANDLE process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
+    if (!process)
+        return results;
+
+    constexpr size_t kChunkBytes = 256 * 1024;
+    const uintptr_t moduleEnd = module.base + module.imageSize;
+    uintptr_t cursor = module.base;
+    while (cursor < moduleEnd) {
+        MEMORY_BASIC_INFORMATION info{};
+        const SIZE_T queried = VirtualQueryEx(process, reinterpret_cast<LPCVOID>(cursor),
+                                              &info, sizeof(info));
+        if (queried != sizeof(info) || info.RegionSize == 0)
+            break;
+
+        const uintptr_t regionStart = reinterpret_cast<uintptr_t>(info.BaseAddress);
+        if (regionStart > (std::numeric_limits<uintptr_t>::max)() - info.RegionSize)
+            break;
+        const uintptr_t regionEnd = regionStart + info.RegionSize;
+        const uintptr_t scanStart = (std::max)(cursor, regionStart);
+        const uintptr_t scanEnd = (std::min)(moduleEnd, regionEnd);
+        if (scanEnd <= cursor)
+            break;
+
+        const DWORD protection = info.Protect & 0xFF;
+        const bool readable = info.State == MEM_COMMIT &&
+            !(info.Protect & PAGE_GUARD) &&
+            (protection == PAGE_READONLY || protection == PAGE_READWRITE ||
+             protection == PAGE_WRITECOPY || protection == PAGE_EXECUTE_READ ||
+             protection == PAGE_EXECUTE_READWRITE ||
+             protection == PAGE_EXECUTE_WRITECOPY);
+
+        if (readable && scanEnd > scanStart) {
+            const size_t regionLength = static_cast<size_t>(scanEnd - scanStart);
+            size_t offset = 0;
+            while (offset < regionLength) {
+                const size_t primary = (std::min)(kChunkBytes, regionLength - offset);
+                const size_t request = (std::min)(regionLength - offset, primary + overlap);
+                std::vector<char> buffer(request);
+                SIZE_T received = 0;
+                const uintptr_t readAddress = scanStart + offset;
+                if (ReadProcessMemory(process, reinterpret_cast<LPCVOID>(readAddress),
+                                      buffer.data(), request, &received) && received > 0) {
+                    const QByteArray window(buffer.data(), static_cast<qsizetype>(received));
+                    for (const SearchNeedle& needle : needles) {
+                        QList<uintptr_t>& hits = results[needle.label];
+                        if (hits.size() >= maxHitsPerString)
+                            continue;
+                        qsizetype position = 0;
+                        while (hits.size() < maxHitsPerString) {
+                            const qsizetype foundAt = window.indexOf(needle.bytes, position);
+                            if (foundAt < 0)
+                                break;
+                            // Only own matches whose first byte lies in this chunk's primary range.
+                            if (static_cast<size_t>(foundAt) < primary) {
+                                const uintptr_t hitVa = readAddress + static_cast<uintptr_t>(foundAt);
+                                if (!hits.contains(hitVa))
+                                    hits.append(hitVa);
+                            }
+                            position = foundAt + 1;
+                        }
+                    }
+                }
+                offset += primary;
+            }
+        }
+
+        cursor = scanEnd;
+    }
+
+    CloseHandle(process);
+    return results;
+}
+
+QString remoteAsciiCString(DWORD pid, uintptr_t address, size_t maxBytes = 96) {
+    QByteArray bytes;
+    if (!readProcessBytes(pid, address, maxBytes, &bytes))
+        return {};
+    const qsizetype terminator = bytes.indexOf('\0');
+    if (terminator >= 0)
+        bytes.truncate(terminator);
+    if (bytes.size() < 3)
+        return {};
+    for (const char raw : bytes) {
+        const unsigned char ch = static_cast<unsigned char>(raw);
+        if (ch < 0x20 || ch > 0x7E)
+            return {};
+    }
+    return QString::fromLatin1(bytes);
+}
+
 QString defaultAobFor(GameKind g) {
     Q_UNUSED(g);
     // Mesmo AOB de xblive_hostingprivateparty (funciona como ancora nos dois bins analisados)
@@ -2276,6 +2392,24 @@ private:
         MainModuleInfo module;
         const bool haveModule = getMainModuleInfo(pid, &module);
         const auto globals = resolveRipGlobalsNear(pid, found);
+        const QStringList hostStrings = {
+            QStringLiteral("xblive_hostingprivateparty"),
+            QStringLiteral("hostingprivateparty"),
+            QStringLiteral("xblive_privatematch"),
+            QStringLiteral("party_host"),
+            QStringLiteral("party_hostmigration"),
+            QStringLiteral("party_connectTimeout"),
+            QStringLiteral("party_connecttimeout"),
+            QStringLiteral("party_minplayers"),
+            QStringLiteral("party_IAmSelected"),
+            QStringLiteral("requireOpenNat"),
+            QStringLiteral("Live_CanHostServer"),
+            QStringLiteral("CanHostServer"),
+            QStringLiteral("com_statmon")
+        };
+        const auto stringHits = haveModule
+            ? scanModuleForAsciiStrings(pid, module, hostStrings)
+            : QMap<QString, QList<uintptr_t>>{};
         QStringList lines;
         lines << QStringLiteral("MW2 FORCE HOST - SCAN AVANCADO SOMENTE LEITURA");
         lines << QStringLiteral("PID: %1").arg(pid);
@@ -2324,6 +2458,26 @@ private:
                             QByteArray::fromHex("4C8D0D"), 7);
 
         lines << QStringLiteral("");
+        lines << QStringLiteral("BUSCA DE NOMES/DVARS NO MODULO PRINCIPAL:");
+        lines << QStringLiteral("(busca ASCII exata, somente nas regioes legiveis do iw4mp.exe)");
+        for (const QString& name : hostStrings) {
+            const QList<uintptr_t> hits = stringHits.value(name);
+            if (hits.isEmpty()) {
+                lines << QStringLiteral("%1: nao encontrado").arg(name);
+                continue;
+            }
+            QStringList addresses;
+            for (const uintptr_t address : hits) {
+                QString rva;
+                if (haveModule && address >= module.base)
+                    rva = QStringLiteral(" (RVA +0x%1)").arg(address - module.base, 0, 16);
+                addresses << QStringLiteral("0x%1%2").arg(address, 0, 16).arg(rva);
+            }
+            lines << QStringLiteral("%1: %2 ocorrencia(s): %3")
+                         .arg(name).arg(hits.size()).arg(addresses.join(QStringLiteral(", ")));
+        }
+
+        lines << QStringLiteral("");
         lines << QStringLiteral("REFERENCIAS RIP-RELATIVAS 48 89 05 PROXIMAS AO HIT:");
         if (globals.empty()) {
             lines << QStringLiteral("(nenhuma referencia encontrada na janela analisada)");
@@ -2360,6 +2514,10 @@ private:
                 }
                 if (pointerRead && pointed) {
                     lines << QStringLiteral("    valor do global: 0x%1").arg(pointed, 0, 16);
+                    const QString firstFieldString = remoteAsciiCString(pid, pointed);
+                    if (!firstFieldString.isEmpty())
+                        lines << QStringLiteral("    qword[0] como string ASCII: \"%1\"")
+                                     .arg(firstFieldString);
                     lines << QStringLiteral("    destino: %1")
                                  .arg(remoteMemoryPreview(pid, pointed, 48));
                 } else {
@@ -2374,8 +2532,9 @@ private:
 
         lines << QStringLiteral("");
         lines << QStringLiteral("INTERPRETACAO:");
-        lines << QStringLiteral("- LEA/CALL mostram destinos usados pela rotina ancorada; nao provam que sejam o mecanismo de selecao do host.");
-        lines << QStringLiteral("- Enderecos 48 89 05 sao referencias a globais encontradas por padrao de bytes; podem incluir falsos positivos.");
+        lines << QStringLiteral("- Neste executavel, o LEA RCX informado anteriormente apontou para a string com_statmon; isso identifica a ancora atual como rotina de registro/configuracao, nao como perfil Force Host confirmado.");
+        lines << QStringLiteral("- O scanner agora procura os nomes conhecidos de DVAR/rotina diretamente no modulo; ausencia de string pode indicar string ausente, armazenada por hash ou gerada dinamicamente.");
+        lines << QStringLiteral("- Enderecos 48 89 05 sao referencias RIP-relative proximas ao Hit, nao prova de referencia semantica ao Force Host.");
         lines << QStringLiteral("- Um ponteiro legivel ou uma regiao gravavel nao confirma o significado semantico do campo.");
         lines << QStringLiteral("RESULTADO: SOMENTE LEITURA - Force Host automatico permanece bloqueado.");
         lines << QStringLiteral("Nenhuma memoria do jogo foi modificada.");
