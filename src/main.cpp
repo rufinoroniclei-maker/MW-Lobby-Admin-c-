@@ -1514,7 +1514,7 @@ static bool runPartystateParserSelfTests(QString* failure) {
     QByteArray collisionPacket = makeSyntheticPartystate(
         0x4, 0x0C, lobbyId + 10, hostInternal, hostExternal, 28960, 31001, 2);
     collisionPacket.append(makeSyntheticPlayer(1, QStringLiteral("NatPlayerOne"), 9011,
-        sharedInternalOne, sharedExternal, 28961, 28960, false, false));
+        sharedInternalOne, sharedExternal, 28961, 28960, false, true));
     collisionPacket.append(makeSyntheticPlayer(2, QStringLiteral("NatPlayerTwo"), 9012,
         sharedInternalTwo, sharedExternal, 28962, 28960, false, false));
     const ParsedPlayers collisionResult = extractPlayersMw2saStyle(
@@ -2777,8 +2777,10 @@ bool runResearchGuardSelfTests(QString* failure) {
         if (failure) *failure = QStringLiteral("Research guard self-test: ") + message;
         return false;
     };
-    if (!lobbyParameterCategory(QStringLiteral("party_host")).contains(QStringLiteral("DVAR_ROM")))
-        return fail(QStringLiteral("party_host deve ser classificado como estado ROM no IW4x x64"));
+    const QString hostCategory = lobbyParameterCategory(QStringLiteral("party_host"));
+    if (!hostCategory.contains(QStringLiteral("semantica da build")) ||
+        hostCategory.contains(QStringLiteral("DVAR_ROM")))
+        return fail(QStringLiteral("party_host no Steam nao deve herdar a flag DVAR_ROM do IW4x"));
     if (lobbyParameterCategory(QStringLiteral("party_hostmigration")) !=
         QStringLiteral("Migracao do host"))
         return fail(QStringLiteral("party_hostmigration deve ser classificado como migracao"));
@@ -2789,8 +2791,8 @@ bool runResearchGuardSelfTests(QString* failure) {
         QStringLiteral("Busca e matchmaking"))
         return fail(QStringLiteral("party_search* deve ser classificado como matchmaking"));
     if (lobbyParameterCategory(QStringLiteral("sv_lanonly")) !=
-        QStringLiteral("Configuracao de servidor IW4x"))
-        return fail(QStringLiteral("sv_lanonly deve ser classificado como configuracao de servidor"));
+        QStringLiteral("Parametro de servidor/engine (nao prova modo dedicado)"))
+        return fail(QStringLiteral("sv_lanonly deve ser classificado como parametro de servidor sem presumir dedicated"));
     const QString guide = buildIw4xDediResearchGuide().join(QLatin1Char('\n'));
     if (!guide.contains(QStringLiteral("DVAR_ROM")) ||
         !guide.contains(QStringLiteral("sempre verdadeira")) ||
@@ -3685,14 +3687,16 @@ private:
                         ? QStringLiteral("(ausente)")
                         : QStringLiteral("%1:%2").arg(player.internalIp).arg(player.internalPort);
                     const QString steam = player.steamId != 0
-                        ? QStringLiteral("0x%1").arg(player.steamId, 16, 16, QLatin1Char('0'))
+                        ? QString::fromLatin1(QCryptographicHash::hash(
+                            QByteArray::number(player.steamId), QCryptographicHash::Sha256)
+                                .toHex().left(10))
                         : QStringLiteral("(ausente)");
                     const bool collision =
                         (!player.externalIp.isEmpty() && player.externalPort != 0 &&
                          ambiguousPartyEndpoints.contains(endpointKey(player.externalIp, player.externalPort))) ||
                         (!player.internalIp.isEmpty() && player.internalPort != 0 &&
                          ambiguousPartyEndpoints.contains(endpointKey(player.internalIp, player.internalPort)));
-                    report << QStringLiteral("[%1] %2 | slot=%3 | SteamID=%4 | externo=%5 | interno=%6%7")
+                    report << QStringLiteral("[%1] %2 | slot=%3 | SteamID-hash=%4 | externo=%5 | interno=%6%7")
                         .arg(playerNumber).arg(player.name).arg(player.wirePlayerId)
                         .arg(steam).arg(external).arg(internal)
                         .arg(collision ? QStringLiteral(" | COLISAO IP:PORTA") : QString());
@@ -3731,9 +3735,12 @@ private:
 
         int row = -1;
         for (int i = 0; i < table_->rowCount(); ++i) {
-            if (table_->item(i, 0) &&
-                table_->item(i, 0)->data(Qt::UserRole).toString().startsWith(QStringLiteral("steam:")))
-                continue;
+            if (table_->item(i, 0)) {
+                const QString identity = table_->item(i, 0)->data(Qt::UserRole).toString();
+                if (identity.startsWith(QStringLiteral("steam:")) ||
+                    identity.startsWith(QStringLiteral("party:")))
+                    continue;
+            }
             if (table_->item(i, 1) && table_->item(i, 2) &&
                 table_->item(i, 1)->text() == ip && table_->item(i, 2)->text() == port) {
                 row = i;
