@@ -662,7 +662,7 @@ static QByteArray makeSyntheticPartystate(quint8 packetKind, quint8 validation,
                                           quint16 hostInternalPort, quint16 hostExternalPort) {
     QByteArray packet(packetKind == 0x9 ? 22 : 130, '\0');
     for (int i = 0; i < 4; ++i)
-        packet[i] = char(0xFF);
+        packet[i] = static_cast<char>(-1);
     packet[4] = char(0x30);
     memcpy(packet.data() + 5, "partystate", 10);
     packet[15] = '\0';
@@ -1554,7 +1554,7 @@ private:
     }
 
     
-    void refreshHostColumn()    void refreshHostColumn() {
+    void refreshHostColumn() {
         for (int row = 0; row < table_->rowCount(); ++row) {
             if (!table_->item(row, 1))
                 continue;
