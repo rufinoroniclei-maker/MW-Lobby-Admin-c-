@@ -45,18 +45,18 @@ This branch introduces a conservative UI and packet-processing pass:
 - The main table now contains only **confirmed** player records and has four columns: Nickname, IP, Port, Host.
 - Unidentified network endpoints are kept in internal counters rather than displayed as players.
 - The CSV export now matches the four visible columns.
-- MW2 `partystate` decoding now follows the MW2KT field layout, including full packets (`0x?4`), first halves (`0x?8`) and follow-up packets (`0x?9`), with duplicate members removed by SteamID.
+- MW2 `partystate` decoding follows the supplied MW2KT source offsets, including the validation byte, host internal/external IPs and ports, UTF-8 names, and packet variants (`0x?4`, `0x?8`, `0x?9`). Split packets are merged by SteamID with a bounded timeout.
 - Host identity is read from the partystate header's external host IP; it is not inferred from member order.
-- Remote endpoint direction prefers local IPv4 addresses enumerated from Windows adapters, avoiding the previous mistake of treating a peer port (30000+) as the local game port.
+- Remote endpoint direction prefers local IPv4 addresses enumerated from Windows adapters, avoiding the previous mistake of treating a peer port (30000+) as the local game port. Ethernet VLAN tags and raw/loopback link types are also handled.
 - The MW2-style parser is not applied to MW3 traffic.
 - UDP payload parsing respects the IPv4 total-length field.
 - The parser no longer assumes that the first member in a partystate packet is the host.
 
 ### Important limitations
 
-**Player identification still needs live validation.** The MW2 parser now follows the MW2KT `PckPartystate` / `PckPartystatePlayer` offsets and packet-type flow, but must be tested against real captures and compared with MW2KT output. MW3 requires a separately verified parser. Memory string scanning is diagnostic only and must not be used to associate a nickname with an IP. IPv4 fragmentation, VLAN and IPv6 capture paths are not implemented yet.
+**Player identification still needs live validation.** The MW2 parser now follows the MW2KT `PckPartystate` / `PckPartystatePlayer` offsets and packet-type flow, but must be tested against real captures and compared with MW2KT output. MW3 requires a separately verified parser. Memory string scanning is diagnostic only and must not be used to associate a nickname with an IP. Bounded IPv4 fragment reassembly is implemented, including overlap rejection and expiry. IPv6 is not implemented. The capture still needs testing against the exact Npcap adapter/link type and real lobby traffic.
 
-**Force Host is intentionally fail-closed in this branch.** An AOB hit and nearby RIP-relative global are only candidates; they do not prove the target variable's type, layout, game build, or safe value. The application therefore refuses to write to the guessed address. A version-specific profile and independent validation are required before enabling writes. The UI must not report Force Host as active merely because a scan succeeded.
+**Force Host is intentionally fail-closed in this branch.** An AOB hit and nearby RIP-relative global are only candidates; they do not prove the target variable's type, layout, game build, or safe value. The scan is restricted to the main executable module and displays the process executable SHA-256 so a future profile can be tied to an exact build. The application therefore refuses to write to the guessed address. A version-specific profile and independent validation are required before enabling writes. The UI must not report Force Host as active merely because a scan succeeded.
 
 ### Validation still required
 
