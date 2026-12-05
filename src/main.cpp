@@ -164,6 +164,16 @@ bool isTargetPort(quint16 port, GameKind game) {
            (port >= 30000 && port <= 30150);
 }
 
+bool hasMw2PartystateMarker(const u_char* payload, int length) {
+    static constexpr char marker[] = "partystate";
+    return payload && length >= 16 &&
+           payload[0] == 0xFF && payload[1] == 0xFF &&
+           payload[2] == 0xFF && payload[3] == 0xFF &&
+           payload[4] == 0x30 &&
+           memcmp(payload + 5, marker, 10) == 0 &&
+           payload[15] == 0;
+}
+
 // ---- Processo ----
 DWORD findProcessId(const QString& processName) {
     const QString name = processName.trimmed().toLower();
@@ -2148,12 +2158,23 @@ private:
             return;
         const quint16 srcPort = (quint16(udp[0]) << 8) | udp[1];
         const quint16 dstPort = (quint16(udp[2]) << 8) | udp[3];
-        if (!isTargetPort(srcPort, game_) && !isTargetPort(dstPort, game_))
+        const int payLen = int(udpLength) - 8;
+        if (payLen <= 0)
+            return;
+        const u_char* udpPayload = udp + 8;
+        const bool isPartystatePacket = game_ == GameKind::MW2 &&
+            hasMw2PartystateMarker(udpPayload, payLen);
+        const bool targetGamePort = isTargetPort(srcPort, game_) ||
+                                    isTargetPort(dstPort, game_);
+        // MW2 partystate is self-identifying. Do not drop it merely because
+        // Steam/P2P selected a peer port outside the observed game-port range.
+        if (!targetGamePort && !isPartystatePacket)
             return;
 
         const bool srcLocal = localIPv4_.contains(srcIp);
         const bool dstLocal = localIPv4_.contains(dstIp);
         bool outgoing = false;
+        bool endpointDirectionKnown = true;
         if (srcLocal && dstLocal)
             return; // trafego entre enderecos locais nao representa jogador remoto
         if (srcLocal != dstLocal) {
@@ -2161,25 +2182,30 @@ private:
             outgoing = srcLocal;
         } else {
             // Fallback para interfaces em que o IP local nao foi enumerado.
-            // Portas 30000+ podem ser portas peer, nao identificam sozinhas o host.
+            // Portas peer podem estar fora da faixa habitual ou iguais entre si.
             const bool srcPrimary = isPrimaryGamePort(srcPort, game_);
             const bool dstPrimary = isPrimaryGamePort(dstPort, game_);
-            if (srcPrimary == dstPrimary)
-                return;
-            outgoing = srcPrimary;
+            if (srcPrimary == dstPrimary) {
+                if (!isPartystatePacket)
+                    return;
+                // A lista partystate identifica os jogadores por si; avoid
+                // inventing a remote endpoint when packet direction is ambiguous.
+                endpointDirectionKnown = false;
+            } else {
+                outgoing = srcPrimary;
+            }
         }
 
-        const QString remoteIp = outgoing ? dstIp : srcIp;
-        const quint16 remotePort = outgoing ? dstPort : srcPort;
-        if (localIPv4_.contains(remoteIp) || remoteIp == QLatin1String("255.255.255.255"))
+        const QString remoteIp = endpointDirectionKnown
+            ? (outgoing ? dstIp : srcIp) : QString();
+        const quint16 remotePort = endpointDirectionKnown
+            ? (outgoing ? dstPort : srcPort) : 0;
+        if (endpointDirectionKnown &&
+            (localIPv4_.contains(remoteIp) || remoteIp == QLatin1String("255.255.255.255")))
             return;
 
-        const int payLen = int(udpLength) - 8;
-        if (payLen <= 0)
-            return;
-        const u_char* udpPayload = udp + 8;
         ParsedPlayers parsedPlayers;
-        if (game_ == GameKind::MW2 && payLen >= 32)
+        if (isPartystatePacket && payLen >= 32)
             parsedPlayers = extractPlayersMw2saStyle(udpPayload, payLen);
         const QMap<QString, QString> ipToNick = parsedPlayers.byIp;
         const QSet<QString> ambiguousPlayerIps = parsedPlayers.ambiguousIps;
@@ -2200,9 +2226,12 @@ private:
             return;
 
         // Atualiza o endpoint remoto do pacote
-        QString nick = playerByEndpoint.value(endpointKey(remoteIp, remotePort));
-        if (nick.isEmpty() && !ambiguousPlayerIps.contains(remoteIp))
-            nick = ipToNick.value(remoteIp);
+        QString nick;
+        if (endpointDirectionKnown) {
+            nick = playerByEndpoint.value(endpointKey(remoteIp, remotePort));
+            if (nick.isEmpty() && !ambiguousPlayerIps.contains(remoteIp))
+                nick = ipToNick.value(remoteIp);
+        }
 
         QMetaObject::invokeMethod(self, [self, remoteIp, remotePort, nick,
                                          partyPlayers, packetHostIp, packetHostInternalIp,
@@ -2246,7 +2275,8 @@ private:
                     playerPort != 0)
                     self->upsertRow(playerIp, QString::number(playerPort), player.name);
             }
-            self->upsertRow(remoteIp, QString::number(remotePort), nick);
+            if (!remoteIp.isEmpty() && remotePort != 0)
+                self->upsertRow(remoteIp, QString::number(remotePort), nick);
 
             if (partyPacketKind != 0) {
                 QStringList report;
