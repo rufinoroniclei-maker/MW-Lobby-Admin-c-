@@ -275,12 +275,15 @@ struct PartyPlayerInfo {
     quint16 externalPort = 0;
     QString internalIp;
     quint16 internalPort = 0;
+    bool isHost = false;
 };
 
 struct PartySnapshot {
     QString hostIp;
     quint16 hostPort = 0;
     int playerCount = 0;
+    quint8 packetKind = 0;
+    quint64 lobbyId = 0;
     QList<PartyPlayerInfo> players;
     qint64 updatedMs = 0;
 };
@@ -381,183 +384,184 @@ static bool mw2saNickOk(const QString& s) {
 
 // Parseia um player no layout que o MW2sa interpreta (partystate member):
 // byte id | 3 pad | name\\0 | u32 | steamID u64 | intIP[4] | extIP[4] | intPort u16 | extPort u16 | ...
-static bool parseOnePartyPlayer(const u_char* p, int len, int& off, PartyPlayerInfo* out) {
-    if (!out || off + 8 > len)
+static bool parseOnePartyPlayer(const u_char* p, int len, int& off,
+                               PartyPlayerInfo* out, bool followUp,
+                               bool shortened, const QString& hostIp) {
+    if (!p || !out || off < 0 || off + 5 >= len)
         return false;
-    const int save = off;
-    u_char id = 0;
-    if (!readByte(p, len, off, &id))
+    const int start = off;
+    if (p[start] > 18)
         return false;
-    if (id > 18) {
-        off = save;
+    const int nameStart = start + 4;
+    int nameEnd = nameStart;
+    while (nameEnd < len && nameEnd - nameStart <= 64 && p[nameEnd] != 0)
+        ++nameEnd;
+    if (nameEnd >= len || nameEnd - nameStart < 1 || nameEnd - nameStart > 64)
         return false;
-    }
-    if (off + 3 >= len) {
-        off = save;
+
+    QString name = QString::fromUtf8(reinterpret_cast<const char*>(p + nameStart),
+                                     nameEnd - nameStart);
+    static const QRegularExpression colorCodes(QStringLiteral("\\^[0-9]"));
+    name.replace(colorCodes, QString());
+    name = name.trimmed();
+    if (!mw2saNickOk(name))
         return false;
-    }
-    off += 3; // unknown2
-    if (off >= len) {
-        off = save;
+
+    const int afterName = nameEnd + 1;
+    const int steamOffset = afterName + 4;
+    const int internalIpOffset = afterName + 12;
+    const int externalIpOffset = afterName + 16;
+    const int internalPortOffset = afterName + 20;
+    const int externalPortOffset = afterName + 22;
+    const int partyIdOffset = afterName + 48;
+    const int levelOffset = afterName + 56 + (followUp ? 4 : (shortened ? 3 : 4));
+    if (levelOffset + 2 > len || partyIdOffset + 8 > len ||
+        externalPortOffset + 2 > len)
         return false;
-    }
-    QString name = readNullUtf8Loose(p, len, off, 24);
-    if (!mw2saNickOk(name)) {
-        off = save;
+
+    quint64 steamId = 0;
+    quint64 partyId = 0;
+    quint16 internalPort = 0;
+    quint16 externalPort = 0;
+    memcpy(&steamId, p + steamOffset, sizeof(steamId));
+    memcpy(&partyId, p + partyIdOffset, sizeof(partyId));
+    memcpy(&internalPort, p + internalPortOffset, sizeof(internalPort));
+    memcpy(&externalPort, p + externalPortOffset, sizeof(externalPort));
+
+    const QString internalIp = ipFromBytes(p + internalIpOffset);
+    const QString externalIp = ipFromBytes(p + externalIpOffset);
+    if (steamId == 0 || externalIp == QLatin1String("0.0.0.0"))
         return false;
-    }
-    quint32 unk4 = 0;
-    quint64 steam = 0;
-    if (!readU32(p, len, off, &unk4) || !readU64(p, len, off, &steam)) {
-        off = save;
+
+    const int playerLength = (shortened ? 73 : 74) + (nameEnd - nameStart) + 1;
+    if (start + playerLength > len)
         return false;
-    }
-    if (off + 12 > len) {
-        off = save;
-        return false;
-    }
-    const QString intIp = ipFromBytes(p + off); off += 4;
-    const QString extIp = ipFromBytes(p + off); off += 4;
-    quint16 intPort = 0, extPort = 0;
-    if (!readU16(p, len, off, &intPort) || !readU16(p, len, off, &extPort)) {
-        off = save;
-        return false;
-    }
-    // resto variavel do member (MW2sa engole bytes ate o proximo player)
-    // tenta pular bloco tipico ~24+ campos; se falhar, o proximo parseOne realinha
-    if (off + 24 <= len)
-        off += 24;
-    if (off + 4 <= len) { quint32 t; readU32(p, len, off, &t); }
-    if (off + 4 <= len) { quint32 t; readU32(p, len, off, &t); }
-    if (off + 2 <= len) { quint16 t; readU16(p, len, off, &t); }
-    if (off + 1 <= len) { u_char t; readByte(p, len, off, &t); }
-    if (off + 1 <= len) {
-        u_char t = 0;
-        readByte(p, len, off, &t);
-        if (t != 0x0C && off < len)
-            ++off;
-    }
-    if (off + 4 <= len) { quint32 t; readU32(p, len, off, &t); }
-    if (off + 4 <= len) { quint32 t; readU32(p, len, off, &t); }
-    if (off + 1 <= len) { u_char t; readByte(p, len, off, &t); }
 
     out->name = name;
-    out->steamId = steam;
-    out->internalIp = intIp;
-    out->externalIp = extIp;
-    out->internalPort = intPort;
-    out->externalPort = extPort;
+    out->steamId = steamId;
+    out->internalIp = internalIp;
+    out->externalIp = externalIp;
+    out->internalPort = internalPort;
+    out->externalPort = externalPort;
+    out->isHost = !hostIp.isEmpty() && externalIp == hostIp;
+    off = start + playerLength;
+    Q_UNUSED(partyId);
     return true;
 }
 
 // Localiza "partystate" no payload (como MW2sa) e tenta extrair players
-static bool parsePartystatePayload(const u_char* payload, int payloadLen, PartySnapshot* snap) {
-    if (!payload || payloadLen < 32 || !snap)
+static bool parsePartystatePayload(const u_char* payload, int payloadLen,
+                                   PartySnapshot* snap) {
+    if (!payload || !snap || payloadLen < 22)
         return false;
 
-    // Procura a string partystate (MW2sa usa esse marcador)
-    int typeAt = -1;
-    for (int i = 0; i + 10 < payloadLen; ++i) {
-        if (memcmp(payload + i, "partystate", 10) == 0) {
-            typeAt = i;
+    // MW2KT: FF FF FF FF 30 "partystate" 00, seguido do header binario.
+    static const char marker[] = "partystate";
+    if (payload[0] != 0xFF || payload[1] != 0xFF ||
+        payload[2] != 0xFF || payload[3] != 0xFF ||
+        payload[4] != 0x30 || memcmp(payload + 5, marker, 10) != 0 ||
+        payload[15] != 0)
+        return false;
+
+    const quint8 packetType = payload[20];
+    const quint8 kind = packetType & 0x0F;
+    if (packetType == 0x39 || (kind != 0x4 && kind != 0x8 && kind != 0x9))
+        return false;
+
+    snap->packetKind = kind;
+    const bool followUp = kind == 0x9;
+    int pos = followUp ? 22 : 130;
+    if (pos >= payloadLen)
+        return false;
+
+    if (!followUp) {
+        if (payloadLen < 67)
+            return false;
+        snap->playerCount = payload[21];
+        memcpy(&snap->lobbyId, payload + 47, sizeof(snap->lobbyId));
+        snap->hostIp = ipFromBytes(payload + 59);
+        memcpy(&snap->hostPort, payload + 65, sizeof(snap->hostPort));
+    }
+
+    QList<PartyPlayerInfo> players;
+    int playerIndex = 0;
+    while (pos + 73 <= payloadLen && playerIndex < 18) {
+        const bool shortened = followUp
+            ? (playerIndex == 1 || (((playerIndex - 1) % 4) == 0))
+            : (playerIndex == 0 || ((playerIndex % 4) == 0));
+        PartyPlayerInfo player;
+        const int before = pos;
+        if (!parseOnePartyPlayer(payload, payloadLen, pos, &player,
+                                 followUp, shortened, snap->hostIp)) {
+            pos = before;
             break;
         }
+        players.append(player);
+        ++playerIndex;
     }
-    // Tambem OOB FF FF FF FF
-    bool oob = payloadLen >= 4 && payload[0]==0xFF && payload[1]==0xFF &&
-               payload[2]==0xFF && payload[3]==0xFF;
-
-    if (typeAt < 0 && !oob)
-        return false;
-
-    int off = 0;
-    if (typeAt >= 0) {
-        // pula ate depois do null do tipo
-        off = typeAt;
-        while (off < payloadLen && payload[off] != 0) ++off;
-        if (off < payloadLen) ++off;
-    } else {
-        off = 4;
-        // pula comando ASCII se houver
-        while (off < payloadLen && payload[off] >= 0x20 && payload[off] < 0x7f) ++off;
-        if (off < payloadLen && payload[off] == 0) ++off;
-    }
-
-    // Header simplificado estilo MW2sa: ... playerCount no 6o byte apos alguns campos
-    // Tentativa 1: unknown1 u32, unknown2 u8, playerCount u8
-    if (off + 6 > payloadLen)
-        return false;
-    int hdr = off;
-    quint32 unk1 = 0;
-    memcpy(&unk1, payload + hdr, 4);
-    u_char unk2 = payload[hdr + 4];
-    u_char playerCount = payload[hdr + 5];
-    int body = hdr + 6;
-
-    // Se playerCount absurdo, tenta achar players por varredura estruturada
-    QList<PartyPlayerInfo> players;
-    if (playerCount >= 1 && playerCount <= 18) {
-        // pula header estendido se unknown2 != 0x29 (logica do protocolo partystate)
-        if (unk2 != 0x29) {
-            // header longo ~100 bytes; se nao couber, cai no scan
-            if (body + 90 < payloadLen)
-                body += 90; // aproximacao do restante do header
-        }
-        int pos = body;
-        for (int i = 0; i < playerCount && pos < payloadLen; ++i) {
-            PartyPlayerInfo pl;
-            const int before = pos;
-            if (!parseOnePartyPlayer(payload, payloadLen, pos, &pl)) {
-                // tenta realinhar: avanca 1 byte
-                pos = before + 1;
-                --i;
-                if (pos >= payloadLen)
-                    break;
-                continue;
-            }
-            players.append(pl);
-        }
-    }
-
-    // Fallback MW2sa-like: varre o payload inteiro por entradas validas name+steam+IPs
-    if (players.isEmpty()) {
-        for (int pos = 0; pos + 40 < payloadLen; ++pos) {
-            int p = pos;
-            PartyPlayerInfo pl;
-            if (parseOnePartyPlayer(payload, payloadLen, p, &pl)) {
-                players.append(pl);
-                pos = p - 1;
-                if (players.size() >= 18)
-                    break;
-            }
-        }
-    }
-
     if (players.isEmpty())
         return false;
 
     snap->players = players;
     snap->playerCount = players.size();
-    // Nao inferir o host pela ordem dos membros: aguardar marcador validado.
-    snap->hostIp.clear();
-    snap->hostPort = 0;
     snap->updatedMs = QDateTime::currentMSecsSinceEpoch();
     return true;
 }
 
-// API usada pelo captura: devolve mapa IP -> nick (e steam opcional via stats)
-static QMap<QString, QString> extractPlayersMw2saStyle(const u_char* payload, int payloadLen) {
+struct ParsedPlayers {
     QMap<QString, QString> byIp;
+    QString hostIp;
+    quint16 hostPort = 0;
+};
+
+// API usada pelo captura: devolve mapa IP -> nick (e steam opcional via stats)
+static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payloadLen) {
+    ParsedPlayers result;
     PartySnapshot snap;
     if (!parsePartystatePayload(payload, payloadLen, &snap))
-        return byIp;
-    for (const PartyPlayerInfo& pl : snap.players) {
-        if (!pl.externalIp.isEmpty() && pl.externalIp != QLatin1String("0.0.0.0"))
-            byIp[pl.externalIp] = pl.name;
-        if (!pl.internalIp.isEmpty() && pl.internalIp != QLatin1String("0.0.0.0"))
-            byIp[pl.internalIp] = pl.name;
+        return result;
+
+    // MW2KT: tipo 8 guarda a primeira metade; tipo 9 completa e remove duplicados.
+    static QList<PartyPlayerInfo> pendingPlayers;
+    static QString pendingHostIp;
+    static quint16 pendingHostPort = 0;
+
+    if (snap.packetKind == 0x8) {
+        pendingPlayers = snap.players;
+        pendingHostIp = snap.hostIp;
+        pendingHostPort = snap.hostPort;
+        return result;
     }
-    return byIp;
+    if (snap.packetKind == 0x9) {
+        QSet<quint64> seen;
+        QList<PartyPlayerInfo> combined;
+        for (const PartyPlayerInfo& player : pendingPlayers) {
+            combined.append(player);
+            seen.insert(player.steamId);
+        }
+        for (const PartyPlayerInfo& player : snap.players) {
+            if (!seen.contains(player.steamId)) {
+                combined.append(player);
+                seen.insert(player.steamId);
+            }
+        }
+        snap.players = combined;
+        snap.hostIp = pendingHostIp;
+        snap.hostPort = pendingHostPort;
+        pendingPlayers.clear();
+        pendingHostIp.clear();
+        pendingHostPort = 0;
+    }
+
+    result.hostIp = snap.hostIp;
+    result.hostPort = snap.hostPort;
+    for (const PartyPlayerInfo& player : snap.players) {
+        if (!player.externalIp.isEmpty() && player.externalIp != QLatin1String("0.0.0.0"))
+            result.byIp[player.externalIp] = player.name;
+        if (!player.internalIp.isEmpty() && player.internalIp != QLatin1String("0.0.0.0"))
+            result.byIp[player.internalIp] = player.name;
+    }
+    return result;
 }
 
 // Mantido para compat: lista so de nicks
@@ -950,6 +954,8 @@ private:
     std::atomic_bool running_{false};
     QSet<QString> blocked_;
     QMap<QString, EndpointStats> stats_;
+    QMap<QString, QString> playerNickByIp_;
+    QString hostIp_;
     QStringList memoryNicks_;
 
     std::atomic_bool forceHostRunning_{false};
@@ -1083,9 +1089,11 @@ private:
         const int payLen = (std::min)(ipPayloadLength, capturedPayloadLength);
         if (payLen < 0)
             return;
-        QMap<QString, QString> ipToNick;
+        ParsedPlayers parsedPlayers;
         if (game_ == GameKind::MW2 && payLen >= 32)
-            ipToNick = extractPlayersMw2saStyle(packet + payOff, payLen);
+            parsedPlayers = extractPlayersMw2saStyle(packet + payOff, payLen);
+        const QMap<QString, QString> ipToNick = parsedPlayers.byIp;
+        const QString packetHostIp = parsedPlayers.hostIp;
 
         const QString time = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
         if (!self)
@@ -1096,11 +1104,14 @@ private:
         if (nick.isEmpty() && !ipToNick.isEmpty())
             nick = ipToNick.value(remoteIp); // keep
 
-        QMetaObject::invokeMethod(self, [self, remoteIp, remotePort, outgoing, time, nick, ipToNick] {
+        QMetaObject::invokeMethod(self, [self, remoteIp, remotePort, outgoing, time, nick, ipToNick, packetHostIp] {
             if (!self)
                 return;
+            if (!packetHostIp.isEmpty()) {
+                self->hostIp_ = packetHostIp;
+                self->refreshHostColumn();
+            }
             self->upsertRow(remoteIp, QString::number(remotePort), outgoing, time, nick);
-            // MW2sa: um partystate traz TODOS os players - aplica nicks nos IPs conhecidos
             for (auto it = ipToNick.constBegin(); it != ipToNick.constEnd(); ++it) {
                 if (it.key() == remoteIp)
                     continue;
@@ -1116,7 +1127,9 @@ private:
         if (outgoing) ++st.packetsOut; else ++st.packetsIn;
         st.lastSeen = time;
         if (!nick.isEmpty() && isPlausibleNick(nick))
-            st.nick = nick;
+            playerNickByIp_[ip] = nick;
+        if (st.nick.isEmpty())
+            st.nick = playerNickByIp_.value(ip);
 
         // tenta casar nick de memoria se ainda vazio
         if (st.nick.isEmpty() && !memoryNicks_.isEmpty() && st.packetsIn + st.packetsOut >= 3) {
@@ -1154,7 +1167,8 @@ private:
         const QString values[] = {
             st.nick.isEmpty() ? QStringLiteral("—") : st.nick,
             ip, port,
-            QStringLiteral("—")
+            hostIp_.isEmpty() ? QStringLiteral("—")
+                              : (ip == hostIp_ ? QStringLiteral("SIM") : QStringLiteral("NÃO"))
         };
         for (int c = 0; c < 4; ++c) {
             if (!table_->item(row, c))
@@ -1174,6 +1188,7 @@ private:
     void applyNickToIp(const QString& ip, const QString& nick) {
         if (ip.isEmpty() || nick.isEmpty())
             return;
+        playerNickByIp_[ip] = nick;
         // atualiza todas as linhas com esse IP
         for (int i = 0; i < table_->rowCount(); ++i) {
             if (table_->item(i, 1) && table_->item(i, 1)->text() == ip) {
@@ -1190,6 +1205,18 @@ private:
         for (auto it = stats_.begin(); it != stats_.end(); ++it) {
             if (it.key().startsWith(ip + QLatin1Char(':')))
                 it.value().nick = nick;
+        }
+    }
+
+    void refreshHostColumn() {
+        for (int row = 0; row < table_->rowCount(); ++row) {
+            if (!table_->item(row, 1))
+                continue;
+            const QString ip = table_->item(row, 1)->text();
+            if (!table_->item(row, 3))
+                table_->setItem(row, 3, new QTableWidgetItem());
+            table_->item(row, 3)->setText(ip == hostIp_ ? QStringLiteral("SIM")
+                                                        : QStringLiteral("NÃO"));
         }
     }
 
