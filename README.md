@@ -266,3 +266,36 @@ Executável Steam reportado: SHA-256 `926f8a47959f2b24420898d07f599883e0866050d4
 - As três chamadas diretas encontradas dentro de `PartyHost_Frame` continuam sendo analisadas separadamente. A ausência de chamada direta a `Dvar_FindVar` dentro da função original não prova que um wrapper externo não possa chamá-la, mas não fornece endereço validado para ela.
 
 **Conclusão:** a lógica Croella não pode ser aplicada com os layouts/ponteiros presumidos. O alvo `PartyHost_Frame` permanece promissor, mas `Dvar_FindVar` e a cadeia `g_lobbyData -> PartyData -> SessionData` não foram validados para o binário Steam deste hash. Force Host automático permanece bloqueado; nenhuma escrita, injeção ou detour é habilitado.
+
+
+## Nova triagem do scan Steam x64 e roster parcial (2026-12-05)
+
+Executável informado: `iw4mp.exe`, x64, SHA-256 `926f8a47959f2b24420898d07f599883e0866050d42d5289f94eef546a4a3492`.
+
+### Âncora de inicialização / DVAR
+
+- A assinatura adicional `45 33 C0 48 8D 0D ?? ?? ?? ?? 33 D2 E8 ?? ?? ?? ?? 4C 8D 0D` apareceu em RVA `+0x2FE97`. O operando `LEA RCX` resolve para `com_statmon` em RVA `+0x3C6590`; `LEA R9` resolve para uma mensagem de extensões SIMD em RVA `+0x3C65A0`.
+- O `CALL rel32` dessa âncora aponta para código em RVA `+0x274840`. Em conjunto, esses destinos reforçam a classificação de rotina de registro/configuração, não uma função Force Host identificada.
+- Cinco instruções `48 89 05` próximas ao hit referenciam globais/regiões `READWRITE`. O relatório mostra seus destinos e prévias, mas não há evidência suficiente para atribuir semântica de host, DVAR ou matchmaking a esses objetos. A proteção gravável não é prova de finalidade.
+
+### Referências de configuração de party/matchmaking
+
+- A função delimitada por `.pdata` em RVA `+0x10A740` até `+0x10B349` contém referências RIP-relative a 30 nomes distintos de configuração de party e migração, entre eles `party_maxplayers`, `party_connectTimeout`, `party_matchedPlayerCount`, `party_searchPauseTime`, `party_maxTeamDiff`, `party_minplayers` e vários `partymigrate_*`.
+- Essa faixa tem `UNWIND_INFO` estruturalmente coerente. É uma região relevante para análise estática de configuração/matchmaking, mas a lista de referências, isoladamente, não prova que a função selecione o host nem revela se os DVARs são editáveis.
+- A função candidata `PartyHost_Frame` permanece em RVA `+0x10FE70`, separada daquela rotina. Não foi demonstrada uma ligação semântica entre as duas por este relatório.
+
+### Estado do Force Host
+
+- `Live_CanHostServer`, `CanHostServer`, `force_host` e `party_host` não foram encontrados como strings no módulo principal. Isso não prova inexistência: nomes podem ser removidos, hashados ou criados dinamicamente.
+- Os nomes encontrados para `xblive_hostingprivateparty`, `xblive_privatematch` e `requireOpenNat` continuam sendo evidência contextual. A função em RVA `+0x292600` referencia esses três nomes, mas ainda não foi demonstrado que controle a eleição do host.
+- O destino de `LEA RCX` da âncora adicional não deve ser confundido com `xblive_hostingprivateparty`; ele é a string `com_statmon`.
+- Não foi validado endereço de escrita, ABI, objeto DVAR ou layout de sessão. Force Host automático continua desativado; não há escrita de memória, injeção de DLL ou detour.
+
+### Nova captura partystate
+
+- O último diagnóstico contém um datagrama `0x?9` com `PlayerCount=17`, um registro decodificado nesse datagrama e sete SteamIDs distintos após combinar os pacotes de continuação.
+- Foram acumulados seis pacotes `0x?9`; o payload deste datagrama tinha 107 bytes, início dos registros no offset 22, 81 bytes consumidos e quatro bytes residuais. O término foi classificado como `CAUDA_MENOR_QUE_73_BYTES`, sem registro inválido.
+- Não houve pacote `0x?8` nem `0x?4`; Lobby ID e endpoints do host estavam indisponíveis. O roster permanece **PARCIAL/NÃO CONFIRMADO**, e o host não foi associado a um jogador.
+- Dois registros podem ter o mesmo slot de wire (`slot=11`) e ainda representar jogadores distintos: a identidade continua sendo o SteamID, não o slot nem o nickname. O diagnóstico reportou zero endpoints IP:porta ambíguos nesta captura.
+
+A próxima validação útil é uma captura da mesma build que inclua a primeira metade `0x?8` e, idealmente, o pacote completo `0x?4`, além de desassembly mais abrangente da rotina `+0x10A740` e das chamadas relevantes. Até lá, os resultados são pistas estáticas e não autorizam ativar Force Host automático.
