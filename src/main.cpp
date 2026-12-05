@@ -1378,6 +1378,8 @@ bool validateX64UnwindCodeSlots(const QByteArray& info, uint8_t codeCount,
     return true;
 }
 
+bool hasAsciiIdentifierBoundaries(const QByteArray& bytes, qsizetype offset, qsizetype length);
+
 static bool runPartystateParserSelfTests(QString* failure) {
     // Regression from the user's exact x64 PartyHost_Frame bytes: the E8 byte
     // inside "45 8B E8" is a MOV operand byte, not a CALL instruction.
