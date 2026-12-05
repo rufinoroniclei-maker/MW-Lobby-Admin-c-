@@ -301,6 +301,25 @@ Executável informado: `iw4mp.exe`, x64, SHA-256 `926f8a47959f2b24420898d07f5998
 A próxima validação útil é uma captura da mesma build que inclua a primeira metade `0x?8` e, idealmente, o pacote completo `0x?4`, além de desassembly mais abrangente da rotina `+0x10A740` e das chamadas relevantes. Até lá, os resultados são pistas estáticas e não autorizam ativar Force Host automático.
 
 
+
+## Diagnostico ampliado de processos MW2 / Steam (somente leitura)
+
+O botao **GERAR E COPIAR RELATORIO COMPLETO** inclui tambem um inventario do ecossistema de processos envolvido no lobby:
+
+- Snapshot de processos com PID e PPID, identificacao do \`iw4mp.exe\`, cliente Steam e descendentes da arvore do Steam.
+- Deteccao de componentes conhecidos de Steam/overlay, Discord, gravacao/captura, ferramentas de overlay de GPU, Xbox Game Bar e Gaming Services.
+- Busca de processos adicionais pelo PID proprietario de sockets TCP/UDP que usem portas observadas do MW2/peer ou portas comuns do cliente/relay Steam. Isso ajuda a localizar processos de rede nao identificados pelo nome.
+- Endpoints IPv4 e IPv6 com protocolo, PID, endereco/porta local, endereco/porta remoto quando disponivel e estado TCP.
+- Caminho do executavel e arquitetura dos processos; SHA-256 do \`iw4mp.exe\` e do \`steam.exe\`, quando acessiveis.
+- Modulos com nomes relacionados a overlay, hook, captura, Steam, Discord, RTSS, GPU e Game Bar carregados dentro do processo do jogo.
+- Estado consultavel dos servicos Npcap, driver NPF legado, Steam Client Service e Gaming Services.
+
+O inventario e um retrato do instante da coleta. Tabelas UDP do Windows mostram o socket local e o PID dono, mas nao fornecem um peer remoto; a captura Npcap continua necessaria para observar os pares UDP reais. Portas dinamicas podem mudar, processos protegidos podem ocultar caminho/modulos e o acesso elevado do Windows pode melhorar a cobertura.
+
+A analise nao coleta linha de comando, credenciais, tokens, conteudo privado ou chaves. Tambem nao encerra processos, altera prioridades, modifica firewall, escreve na memoria, injeta DLL ou instala hooks. Encontrar um overlay ou uma conexao nao demonstra que o componente esteja interferindo no jogo.
+
+Os self-tests \`--self-test\` tambem verificam a classificacao dos processos e as regras de portas do inventario. O pipeline Windows compila o projeto e executa os testes antes de publicar o ZIP.
+
 ## Relatorio automatico completo - um unico botao
 
 A interface de diagnostico foi consolidada em **GERAR E COPIAR RELATORIO COMPLETO**. Com o MW2 aberto, um clique executa a bateria de verificacoes somente leitura e copia um unico relatorio para a area de transferencia.
