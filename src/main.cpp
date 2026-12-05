@@ -5,6 +5,7 @@
 #include <tlhelp32.h>
 #include <psapi.h>
 #include <iphlpapi.h>
+#include <winsvc.h>
 #include <pcap.h>
 
 #include <QApplication>
@@ -321,6 +322,555 @@ QString processSha256(DWORD pid) {
         hash.addData(chunk);
     }
     return QString::fromLatin1(hash.result().toHex());
+}
+
+
+
+
+// ---- Inventario de processos, rede e servicos relacionados ao MW2/Steam ----
+// Este subsistema e estritamente observacional: nao suspende, termina, injeta,
+// altera prioridade ou escreve em memoria de qualquer processo.
+struct DiagnosticProcess {
+    DWORD pid = 0;
+    DWORD parentPid = 0;
+    QString name;
+};
+
+struct DiagnosticNetworkEndpoint {
+    DWORD pid = 0;
+    QString protocol;
+    QString local;
+    QString remote;
+    QString state;
+    quint16 localPort = 0;
+    quint16 remotePort = 0;
+};
+
+struct ProcessEcosystemResult {
+    QString report;
+    bool gameFound = false;
+    bool steamFound = false;
+    int processCount = 0;
+    int networkEndpointCount = 0;
+};
+
+QString processDiagnosticRole(QString executableName) {
+    executableName = executableName.trimmed().toLower();
+    if (executableName == QStringLiteral("iw4mp.exe"))
+        return QStringLiteral("Jogo alvo MW2 Steam");
+    if (executableName == QStringLiteral("iw5mp.exe"))
+        return QStringLiteral("Outro jogo alvo / MW3");
+    if (executableName == QStringLiteral("steam.exe"))
+        return QStringLiteral("Cliente Steam");
+    if (executableName == QStringLiteral("steamwebhelper.exe"))
+        return QStringLiteral("Componente web do Steam");
+    if (executableName == QStringLiteral("steamservice.exe"))
+        return QStringLiteral("Servico auxiliar Steam");
+    if (executableName == QStringLiteral("gameoverlayui.exe"))
+        return QStringLiteral("Overlay Steam");
+    if (executableName == QStringLiteral("steamerrorreporter.exe") ||
+        executableName == QStringLiteral("steamerrorreporter64.exe"))
+        return QStringLiteral("Relatorio de falhas Steam");
+    if (executableName == QStringLiteral("discord.exe") ||
+        executableName == QStringLiteral("discordptb.exe") ||
+        executableName == QStringLiteral("discordcanary.exe"))
+        return QStringLiteral("Comunicacao/overlay Discord");
+    if (executableName == QStringLiteral("overwolf.exe") ||
+        executableName == QStringLiteral("overwolfbrowser.exe"))
+        return QStringLiteral("Plataforma de overlay Overwolf");
+    if (executableName == QStringLiteral("obs64.exe") ||
+        executableName == QStringLiteral("obs32.exe") ||
+        executableName == QStringLiteral("obs.exe") ||
+        executableName == QStringLiteral("xsplit.core.exe") ||
+        executableName == QStringLiteral("xsplit.gamecaster.exe") ||
+        executableName == QStringLiteral("medal.exe") ||
+        executableName == QStringLiteral("outplayed.exe"))
+        return QStringLiteral("Captura/gravacao de jogo");
+    if (executableName == QStringLiteral("rtss.exe") ||
+        executableName == QStringLiteral("msiafterburner.exe"))
+        return QStringLiteral("Monitoramento/overlay de desempenho");
+    if (executableName == QStringLiteral("nvidia share.exe") ||
+        executableName == QStringLiteral("nvidia app.exe") ||
+        executableName == QStringLiteral("nvcontainer.exe") ||
+        executableName == QStringLiteral("radeonsoftware.exe") ||
+        executableName == QStringLiteral("amdsoftware.exe"))
+        return QStringLiteral("Driver/GPU/overlay");
+    if (executableName == QStringLiteral("gamebar.exe") ||
+        executableName == QStringLiteral("gamebarftserver.exe") ||
+        executableName == QStringLiteral("xboxgamebarwidgets.exe") ||
+        executableName == QStringLiteral("gamingservices.exe") ||
+        executableName == QStringLiteral("gamingservicesnet.exe") ||
+        executableName == QStringLiteral("gameinputsvc.exe"))
+        return QStringLiteral("Xbox/Game Bar/Gaming Services");
+    return {};
+}
+
+bool isDiagnosticNetworkPort(quint16 port, GameKind game) {
+    if (isTargetPort(port, game))
+        return true;
+    // Portas usuais de cliente/relay Steam; a associacao ainda e confirmada
+    // pelo PID dono da conexao, nao apenas pelo numero da porta.
+    return (port >= 27000 && port <= 27100) ||
+           port == 3478 || port == 4379 || port == 4380;
+}
+
+QString diagnosticIpv4(DWORD networkAddress) {
+    IN_ADDR address{};
+    address.S_un.S_addr = networkAddress;
+    char text[INET_ADDRSTRLEN]{};
+    if (!inet_ntop(AF_INET, &address, text, sizeof(text)))
+        return QStringLiteral("?");
+    return QString::fromLatin1(text);
+}
+
+QString diagnosticIpv6(const UCHAR* addressBytes) {
+    char text[INET6_ADDRSTRLEN]{};
+    if (!addressBytes || !inet_ntop(AF_INET6, addressBytes, text, sizeof(text)))
+        return QStringLiteral("?");
+    return QString::fromLatin1(text);
+}
+
+QString diagnosticTcpState(DWORD state) {
+    switch (state) {
+    case MIB_TCP_STATE_CLOSED: return QStringLiteral("CLOSED");
+    case MIB_TCP_STATE_LISTEN: return QStringLiteral("LISTEN");
+    case MIB_TCP_STATE_SYN_SENT: return QStringLiteral("SYN_SENT");
+    case MIB_TCP_STATE_SYN_RCVD: return QStringLiteral("SYN_RCVD");
+    case MIB_TCP_STATE_ESTAB: return QStringLiteral("ESTABLISHED");
+    case MIB_TCP_STATE_FIN_WAIT1: return QStringLiteral("FIN_WAIT1");
+    case MIB_TCP_STATE_FIN_WAIT2: return QStringLiteral("FIN_WAIT2");
+    case MIB_TCP_STATE_CLOSE_WAIT: return QStringLiteral("CLOSE_WAIT");
+    case MIB_TCP_STATE_CLOSING: return QStringLiteral("CLOSING");
+    case MIB_TCP_STATE_LAST_ACK: return QStringLiteral("LAST_ACK");
+    case MIB_TCP_STATE_TIME_WAIT: return QStringLiteral("TIME_WAIT");
+    case MIB_TCP_STATE_DELETE_TCB: return QStringLiteral("DELETE_TCB");
+    default: return QStringLiteral("STATE_%1").arg(state);
+    }
+}
+
+template <typename TableCall>
+bool readOwnerTable(TableCall call, ULONG addressFamily, ULONG tableClass,
+                    std::vector<unsigned char>* storage) {
+    if (!storage)
+        return false;
+    DWORD bytes = 0;
+    DWORD status = call(nullptr, &bytes, FALSE, addressFamily, tableClass, 0);
+    if (status != ERROR_INSUFFICIENT_BUFFER || bytes == 0)
+        return false;
+    storage->resize(bytes);
+    status = call(storage->data(), &bytes, FALSE, addressFamily, tableClass, 0);
+    if (status != NO_ERROR) {
+        storage->clear();
+        return false;
+    }
+    storage->resize(bytes);
+    return true;
+}
+
+QList<DiagnosticNetworkEndpoint> collectDiagnosticNetworkEndpoints(
+    GameKind game, const QSet<DWORD>& alreadyRelevantPids, QSet<DWORD>* networkOwnerPids) {
+    QList<DiagnosticNetworkEndpoint> result;
+    if (networkOwnerPids)
+        networkOwnerPids->clear();
+
+    auto add = [&](const DiagnosticNetworkEndpoint& row) {
+        const bool relevantPort = isDiagnosticNetworkPort(row.localPort, game) ||
+                                  isDiagnosticNetworkPort(row.remotePort, game);
+        if (!relevantPort && !alreadyRelevantPids.contains(row.pid))
+            return;
+        result.push_back(row);
+        if (networkOwnerPids && relevantPort && row.pid != 0)
+            networkOwnerPids->insert(row.pid);
+    };
+
+    std::vector<unsigned char> storage;
+    if (readOwnerTable([](PVOID table, PDWORD size, BOOL order, ULONG family,
+                          ULONG tableClass, ULONG reserved) {
+            return GetExtendedUdpTable(table, size, order, family,
+                                       static_cast<UDP_TABLE_CLASS>(tableClass), reserved);
+        }, AF_INET, UDP_TABLE_OWNER_PID, &storage)) {
+        const auto* table = reinterpret_cast<const MIB_UDPTABLE_OWNER_PID*>(storage.data());
+        for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+            const auto& source = table->table[i];
+            DiagnosticNetworkEndpoint row;
+            row.pid = source.dwOwningPid;
+            row.protocol = QStringLiteral("UDP4");
+            row.localPort = ntohs(static_cast<u_short>(source.dwLocalPort));
+            row.local = QStringLiteral("%1:%2").arg(diagnosticIpv4(source.dwLocalAddr)).arg(row.localPort);
+            row.remote = QStringLiteral("(sem peer TCP)");
+            row.state = QStringLiteral("BOUND");
+            add(row);
+        }
+    }
+
+    storage.clear();
+    if (readOwnerTable([](PVOID table, PDWORD size, BOOL order, ULONG family,
+                          ULONG tableClass, ULONG reserved) {
+            return GetExtendedUdpTable(table, size, order, family,
+                                       static_cast<UDP_TABLE_CLASS>(tableClass), reserved);
+        }, AF_INET6, UDP_TABLE_OWNER_PID, &storage)) {
+        const auto* table = reinterpret_cast<const MIB_UDP6TABLE_OWNER_PID*>(storage.data());
+        for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+            const auto& source = table->table[i];
+            DiagnosticNetworkEndpoint row;
+            row.pid = source.dwOwningPid;
+            row.protocol = QStringLiteral("UDP6");
+            row.localPort = ntohs(static_cast<u_short>(source.dwLocalPort));
+            row.local = QStringLiteral("[%1]:%2").arg(diagnosticIpv6(source.ucLocalAddr)).arg(row.localPort);
+            row.remote = QStringLiteral("(sem peer TCP)");
+            row.state = QStringLiteral("BOUND");
+            add(row);
+        }
+    }
+
+    storage.clear();
+    if (readOwnerTable([](PVOID table, PDWORD size, BOOL order, ULONG family,
+                          ULONG tableClass, ULONG reserved) {
+            return GetExtendedTcpTable(table, size, order, family,
+                                       static_cast<TCP_TABLE_CLASS>(tableClass), reserved);
+        }, AF_INET, TCP_TABLE_OWNER_PID_ALL, &storage)) {
+        const auto* table = reinterpret_cast<const MIB_TCPTABLE_OWNER_PID*>(storage.data());
+        for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+            const auto& source = table->table[i];
+            DiagnosticNetworkEndpoint row;
+            row.pid = source.dwOwningPid;
+            row.protocol = QStringLiteral("TCP4");
+            row.localPort = ntohs(static_cast<u_short>(source.dwLocalPort));
+            row.remotePort = ntohs(static_cast<u_short>(source.dwRemotePort));
+            row.local = QStringLiteral("%1:%2").arg(diagnosticIpv4(source.dwLocalAddr)).arg(row.localPort);
+            row.remote = QStringLiteral("%1:%2").arg(diagnosticIpv4(source.dwRemoteAddr)).arg(row.remotePort);
+            row.state = diagnosticTcpState(source.dwState);
+            add(row);
+        }
+    }
+
+    storage.clear();
+    if (readOwnerTable([](PVOID table, PDWORD size, BOOL order, ULONG family,
+                          ULONG tableClass, ULONG reserved) {
+            return GetExtendedTcpTable(table, size, order, family,
+                                       static_cast<TCP_TABLE_CLASS>(tableClass), reserved);
+        }, AF_INET6, TCP_TABLE_OWNER_PID_ALL, &storage)) {
+        const auto* table = reinterpret_cast<const MIB_TCP6TABLE_OWNER_PID*>(storage.data());
+        for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+            const auto& source = table->table[i];
+            DiagnosticNetworkEndpoint row;
+            row.pid = source.dwOwningPid;
+            row.protocol = QStringLiteral("TCP6");
+            row.localPort = ntohs(static_cast<u_short>(source.dwLocalPort));
+            row.remotePort = ntohs(static_cast<u_short>(source.dwRemotePort));
+            row.local = QStringLiteral("[%1]:%2").arg(diagnosticIpv6(source.ucLocalAddr)).arg(row.localPort);
+            row.remote = QStringLiteral("[%1]:%2").arg(diagnosticIpv6(source.ucRemoteAddr)).arg(row.remotePort);
+            row.state = diagnosticTcpState(source.dwState);
+            add(row);
+        }
+    }
+
+    std::sort(result.begin(), result.end(), [](const DiagnosticNetworkEndpoint& a,
+                                               const DiagnosticNetworkEndpoint& b) {
+        if (a.pid != b.pid) return a.pid < b.pid;
+        if (a.protocol != b.protocol) return a.protocol < b.protocol;
+        if (a.localPort != b.localPort) return a.localPort < b.localPort;
+        return a.remote < b.remote;
+    });
+    return result;
+}
+
+QString diagnosticServiceState(const QString& serviceName) {
+    SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    if (!manager)
+        return QStringLiteral("indisponivel (OpenSCManager erro %1)").arg(GetLastError());
+    const std::wstring serviceWide = serviceName.toStdWString();
+    SC_HANDLE service = OpenServiceW(manager, serviceWide.c_str(), SERVICE_QUERY_STATUS);
+    if (!service) {
+        const DWORD error = GetLastError();
+        CloseServiceHandle(manager);
+        if (error == ERROR_SERVICE_DOES_NOT_EXIST)
+            return QStringLiteral("nao instalado/nao registrado");
+        if (error == ERROR_ACCESS_DENIED)
+            return QStringLiteral("acesso negado");
+        return QStringLiteral("consulta falhou (erro %1)").arg(error);
+    }
+    SERVICE_STATUS_PROCESS status{};
+    DWORD bytesNeeded = 0;
+    const BOOL ok = QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO,
+        reinterpret_cast<LPBYTE>(&status), sizeof(status), &bytesNeeded);
+    const DWORD error = ok ? ERROR_SUCCESS : GetLastError();
+    CloseServiceHandle(service);
+    CloseServiceHandle(manager);
+    if (!ok)
+        return QStringLiteral("consulta falhou (erro %1)").arg(error);
+    switch (status.dwCurrentState) {
+    case SERVICE_RUNNING: return QStringLiteral("RUNNING");
+    case SERVICE_STOPPED: return QStringLiteral("STOPPED");
+    case SERVICE_START_PENDING: return QStringLiteral("START_PENDING");
+    case SERVICE_STOP_PENDING: return QStringLiteral("STOP_PENDING");
+    case SERVICE_CONTINUE_PENDING: return QStringLiteral("CONTINUE_PENDING");
+    case SERVICE_PAUSE_PENDING: return QStringLiteral("PAUSE_PENDING");
+    case SERVICE_PAUSED: return QStringLiteral("PAUSED");
+    default: return QStringLiteral("STATE_%1").arg(status.dwCurrentState);
+    }
+}
+
+QStringList relevantLoadedModules(DWORD pid, bool* querySucceeded) {
+    QStringList result;
+    if (querySucceeded)
+        *querySucceeded = false;
+    HANDLE process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
+    if (!process)
+        return result;
+    std::vector<HMODULE> modules(512);
+    DWORD needed = 0;
+    BOOL ok = EnumProcessModulesEx(process, modules.data(),
+        static_cast<DWORD>(modules.size() * sizeof(HMODULE)), &needed, LIST_MODULES_ALL);
+    if (ok && needed > modules.size() * sizeof(HMODULE)) {
+        modules.resize(needed / sizeof(HMODULE) + 32);
+        ok = EnumProcessModulesEx(process, modules.data(),
+            static_cast<DWORD>(modules.size() * sizeof(HMODULE)), &needed, LIST_MODULES_ALL);
+    }
+    if (ok && querySucceeded)
+        *querySucceeded = true;
+    if (ok) {
+        const size_t count = (std::min)(modules.size(),
+            static_cast<size_t>(needed / sizeof(HMODULE)));
+        for (size_t i = 0; i < count; ++i) {
+            std::vector<wchar_t> path(32768);
+            const DWORD length = GetModuleFileNameExW(process, modules[i],
+                path.data(), static_cast<DWORD>(path.size()));
+            if (!length)
+                continue;
+            const QString fullPath = QString::fromWCharArray(path.data(), int(length));
+            const QString lower = fullPath.toLower();
+            if (lower.contains(QStringLiteral("overlay")) ||
+                lower.contains(QStringLiteral("hook")) ||
+                lower.contains(QStringLiteral("capture")) ||
+                lower.contains(QStringLiteral("steam")) ||
+                lower.contains(QStringLiteral("discord")) ||
+                lower.contains(QStringLiteral("rtss")) ||
+                lower.contains(QStringLiteral("nvspcap")) ||
+                lower.contains(QStringLiteral("nvidia")) ||
+                lower.contains(QStringLiteral("amd")) ||
+                lower.contains(QStringLiteral("radeon")) ||
+                lower.contains(QStringLiteral("obs")) ||
+                lower.contains(QStringLiteral("medal")) ||
+                lower.contains(QStringLiteral("outplayed")) ||
+                lower.contains(QStringLiteral("gamebar")) ||
+                lower.contains(QStringLiteral("xbox"))) {
+                result << fullPath;
+            }
+        }
+    }
+    CloseHandle(process);
+    result.removeDuplicates();
+    return result;
+}
+
+ProcessEcosystemResult buildProcessEcosystemDiagnostic(DWORD targetGamePid) {
+    ProcessEcosystemResult output;
+    QStringList lines;
+    lines << QStringLiteral("ESCOPO: inventario de processos/servicos e endpoints TCP/UDP relacionados ao MW2 Steam.");
+    lines << QStringLiteral("MODO: somente leitura; nao encerra processos, nao altera prioridades, nao injeta DLL e nao escreve em memoria.");
+
+    std::vector<DiagnosticProcess> allProcesses;
+    QMap<DWORD, DiagnosticProcess> processByPid;
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W entry{};
+        entry.dwSize = sizeof(entry);
+        if (Process32FirstW(snapshot, &entry)) {
+            do {
+                DiagnosticProcess process;
+                process.pid = entry.th32ProcessID;
+                process.parentPid = entry.th32ParentProcessID;
+                process.name = QString::fromWCharArray(entry.szExeFile);
+                allProcesses.push_back(process);
+                processByPid.insert(process.pid, process);
+            } while (Process32NextW(snapshot, &entry));
+        }
+        CloseHandle(snapshot);
+    } else {
+        lines << QStringLiteral("ERRO: CreateToolhelp32Snapshot falhou (%1).").arg(GetLastError());
+    }
+
+    QSet<DWORD> selectedPids;
+    QSet<DWORD> steamTreePids;
+    DWORD steamPid = 0;
+    for (const auto& process : allProcesses) {
+        if (process.name.compare(QStringLiteral("steam.exe"), Qt::CaseInsensitive) == 0) {
+            steamPid = process.pid;
+            break;
+        }
+    }
+    if (steamPid)
+        steamTreePids.insert(steamPid);
+    // Inclui descendentes do Steam, como steamwebhelper, sem presumir que
+    // todos os processos filhos participem diretamente da partida.
+    for (int depth = 0; depth < 8; ++depth) {
+        bool changed = false;
+        for (const auto& process : allProcesses) {
+            if (!steamTreePids.contains(process.pid) &&
+                steamTreePids.contains(process.parentPid)) {
+                steamTreePids.insert(process.pid);
+                changed = true;
+            }
+        }
+        if (!changed)
+            break;
+    }
+
+    for (const auto& process : allProcesses) {
+        if (!processDiagnosticRole(process.name).isEmpty() ||
+            steamTreePids.contains(process.pid))
+            selectedPids.insert(process.pid);
+    }
+    if (targetGamePid)
+        selectedPids.insert(targetGamePid);
+
+    QSet<DWORD> networkOwnerPids;
+    const QList<DiagnosticNetworkEndpoint> endpoints =
+        collectDiagnosticNetworkEndpoints(GameKind::MW2, selectedPids, &networkOwnerPids);
+    for (DWORD pid : networkOwnerPids)
+        selectedPids.insert(pid);
+
+    output.gameFound = targetGamePid != 0 && processByPid.contains(targetGamePid);
+    output.steamFound = steamPid != 0;
+    output.processCount = selectedPids.size();
+    output.networkEndpointCount = endpoints.size();
+
+    lines << QStringLiteral("Snapshot Windows: %1 processos; relacionados/selecionados: %2.")
+        .arg(allProcesses.size()).arg(selectedPids.size());
+    lines << QStringLiteral("iw4mp.exe alvo: %1 | PID %2")
+        .arg(output.gameFound ? QStringLiteral("DETECTADO") : QStringLiteral("NAO ENCONTRADO"))
+        .arg(targetGamePid);
+    lines << QStringLiteral("steam.exe: %1%2")
+        .arg(output.steamFound ? QStringLiteral("DETECTADO") : QStringLiteral("NAO ENCONTRADO"))
+        .arg(steamPid ? QStringLiteral(" | PID %1").arg(steamPid) : QString());
+
+    QList<DWORD> orderedPids = selectedPids.values();
+    std::sort(orderedPids.begin(), orderedPids.end());
+    lines << QStringLiteral("");
+    lines << QStringLiteral("PROCESSOS RELACIONADOS (ate 100 registros):");
+    if (orderedPids.isEmpty()) {
+        lines << QStringLiteral("(nenhum processo relacionado identificado)");
+    } else {
+        int displayed = 0;
+        for (DWORD pid : orderedPids) {
+            if (displayed >= 100) {
+                lines << QStringLiteral("(demais processos omitidos pelo limite de seguranca do relatorio)");
+                break;
+            }
+            const DiagnosticProcess process = processByPid.value(pid);
+            const QString name = process.name.isEmpty()
+                ? QStringLiteral("(processo saiu durante a coleta)") : process.name;
+            const QString role = processDiagnosticRole(name);
+            const bool steamChild = steamTreePids.contains(pid) && pid != steamPid;
+            const bool networkOwner = networkOwnerPids.contains(pid);
+            QStringList labels;
+            if (!role.isEmpty()) labels << role;
+            if (steamChild) labels << QStringLiteral("descendente da arvore Steam");
+            if (networkOwner) labels << QStringLiteral("dono de porta relacionada a jogo/Steam");
+            if (labels.isEmpty()) labels << QStringLiteral("processo associado por PID de rede");
+            const QString path = processImagePath(pid);
+            const auto architecture = processIs64Bit(pid);
+            QString architectureText = architecture
+                ? (*architecture ? QStringLiteral("x64") : QStringLiteral("x86"))
+                : QStringLiteral("indisponivel/acesso negado");
+            lines << QStringLiteral("[%1] PID=%2 | PPID=%3 | %4 | arquitetura=%5")
+                .arg(++displayed).arg(pid).arg(process.parentPid).arg(name, architectureText);
+            lines << QStringLiteral("    Papel: %1").arg(labels.join(QStringLiteral("; ")));
+            lines << QStringLiteral("    Caminho: %1").arg(path.isEmpty()
+                ? QStringLiteral("(indisponivel; processo pode ter encerrado ou acesso negado)") : path);
+            if (pid == targetGamePid || pid == steamPid) {
+                const QString hash = processSha256(pid);
+                lines << QStringLiteral("    SHA-256 do arquivo: %1").arg(hash.isEmpty()
+                    ? QStringLiteral("(indisponivel)") : hash);
+            }
+            ++displayed;
+        }
+    }
+
+    lines << QStringLiteral("");
+    lines << QStringLiteral("ENDPOINTS TCP/UDP ATRIBUIDOS POR PID (ate 120 registros):");
+    lines << QStringLiteral("Filtro: portas MW2/peer observadas e faixas/portas comuns Steam; tambem inclui as conexoes dos processos conhecidos.");
+    if (endpoints.isEmpty()) {
+        lines << QStringLiteral("(nenhum endpoint correspondente observado nas tabelas TCP/UDP do Windows)");
+    } else {
+        for (int i = 0; i < endpoints.size() && i < 120; ++i) {
+            const auto& endpoint = endpoints.at(i);
+            const QString processName = processByPid.value(endpoint.pid).name;
+            lines << QStringLiteral("[%1] PID=%2 (%3) | %4 | local=%5 | remoto=%6 | estado=%7")
+                .arg(i + 1).arg(endpoint.pid)
+                .arg(processName.isEmpty() ? QStringLiteral("nome indisponivel") : processName,
+                     endpoint.protocol, endpoint.local, endpoint.remote, endpoint.state);
+        }
+        if (endpoints.size() > 120)
+            lines << QStringLiteral("(mais %1 endpoints omitidos)").arg(endpoints.size() - 120);
+    }
+
+    lines << QStringLiteral("");
+    lines << QStringLiteral("MODULOS DE OVERLAY/CAPTURA CARREGADOS NO iw4mp.exe:");
+    bool moduleQueryOk = false;
+    const QStringList modules = targetGamePid
+        ? relevantLoadedModules(targetGamePid, &moduleQueryOk) : QStringList{};
+    if (!targetGamePid) {
+        lines << QStringLiteral("(processo do jogo indisponivel)");
+    } else if (!moduleQueryOk) {
+        lines << QStringLiteral("(EnumProcessModulesEx indisponivel; pode exigir permissao elevada ou processo ativo)");
+    } else if (modules.isEmpty()) {
+        lines << QStringLiteral("(nenhum modulo com nome/caminho de overlay conhecido foi identificado)");
+    } else {
+        for (const QString& module : modules)
+            lines << QStringLiteral("- %1").arg(module);
+    }
+    lines << QStringLiteral("Nota: modulo carregado e evidencia de presenca, nao prova de interferencia ou injecao maliciosa.");
+
+    lines << QStringLiteral("");
+    lines << QStringLiteral("ESTADO DOS SERVICOS RELACIONADOS:");
+    lines << QStringLiteral("npcap: %1").arg(diagnosticServiceState(QStringLiteral("npcap")));
+    lines << QStringLiteral("npf (driver legado alternativo): %1").arg(diagnosticServiceState(QStringLiteral("npf")));
+    lines << QStringLiteral("Steam Client Service: %1").arg(diagnosticServiceState(QStringLiteral("Steam Client Service")));
+    lines << QStringLiteral("GamingServices: %1").arg(diagnosticServiceState(QStringLiteral("GamingServices")));
+    lines << QStringLiteral("GamingServicesNet: %1").arg(diagnosticServiceState(QStringLiteral("GamingServicesNet")));
+
+    lines << QStringLiteral("");
+    lines << QStringLiteral("LIMITACOES:");
+    lines << QStringLiteral("- O Windows pode ocultar caminho, arquitetura ou modulos quando o processo termina ou o acesso e negado.");
+    lines << QStringLiteral("- UDP nao possui estado de conexao nem endpoint remoto na tabela de sockets; a captura Npcap continua sendo a fonte para pares UDP observados.");
+    lines << QStringLiteral("- A tabela de sockets e um retrato instantaneo; portas dinamicas podem desaparecer entre consultas.");
+    lines << QStringLiteral("- Nao e feita inspecao de conteudo privado, command line, credenciais, tokens ou chaves.");
+    lines << QStringLiteral("RESULTADO: inventario de processos e sockets concluido sem alterar processos ou configuracoes.");
+
+    output.report = lines.join(QLatin1Char('\n'));
+    return output;
+}
+
+bool runProcessDiagnosticSelfTests(QString* failure) {
+    auto fail = [&](const QString& message) {
+        if (failure) *failure = message;
+        return false;
+    };
+    if (processDiagnosticRole(QStringLiteral("iw4mp.exe")) !=
+        QStringLiteral("Jogo alvo MW2 Steam"))
+        return fail(QStringLiteral("iw4mp.exe deve ser identificado como jogo alvo"));
+    if (processDiagnosticRole(QStringLiteral("SteamWebHelper.exe")) !=
+        QStringLiteral("Componente web do Steam"))
+        return fail(QStringLiteral("steamwebhelper.exe deve ser identificado independentemente de maiusculas"));
+    if (processDiagnosticRole(QStringLiteral("GameOverlayUI.exe")) !=
+        QStringLiteral("Overlay Steam"))
+        return fail(QStringLiteral("GameOverlayUI.exe deve ser identificado como overlay Steam"));
+    if (processDiagnosticRole(QStringLiteral("obs64.exe")).isEmpty() ||
+        processDiagnosticRole(QStringLiteral("RTSS.exe")).isEmpty())
+        return fail(QStringLiteral("processos de captura/overlay devem ser identificados"));
+    if (!processDiagnosticRole(QStringLiteral("notepad.exe")).isEmpty())
+        return fail(QStringLiteral("processo sem relacao conhecida nao deve ser classificado"));
+    if (!isDiagnosticNetworkPort(28960, GameKind::MW2) ||
+        !isDiagnosticNetworkPort(30008, GameKind::MW2) ||
+        !isDiagnosticNetworkPort(27015, GameKind::MW2) ||
+        !isDiagnosticNetworkPort(3478, GameKind::MW2))
+        return fail(QStringLiteral("portas MW2/Steam esperadas devem entrar no inventario"));
+    if (isDiagnosticNetworkPort(80, GameKind::MW2))
+        return fail(QStringLiteral("porta web generica nao deve ser classificada como porta MW2/Steam"));
+    if (failure) failure->clear();
+    return true;
 }
 
 
@@ -3066,7 +3616,7 @@ public:
         generateReportButton_->setMinimumHeight(44);
         generateReportButton_->setToolTip(QStringLiteral(
             "Executa os testes locais, identifica o iw4mp.exe, analisa as regioes x64 conhecidas, "
-            "resume o estado da captura e copia um unico relatorio."));
+            "resume captura/roster e inventaria processos relacionados, sockets TCP/UDP, overlays e servicos; tudo somente leitura."));
         reportRow->addWidget(generateReportButton_, 1);
         fh->addLayout(reportRow);
 
@@ -5163,6 +5713,27 @@ private:
         }
 
         report << QStringLiteral("");
+        const ProcessEcosystemResult processEcosystem = buildProcessEcosystemDiagnostic(pid);
+        addCheck(QStringLiteral("Inventario de processos do MW2/Steam"),
+                 processEcosystem.gameFound,
+                 QStringLiteral("%1 processos relacionados; iw4mp.exe %2")
+                    .arg(processEcosystem.processCount)
+                    .arg(processEcosystem.gameFound ? QStringLiteral("presente") : QStringLiteral("nao localizado")));
+        if (processEcosystem.steamFound)
+            addCheck(QStringLiteral("Cliente Steam"), true, QStringLiteral("steam.exe localizado no snapshot de processos"));
+        else
+            addWarning(QStringLiteral("Cliente Steam"), QStringLiteral("steam.exe nao apareceu no snapshot; confirme se o cliente esta aberto"));
+        if (processEcosystem.networkEndpointCount > 0)
+            addCheck(QStringLiteral("Sockets TCP/UDP relacionados"), true,
+                     QStringLiteral("%1 endpoints atribuidos a PID via tabelas do Windows")
+                        .arg(processEcosystem.networkEndpointCount));
+        else
+            addWarning(QStringLiteral("Sockets TCP/UDP relacionados"),
+                       QStringLiteral("nenhum endpoint nas portas filtradas foi observado neste instante"));
+        report << QStringLiteral("");
+        report << QStringLiteral("========== INVENTARIO DE PROCESSOS / REDE / SERVICOS ==========");
+        report << processEcosystem.report;
+        report << QStringLiteral("");
         report << QStringLiteral("RESUMO DOS TESTES: %1 aprovados | %2 falharam | %3 avisos/validacoes de campo pendentes")
             .arg(passed).arg(failed).arg(warnings);
         report << QStringLiteral("Avisos de campo dependem de jogo aberto, Npcap, interface Realtek selecionada e trafego real.");
@@ -5433,7 +6004,7 @@ private:
 int main(int argc, char* argv[]) {
     if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--self-test")) {
         QString failure;
-        if (runPartystateParserSelfTests(&failure) && runResearchGuardSelfTests(&failure)) {
+        if (runPartystateParserSelfTests(&failure) && runResearchGuardSelfTests(&failure) && runProcessDiagnosticSelfTests(&failure)) {
             QFile::remove(QStringLiteral("partystate-self-test-failure.txt"));
             return 0;
         }
