@@ -29,6 +29,14 @@ Offsets absolutos antigos (ex. `133A5A4`) **não funcionam** no `iw4mp.exe` x64.
 5. Copia um relatório completo com SHA-256 do executável, arquitetura, base e RVA dos endereços.
 
 **Importante:** `48 89 05` próximo ao Hit é apenas uma heurística e pode produzir falsos positivos. Uma LEA ou uma string chamada `xblive_hostingprivateparty` também não prova que o endereço seja o controle que escolhe o host. Não use os candidatos como endereços de escrita, não aplique `ptr+12` por suposição e não trate um scan bem-sucedido como Force Host ativo. A gravação automática continua bloqueada até confirmar semântica, tipo, layout e build exatos do executável.
+
+### O que as referências públicas realmente demonstram
+
+- O projeto [MW2 Lobby Tools](https://github.com/Scoudcorp/MW2-Lobby-Tools) alterna `party_hostmigration`, `party_connectTimeout`, `party_minplayers` e `requireOpenNat`. No código, `requireOpenNat` é alterado por `IW4::DVAR::SetBoolByName`, não por um simples comando de console. Isso explica por que a linha `set requireOpenNat 1` pode não funcionar.
+- O projeto [Ultimate](https://github.com/Scoudcorp/Ultimate/blob/master/Ultimate/src/hook/party/CanHostServerDetour.cpp) mostra outra abordagem: um detour de `Live_CanHostServer` cujo hook retorna `true`. A referência usa o endereço fixo `0x5C7430`, específico do binário antigo; ele não deve ser transportado para o executável x64 atual.
+- Portanto, o DVAR `xblive_hostingprivateparty` deve ser tratado como indicador/estado de hospedagem, não como prova de que encontramos a rotina de seleção de host. A investigação do binário atual precisa localizar e validar a rotina equivalente a `CanHostServer`, separadamente do estado do DVAR.
+
+
 ## Nicks
 
 Extraídos de payloads `partystate` (método MW2sa / RE pública).
