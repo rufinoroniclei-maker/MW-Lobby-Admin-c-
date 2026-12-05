@@ -3606,6 +3606,15 @@ private:
             }
             if (packetLobbyId != 0)
                 self->lobbyId_ = packetLobbyId;
+            // If a public IP:port is shared by multiple SteamIDs, remove any
+            // old endpoint->nickname association. A previous unambiguous packet
+            // must not make a later ambiguous endpoint look uniquely identified.
+            for (const QString& endpoint : ambiguousPartyEndpoints) {
+                self->playerNickByEndpoint_.remove(endpoint);
+                auto statsIt = self->stats_.find(endpoint);
+                if (statsIt != self->stats_.end())
+                    statsIt->nick.clear();
+            }
             if (!packetHostIp.isEmpty() || !packetHostInternalIp.isEmpty()) {
                 self->hostIp_ = packetHostIp;
                 self->hostInternalIp_ = packetHostInternalIp;
