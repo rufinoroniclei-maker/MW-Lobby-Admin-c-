@@ -4672,10 +4672,8 @@ private:
                                        (std::numeric_limits<uintptr_t>::max)() - 0x22C - sizeof(int32_t)) {
                                 lines << QStringLiteral("Ponteiro do primeiro campo fora do intervalo de endereco valido");
                             } else {
-                                MEMORY_BASIC_INFORMATION sessionMemoryInfo{};
                                 const bool sessionTargetWritable =
-                                    queryRemoteRange(pid, sessionPointer, 16, true,
-                                                     &sessionMemoryInfo);
+                                    queryRemoteRange(pid, sessionPointer, 16, true);
                                 lines << QStringLiteral("primeiro campo aponta para: %1")
                                              .arg(remoteMemoryPreview(pid, sessionPointer, 16));
                                 const QString pointedAscii = remoteAsciiCString(pid, sessionPointer, 48);
@@ -4686,10 +4684,9 @@ private:
                                     lines << QStringLiteral("CADEIA CROELLA REJEITADA: o primeiro campo aponta para uma regiao que nao e READWRITE; nao e tratado como SessionData e o offset publicSlots nao sera lido.");
                                 } else {
                                     constexpr uintptr_t kCroellaPublicSlotsOffsetInSessionData = 0x22C;
-                                    MEMORY_BASIC_INFORMATION slotsInfo{};
                                     if (!queryRemoteRange(pid,
                                             sessionPointer + kCroellaPublicSlotsOffsetInSessionData,
-                                            sizeof(int32_t), true, &slotsInfo)) {
+                                            sizeof(int32_t), true)) {
                                         lines << QStringLiteral("publicSlots +0x22C nao consultado: campo nao esta em regiao READWRITE confirmada");
                                     } else {
                                         QByteArray publicSlotsBytes;
@@ -4813,8 +4810,12 @@ private:
                              .arg(call.targetVa >= module.base ? call.targetVa - module.base : 0, 0, 16)
                              .arg(relation);
             }
-            lines << QStringLiteral("Chamadas diretas candidatas ao endereco Dvar_FindVar: %1")
-                         .arg(dvarCalls.size());
+            if (dvarFindVarHits.size() == 1) {
+                lines << QStringLiteral("Chamadas diretas ao endereco Dvar_FindVar validado: %1")
+                             .arg(dvarCalls.size());
+            } else {
+                lines << QStringLiteral("Chamadas diretas a Dvar_FindVar: NAO AVALIADAS (nenhum endereco validado)");
+            }
             const auto indirectControls = scanRuntimeFunctionForRipIndirectControl(
                 pid, module, *partyHostRange, 64);
             lines << QStringLiteral("Padroes FF 15/FF 25 RIP-relative candidatos: %1")
