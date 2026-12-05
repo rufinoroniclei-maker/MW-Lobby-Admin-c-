@@ -1717,6 +1717,8 @@ private:
     QMap<QString, Ipv4FragmentAssembly> fragmentCache_;
     std::thread captureThread_;
     std::atomic_bool running_{false};
+    // Invalidates queued UI updates when a capture session stops/restarts.
+    std::atomic<quint64> captureGeneration_{0};
     QSet<QString> blocked_;
     QMap<QString, EndpointStats> stats_;
     QMap<QString, QString> playerNickByEndpoint_;
@@ -1834,14 +1836,15 @@ private:
         status_->setText(QStringLiteral("Capturando..."));
 
         QPointer<MainWindow> self(this);
-        captureThread_ = std::thread([this, self] {
+        const quint64 captureGeneration = captureGeneration_.fetch_add(1) + 1;
+        captureThread_ = std::thread([this, self, captureGeneration] {
             pcap_pkthdr* header = nullptr;
             const u_char* packet = nullptr;
             QString captureError;
             while (running_) {
                 const int r = pcap_next_ex(captureHandle_, &header, &packet);
                 if (r == 1 && header && packet) {
-                    processPacket(header, packet, self);
+                    processPacket(header, packet, self, captureGeneration);
                 } else if (r == -1) {
                     captureError = QString::fromLocal8Bit(pcap_geterr(captureHandle_));
                     break;
@@ -1855,8 +1858,8 @@ private:
             // second stop or overwrite the user's status message.
             const bool unexpectedExit = running_.exchange(false);
             if (unexpectedExit && self) {
-                QMetaObject::invokeMethod(self, [self, captureError] {
-                    if (!self)
+                QMetaObject::invokeMethod(self, [self, captureError, captureGeneration] {
+                    if (!self || self->captureGeneration_.load() != captureGeneration)
                         return;
                     self->stopCapture();
                     if (!captureError.isEmpty())
@@ -1870,6 +1873,8 @@ private:
     void stopCapture() {
         if (!running_ && !captureThread_.joinable())
             return;
+        // Discard packet/UI callbacks queued by this or any earlier session.
+        captureGeneration_.fetch_add(1);
         running_ = false;
         if (captureHandle_)
             pcap_breakloop(captureHandle_);
@@ -1885,7 +1890,8 @@ private:
         if (status_) status_->setText(QStringLiteral("Captura parada."));
     }
 
-    void processPacket(const pcap_pkthdr* header, const u_char* packet, QPointer<MainWindow> self) {
+    void processPacket(const pcap_pkthdr* header, const u_char* packet,
+                       QPointer<MainWindow> self, quint64 captureGeneration) {
         if (!header || !packet)
             return;
 
@@ -2119,8 +2125,9 @@ private:
 
         QMetaObject::invokeMethod(self, [self, remoteIp, remotePort, nick,
                                          partyPlayers, packetHostIp, packetHostInternalIp,
-                                         packetHostPort, packetHostInternalPort, packetLobbyId] {
-            if (!self)
+                                         packetHostPort, packetHostInternalPort, packetLobbyId,
+                                         captureGeneration] {
+            if (!self || self->captureGeneration_.load() != captureGeneration)
                 return;
             if (packetLobbyId != 0 && self->lobbyId_ != 0 &&
                 packetLobbyId != self->lobbyId_) {
