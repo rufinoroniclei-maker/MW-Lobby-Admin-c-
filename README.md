@@ -112,3 +112,4 @@ The application now has **Diagnosticar perfil legado**. It is read-only and repo
 - The protocol's 64-byte UTF-8 name bound is retained, but a separate 32-character restriction was removed; a regression now verifies a valid 40-character nickname is not discarded.
 - Player roster diagnostics distinguish the raw header count, successfully parsed records in the current packet, and the unique combined roster.
 - The 12-player split-packet regression now includes detailed decoded-name/count output on failure so any boundary mismatch is diagnosable from CI.
+- The 0x?9 follow-up parser now reads the raw PlayerCount byte at offset 21, matching MW2KT's constructor behavior; the 12-player regression checks this header field as well as the merged roster.
