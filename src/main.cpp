@@ -423,7 +423,7 @@ QString buildLegacyForceHostDiagnostic(DWORD pid) {
 
 
 bool readProcessUInt32(DWORD pid, uintptr_t address, quint32* out) {
-    HANDLE h = OpenProcess(PROCESS_VM_READ | PROCESS_VM_OPERATION, FALSE, pid);
+    HANDLE h = OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, FALSE, pid);
     if (!h)
         return false;
     SIZE_T n = 0;
@@ -433,7 +433,7 @@ bool readProcessUInt32(DWORD pid, uintptr_t address, quint32* out) {
 }
 
 bool readProcessUInt64(DWORD pid, uintptr_t address, quint64* out) {
-    HANDLE h = OpenProcess(PROCESS_VM_READ | PROCESS_VM_OPERATION, FALSE, pid);
+    HANDLE h = OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, FALSE, pid);
     if (!h)
         return false;
     SIZE_T n = 0;
