@@ -599,6 +599,125 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
     return result;
 }
 
+static QByteArray makeSyntheticPlayer(quint8 playerId, const QString& name,
+                                         quint64 steamId, const QByteArray& internalIp,
+                                         const QByteArray& externalIp,
+                                         quint16 internalPort, quint16 externalPort,
+                                         bool followUp, bool shortened) {
+    const QByteArray utf8Name = name.toUtf8();
+    const int nameBytes = utf8Name.size();
+    const int length = (shortened ? 73 : 74) + nameBytes + 1;
+    QByteArray record(length, '\0');
+    record[0] = char(playerId);
+    memcpy(record.data() + 4, utf8Name.constData(), size_t(nameBytes));
+    const int nameOffset = 4 + nameBytes + 1;
+    const quint64 partyId = 0x1122334455667788ULL;
+    memcpy(record.data() + nameOffset + 4, &steamId, sizeof(steamId));
+    memcpy(record.data() + nameOffset + 12, internalIp.constData(), 4);
+    memcpy(record.data() + nameOffset + 16, externalIp.constData(), 4);
+    record[nameOffset + 20] = char(internalPort & 0xFF);
+    record[nameOffset + 21] = char((internalPort >> 8) & 0xFF);
+    record[nameOffset + 22] = char(externalPort & 0xFF);
+    record[nameOffset + 23] = char((externalPort >> 8) & 0xFF);
+    memcpy(record.data() + nameOffset + 48, &partyId, sizeof(partyId));
+    const int levelOffset = nameOffset + 56 + (followUp ? 4 : (shortened ? 3 : 4));
+    record[levelOffset] = char(10);
+    record[levelOffset + 1] = char(0);
+    return record;
+}
+
+static QByteArray makeSyntheticPartystate(quint8 packetKind, quint8 validation,
+                                          quint64 lobbyId, const QByteArray& hostInternalIp,
+                                          const QByteArray& hostExternalIp,
+                                          quint16 hostInternalPort, quint16 hostExternalPort) {
+    QByteArray packet(packetKind == 0x9 ? 22 : 130, '\0');
+    for (int i = 0; i < 4; ++i)
+        packet[i] = char(0xFF);
+    packet[4] = char(0x30);
+    memcpy(packet.data() + 5, "partystate", 10);
+    packet[15] = '\0';
+    packet[20] = char(packetKind == 0x9 ? 0x19 : (packetKind == 0x8 ? 0x18 : 0x14));
+    packet[21] = char(3);
+    if (packetKind != 0x9) {
+        packet[43] = char(18);
+        packet[46] = char(validation);
+        memcpy(packet.data() + 47, &lobbyId, sizeof(lobbyId));
+        memcpy(packet.data() + 55, hostInternalIp.constData(), 4);
+        memcpy(packet.data() + 59, hostExternalIp.constData(), 4);
+        packet[63] = char(hostInternalPort & 0xFF);
+        packet[64] = char((hostInternalPort >> 8) & 0xFF);
+        packet[65] = char(hostExternalPort & 0xFF);
+        packet[66] = char((hostExternalPort >> 8) & 0xFF);
+    }
+    return packet;
+}
+
+static bool runPartystateParserSelfTests(QString* failure) {
+    const QByteArray hostInternal = QByteArray::fromHex("C0A8000A");
+    const QByteArray hostExternal = QByteArray::fromHex("CB007107"); // 203.0.113.7
+    const QByteArray guestInternal = QByteArray::fromHex("C0A8000B");
+    const QByteArray guestExternal = hostExternal; // two players behind the same NAT
+    const QByteArray thirdInternal = QByteArray::fromHex("C0A8000C");
+    const QByteArray thirdExternal = QByteArray::fromHex("C6336409"); // 198.51.100.9
+    const quint64 lobbyId = 0x8877665544332211ULL;
+
+    QByteArray first = makeSyntheticPartystate(0x8, 0x04, lobbyId,
+                                                hostInternal, hostExternal, 28960, 31001);
+    first.append(makeSyntheticPlayer(0, QStringLiteral("HostAlpha"), 1001,
+                                     hostInternal, hostExternal, 28960, 31001,
+                                     false, true));
+    first.append(makeSyntheticPlayer(1, QStringLiteral("GuestBeta"), 1002,
+                                     guestInternal, guestExternal, 28961, 31002,
+                                     false, false));
+    const ParsedPlayers firstResult = extractPlayersMw2saStyle(
+        reinterpret_cast<const u_char*>(first.constData()), first.size());
+    if (firstResult.players.size() != 2 || firstResult.hostIp != QStringLiteral("203.0.113.7") ||
+        firstResult.hostPort != 31001 || firstResult.lobbyId != lobbyId)
+        return failure ? (*failure = QStringLiteral("MW2 partystate 0x?8 header/player decode failed"), false) : false;
+    if (firstResult.byEndpoint.value(endpointKey(QStringLiteral("203.0.113.7"), 31001)) !=
+            QStringLiteral("HostAlpha") ||
+        firstResult.byEndpoint.value(endpointKey(QStringLiteral("203.0.113.7"), 31002)) !=
+            QStringLiteral("GuestBeta"))
+        return failure ? (*failure = QStringLiteral("IP:port association failed for shared NAT IP"), false) : false;
+    if (!firstResult.ambiguousIps.contains(QStringLiteral("203.0.113.7")) ||
+        firstResult.players[0].isHost == firstResult.players[1].isHost)
+        return failure ? (*failure = QStringLiteral("Host/NAT ambiguity handling failed"), false) : false;
+
+    QByteArray follow = makeSyntheticPartystate(0x9, 0, 0, {}, {}, 0, 0);
+    follow.append(makeSyntheticPlayer(2, QStringLiteral("ThirdPlayer"), 1003,
+                                      thirdInternal, thirdExternal, 28962, 31003,
+                                      true, false));
+    const ParsedPlayers combined = extractPlayersMw2saStyle(
+        reinterpret_cast<const u_char*>(follow.constData()), follow.size());
+    if (combined.players.size() != 3 || combined.lobbyId != lobbyId ||
+        combined.hostIp != QStringLiteral("203.0.113.7"))
+        return failure ? (*failure = QStringLiteral("MW2 partystate 0x?9 merge/lobby restore failed"), false) : false;
+
+    QByteArray malformed = makeSyntheticPartystate(0x4, 0x03, lobbyId,
+                                                    hostInternal, hostExternal, 28960, 31001);
+    malformed.append(makeSyntheticPlayer(0, QStringLiteral("HostAlpha"), 1001,
+                                         hostInternal, hostExternal, 28960, 31001,
+                                         false, true));
+    PartySnapshot rejected;
+    if (parsePartystatePayload(reinterpret_cast<const u_char*>(malformed.constData()),
+                               malformed.size(), &rejected))
+        return failure ? (*failure = QStringLiteral("Invalid validation byte was accepted"), false) : false;
+
+    QByteArray complete = makeSyntheticPartystate(0x4, 0x0C, lobbyId + 1,
+                                                   hostInternal, hostExternal, 28960, 31001);
+    complete.append(makeSyntheticPlayer(0, QStringLiteral("HostAlpha"), 2001,
+                                        hostInternal, hostExternal, 28960, 31001,
+                                        false, true));
+    const ParsedPlayers full = extractPlayersMw2saStyle(
+        reinterpret_cast<const u_char*>(complete.constData()), complete.size());
+    if (full.players.size() != 1 || full.lobbyId != lobbyId + 1)
+        return failure ? (*failure = QStringLiteral("MW2 partystate 0x?4 complete packet failed"), false) : false;
+
+    if (failure)
+        failure->clear();
+    return true;
+}
+
 // ---- Scan de nomes na memoria do processo (fallback) ----
 QStringList scanProcessForNicks(DWORD pid) {
     QStringList found;
@@ -1680,6 +1799,10 @@ private:
 };
 
 int main(int argc, char* argv[]) {
+    if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--self-test")) {
+        QString failure;
+        return runPartystateParserSelfTests(&failure) ? 0 : 1;
+    }
     QApplication app(argc, argv);
     MainWindow w;
     w.show();
