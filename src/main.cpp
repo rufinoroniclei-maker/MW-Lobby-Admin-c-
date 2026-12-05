@@ -3032,7 +3032,8 @@ public:
         blockButton_ = new QPushButton(QStringLiteral("Bloquear IP"));
         unblockButton_ = new QPushButton(QStringLiteral("Desbloquear IP"));
         exportButton_ = new QPushButton(QStringLiteral("Exportar CSV"));
-        copyPartyDiagnosticButton_ = new QPushButton(QStringLiteral("Copiar diagnostico dos jogadores"));
+        copyPartyDiagnosticButton_ = new QPushButton(QStringLiteral("Copiar diagnostico dos jogadores"), root);
+        copyPartyDiagnosticButton_->hide();
         copyPartyDiagnosticButton_->setEnabled(false);
         controls->addWidget(startButton_);
         controls->addWidget(stopButton_);
@@ -3041,7 +3042,6 @@ public:
         controls->addWidget(unblockButton_);
         controls->addStretch();
         controls->addWidget(exportButton_);
-        controls->addWidget(copyPartyDiagnosticButton_);
         layout->addLayout(controls);
 
         // Force Host
@@ -3055,8 +3055,9 @@ public:
         offsetEdit_ = new QLineEdit(QStringLiteral("—"));
         offsetEdit_->setMaximumWidth(160);
         offsetEdit_->setReadOnly(true);
-        r1->addWidget(new QLabel(QStringLiteral("Candidato AOB:")));
-        r1->addWidget(offsetEdit_);
+        offsetEdit_->hide();
+        patternEdit_ = new QLineEdit(defaultAobFor(GameKind::MW2), root);
+        patternEdit_->hide();
         r1->addStretch();
         fh->addLayout(r1);
 
@@ -3137,7 +3138,7 @@ public:
                 [this] { copyForceHostCommands(true); });
         connect(copyForceHostOffButton_, &QPushButton::clicked, this,
                 [this] { copyForceHostCommands(false); });
-remove legacy/copy connections        connect(forceHostButton_, &QPushButton::toggled, this, [this](bool on) {
+        connect(forceHostButton_, &QPushButton::toggled, this, [this](bool on) {
             if (on) startForceHost(); else stopForceHost();
         });
 
@@ -3169,7 +3170,7 @@ private:
     QPushButton *copyPartyDiagnosticButton_{};
     QPushButton *forceHostButton_{}, *scanButton_{}, *forceHostXrefButton_{};
     QPushButton *copyForceHostOnButton_{}, *copyForceHostOffButton_{};
-    QPushButton *legacyDiagnosticButton_{}, *copyDiagnosticButton_{};
+    QPushButton *legacyDiagnosticButton_{};
     QPushButton *iw4xDediGuideButton_{}, *generateReportButton_{};
     QLineEdit *search_{}, *processNameEdit_{}, *offsetEdit_{}, *patternEdit_{};
     QSpinBox* forceValueSpin_{};
@@ -4240,7 +4241,6 @@ private:
     void copyIw4xDediGuide() {
         lastForceHostReport_ = buildIw4xDediResearchGuide().join(QLatin1Char('\n'));
         QApplication::clipboard()->setText(lastForceHostReport_);
-        copyDiagnosticButton_->setEnabled(true);
         forceHostStatus_->setText(QStringLiteral("Guia IW4x / DEDI copiado | Force Host permanece somente leitura"));
         QMessageBox box(this);
         box.setIcon(QMessageBox::Information);
@@ -5016,7 +5016,6 @@ private:
         lines << QStringLiteral("RESULTADO: TRIAGEM ESTATICA x64 - nenhuma memoria foi modificada.");
         lastForceHostReport_ = lines.join(QLatin1Char('\n'));
         QApplication::clipboard()->setText(lastForceHostReport_);
-        copyDiagnosticButton_->setEnabled(true);
         forceHostStatus_->setText(QStringLiteral("Scan x64 concluido | %1 referencia(s) candidata(s) | SHA256 %2")
             .arg(references.size())
             .arg(imageHash.isEmpty() ? QStringLiteral("indisponivel") : imageHash));
@@ -5196,7 +5195,6 @@ private:
         }
         lastForceHostReport_ = buildLegacyForceHostDiagnostic(pid);
         QApplication::clipboard()->setText(lastForceHostReport_);
-        copyDiagnosticButton_->setEnabled(true);
         forceHostStatus_->setText(QStringLiteral("Diagnostico somente leitura copiado. Force Host continua bloqueado."));
         QMessageBox box(this);
         box.setIcon(QMessageBox::Information);
@@ -5396,7 +5394,6 @@ private:
 
         lastForceHostReport_ = lines.join(QLatin1Char('\n'));
         QApplication::clipboard()->setText(lastForceHostReport_);
-        copyDiagnosticButton_->setEnabled(true);
         forceHostStatus_->setText(
             QStringLiteral("Scan de leitura concluido | candidato nao validado | SHA256 %1")
                 .arg(imageHash.isEmpty() ? QStringLiteral("indisponivel") : imageHash));
