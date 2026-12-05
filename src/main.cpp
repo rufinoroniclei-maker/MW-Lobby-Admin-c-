@@ -518,8 +518,10 @@ struct ParsedPlayers {
     QMap<QString, QString> byEndpoint;
     QList<PartyPlayerInfo> players;
     QString hostIp;
+    QString hostInternalIp;
     quint64 lobbyId = 0;
     quint16 hostPort = 0;
+    quint16 hostInternalPort = 0;
 };
 
 // API usada pelo captura: devolve mapa IP -> nick (e steam opcional via stats)
@@ -593,15 +595,21 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
     }
 
     result.hostIp = snap.hostIp;
+    result.hostInternalIp = snap.hostInternalIp;
     result.hostPort = snap.hostPort;
+    result.hostInternalPort = snap.hostInternalPort;
     result.lobbyId = snap.lobbyId;
     result.players = snap.players;
 
     QMap<QString, QString> ipCandidates;
     for (PartyPlayerInfo& player : result.players) {
-        player.isHost = !result.hostIp.isEmpty() &&
-                        player.externalIp == result.hostIp &&
-                        (result.hostPort == 0 || player.externalPort == result.hostPort);
+        const bool externalHostMatch = !result.hostIp.isEmpty() &&
+            player.externalIp == result.hostIp &&
+            (result.hostPort == 0 || player.externalPort == result.hostPort);
+        const bool internalHostMatch = !result.hostInternalIp.isEmpty() &&
+            player.internalIp == result.hostInternalIp &&
+            (result.hostInternalPort == 0 || player.internalPort == result.hostInternalPort);
+        player.isHost = externalHostMatch || internalHostMatch;
 
         const auto addEndpoint = [&](const QString& ip, quint16 port) {
             if (ip.isEmpty() || ip == QLatin1String("0.0.0.0") || port == 0)
@@ -1119,7 +1127,9 @@ private:
     QMap<QString, EndpointStats> stats_;
     QMap<QString, QString> playerNickByEndpoint_;
     QString hostIp_;
+    QString hostInternalIp_;
     quint16 hostPort_ = 0;
+    quint16 hostInternalPort_ = 0;
     quint64 lobbyId_ = 0;
     QStringList memoryNicks_;
 
@@ -1442,7 +1452,9 @@ private:
         const QMap<QString, QString> playerByEndpoint = parsedPlayers.byEndpoint;
         const QList<PartyPlayerInfo> partyPlayers = parsedPlayers.players;
         const QString packetHostIp = parsedPlayers.hostIp;
+        const QString packetHostInternalIp = parsedPlayers.hostInternalIp;
         const quint16 packetHostPort = parsedPlayers.hostPort;
+        const quint16 packetHostInternalPort = parsedPlayers.hostInternalPort;
         const quint64 packetLobbyId = parsedPlayers.lobbyId;
 
         const QString time = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
@@ -1455,8 +1467,8 @@ private:
             nick = ipToNick.value(remoteIp);
 
         QMetaObject::invokeMethod(self, [self, remoteIp, remotePort, outgoing, time, nick,
-                                         partyPlayers, packetHostIp,
-                                         packetHostPort, packetLobbyId] {
+                                         partyPlayers, packetHostIp, packetHostInternalIp,
+                                         packetHostPort, packetHostInternalPort, packetLobbyId] {
             if (!self)
                 return;
             if (packetLobbyId != 0 && self->lobbyId_ != 0 &&
@@ -1465,13 +1477,17 @@ private:
                 self->stats_.clear();
                 self->playerNickByEndpoint_.clear();
                 self->hostIp_.clear();
+                self->hostInternalIp_.clear();
                 self->hostPort_ = 0;
+                self->hostInternalPort_ = 0;
             }
             if (packetLobbyId != 0)
                 self->lobbyId_ = packetLobbyId;
             if (!packetHostIp.isEmpty()) {
                 self->hostIp_ = packetHostIp;
+                self->hostInternalIp_ = packetHostInternalIp;
                 self->hostPort_ = packetHostPort;
+                self->hostInternalPort_ = packetHostInternalPort;
                 self->refreshHostColumn();
             }
             // Popula a lista diretamente dos membros do partystate, incluindo
@@ -1537,10 +1553,12 @@ private:
         const QString values[] = {
             st.nick.isEmpty() ? QStringLiteral("—") : st.nick,
             ip, port,
-            hostIp_.isEmpty() ? QStringLiteral("—")
-                              : (ip == hostIp_ &&
-                                 (hostPort_ == 0 || port.toUShort() == hostPort_)
-                                     ? QStringLiteral("SIM") : QStringLiteral("NÃO"))
+            (hostIp_.isEmpty() && hostInternalIp_.isEmpty())
+                ? QStringLiteral("—")
+                : ((ip == hostIp_ && (hostPort_ == 0 || port.toUShort() == hostPort_)) ||
+                   (ip == hostInternalIp_ &&
+                    (hostInternalPort_ == 0 || port.toUShort() == hostInternalPort_)))
+                    ? QStringLiteral("SIM") : QStringLiteral("NÃO")
         };
         for (int c = 0; c < 4; ++c) {
             if (!table_->item(row, c))
@@ -1563,8 +1581,10 @@ private:
                 table_->setItem(row, 3, new QTableWidgetItem());
             const QString port = table_->item(row, 2)
                 ? table_->item(row, 2)->text() : QString();
-            const bool isHost = ip == hostIp_ &&
-                                (hostPort_ == 0 || port.toUShort() == hostPort_);
+            const bool isHost =
+                (ip == hostIp_ && (hostPort_ == 0 || port.toUShort() == hostPort_)) ||
+                (ip == hostInternalIp_ &&
+                 (hostInternalPort_ == 0 || port.toUShort() == hostInternalPort_));
             table_->item(row, 3)->setText(isHost ? QStringLiteral("SIM")
                                                  : QStringLiteral("NÃO"));
         }
