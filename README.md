@@ -1,4 +1,4 @@
-[README.md](https://github.com/user-attachments/files/35896898/README.md)
+[README.md](https://github.com/user-attachments/files/35897766/README.md)
 # MW Lobby Admin Roni — C++ / Windows
 
 Captura UDP (28960 / 27014–27016), nicks via **partystate**, Force Host externo com **pattern scan + resolução RIP** de globais (dvar*).
