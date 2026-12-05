@@ -39,6 +39,7 @@
 #include <QTimer>
 #include <QCryptographicHash>
 #include <QClipboard>
+#include "x64_disassembler.h"
 
 #include <atomic>
 #include <thread>
@@ -4880,6 +4881,11 @@ private:
             QStringLiteral("party_matchedPlayerCount"),
             QStringLiteral("party_searchPauseTime"),
             QStringLiteral("party_maxTeamDiff"),
+            // Additional NAT/host-eligibility names observed in the public
+            // x86 reference implementation; presence/effect must be checked
+            // independently in the stock Steam x64 executable.
+            QStringLiteral("bandwidthtest_enable"),
+            QStringLiteral("party_autoTeams"),
             // Candidate names collected from public MW2 PC command/DVAR
             // inventories. Presence and effect must be confirmed per build.
             QStringLiteral("party_connectToOthers"),
@@ -4930,6 +4936,9 @@ private:
         const auto stringHits = scanModuleForAsciiStrings(pid, module, names, 32);
         const auto references = scanModuleForRipStringReferences(
             pid, module, stringHits, 512);
+        QMap<uintptr_t, QString> knownStringLabels;
+        for (const RipStringReference& reference : references)
+            knownStringLabels.insert(reference.targetVa, reference.label);
 
         // Signatures published by the community IW4 MP x64 controller source.
         // They are candidates only until match counts and the target build are checked.
@@ -5495,6 +5504,7 @@ private:
         } else {
             struct KnownProbe { uintptr_t rva; const char* label; };
             static const KnownProbe probes[] = {
+                {0x10FE70, "PartyHost_Frame - rotina candidata de host"},
                 {0x23CA40, "CALL alvo 0x23CA40 - funcao de interesse"},
                 {0x23AAB0, "CALL aninhado 0x23AAB0"},
                 {0x10A740, "Rotina candidata de registro/inicializacao de DVARs"},
@@ -5541,6 +5551,29 @@ private:
                         .arg(call.targetVa >= module.base
                             ? QStringLiteral("+0x%1").arg(call.targetVa - module.base, 0, 16)
                             : QStringLiteral("(fora do modulo)"));
+
+                QByteArray capstoneCode;
+                if (readProcessBytes(pid, range->beginVa, rangeSize, &capstoneCode)) {
+                    const X64DisassemblySummary capstone = disassembleX64ReadOnly(
+                        capstoneCode, range->beginVa, knownStringLabels, 160);
+                    lines << QStringLiteral("Capstone 5.0.9 x64: disponivel=%1 | completo=%2 | instrucoes=%3 | bytes=%4/%5 | CALL diretos=%6 | CALL indiretos=%7 | branches diretos=%8 | operandos RIP=%9")
+                        .arg(capstone.available ? QStringLiteral("sim") : QStringLiteral("nao"))
+                        .arg(capstone.complete ? QStringLiteral("sim") : QStringLiteral("NAO"))
+                        .arg(static_cast<qulonglong>(capstone.instructionCount))
+                        .arg(static_cast<qulonglong>(capstone.bytesDecoded))
+                        .arg(static_cast<qulonglong>(rangeSize))
+                        .arg(static_cast<qulonglong>(capstone.directCallCount))
+                        .arg(static_cast<qulonglong>(capstone.indirectCallCount))
+                        .arg(static_cast<qulonglong>(capstone.directBranchCount))
+                        .arg(static_cast<qulonglong>(capstone.ripRelativeOperandCount));
+                    if (!capstone.error.isEmpty())
+                        lines << QStringLiteral("  Capstone erro: %1").arg(capstone.error);
+                    for (const QString& instruction : capstone.relevantInstructions)
+                        lines << QStringLiteral("  %1").arg(instruction);
+                } else {
+                    lines << QStringLiteral("Capstone x64: nao foi possivel ler a faixa completa da funcao");
+                }
+
                 const auto indirects = scanRuntimeFunctionForRipIndirectControl(
                     pid, module, *range, 128);
                 lines << QStringLiteral("CALL/JMP RIP indireto FF15/FF25 candidatos=%1").arg(indirects.size());
@@ -5572,6 +5605,14 @@ private:
         }
 
         lines << QStringLiteral("");
+        lines << QStringLiteral("TRIAGEM DE ELEGIBILIDADE NAT / FORCE HOST (REFERENCIA X86, NAO TRANSPLANTADA):");
+        lines << QStringLiteral("A referencia publica Scoudcorp/Ultimate x86 ajusta party_connectTimeout=1, bandwidthtest_enable=false, party_autoTeams=true, party_maxTeamDiff=18, requireOpenNat=false, doWeSuckAsHost=false e natType=NAT_OPEN.");
+        lines << QStringLiteral("A referencia MW2 Lobby Tools mais antiga usa requireOpenNat=true, portanto as fontes divergem. Nao assumir true/false sem validar a semantica no iw4mp.exe Steam x64.");
+        lines << QStringLiteral("doWeSuckAsHost e natType sao estados internos da referencia x86; seus enderecos/layouts nao foram transportados. O programa apenas procura referencias RIP as strings e decodifica funcoes; nao altera esses estados.");
+        lines << QStringLiteral("Os campos natType/doWeSuckAsHost nao precisam existir como strings no binario: a busca textual nao prova nem exclui sua presenca como dados globais.");
+        lines << QStringLiteral("A presenca de requireOpenNat, bandwidthtest_enable ou party_autoTeams nao comprova que o valor controla a eleicao, que esteja ativo ou que seja editavel nesta build.");
+
+        lines << QStringLiteral("");
         lines << QStringLiteral("NOTAS DE PESQUISA IW4X / MW2 DEDI:");
         for (const QString& note : buildIw4xDediResearchGuide())
             lines << note;
@@ -5584,7 +5625,8 @@ private:
         lines << QStringLiteral("- A tabela PE .pdata/RUNTIME_FUNCTION delimita faixas de funcoes; o cabecalho UNWIND_INFO e checado quanto a limites e coerencia estrutural basica.");
         lines << QStringLiteral("- A referencia Croella/all-source implementa o Force Host x64 dentro de PartyHost_Frame e registra seu proprio DVAR force_host; por isso force_host nao precisa existir como string no iw4mp.exe.");
         lines << QStringLiteral("- Logica publicada pela referencia (apenas documental, nao executada aqui): ON usa publicSlots=party_maxplayers, party_connectTimeout=0, party_matchedPlayerCount=party_maxplayers, party_searchPauseTime=0x7FFFFFFF e party_maxTeamDiff=18; OFF restaura 1000, 4, 2000 e 1, respectivamente.");
-        lines << QStringLiteral("- O scanner agora decodifica sequencialmente um subconjunto conservador de instrucoes x64 antes de contar CALL rel32. Ele para no primeiro opcode nao suportado; nao e um disassembler completo.");
+        lines << QStringLiteral("- O decoder conservador original permanece como verificacao independente; Capstone 5.0.9 agora decodifica as faixas .pdata completas, resume CALLs, branches e operandos RIP-relative, e mostra janelas de instrucoes relevantes.");
+        lines << QStringLiteral("- Capstone e vinculado estaticamente, com suporte x86 habilitado, release estavel 5.0.9 fixada por commit e licenca incluida em third_party/CAPSTONE-LICENSE.txt.");
         lines << QStringLiteral("- O teste de regressao usa os bytes reais reportados de PartyHost_Frame e verifica que o byte E8 dentro de 45 8B E8 nao seja confundido com uma instrucao CALL.");
         lines << QStringLiteral("- Mesmo com a assinatura PartyHost_Frame e UNWIND_INFO coerentes, a identidade semantica, ABI, Dvar_FindVar e layouts de PartyData/SessionDynamicData ainda precisam de validacao independente para o hash exato do usuario.");
         lines << QStringLiteral("- Uma assinatura que ultrapassa o fim da faixa .pdata nao e aceita como identificacao de funcao, mesmo que o padrao seja unico.");
@@ -6034,7 +6076,10 @@ private:
 int main(int argc, char* argv[]) {
     if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--self-test")) {
         QString failure;
-        if (runPartystateParserSelfTests(&failure) && runResearchGuardSelfTests(&failure) && runProcessDiagnosticSelfTests(&failure)) {
+        if (runPartystateParserSelfTests(&failure) &&
+            runResearchGuardSelfTests(&failure) &&
+            runProcessDiagnosticSelfTests(&failure) &&
+            runCapstoneX64SelfTests(&failure)) {
             QFile::remove(QStringLiteral("partystate-self-test-failure.txt"));
             return 0;
         }
