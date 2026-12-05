@@ -1636,6 +1636,8 @@ public:
         blockButton_ = new QPushButton(QStringLiteral("Bloquear IP"));
         unblockButton_ = new QPushButton(QStringLiteral("Desbloquear IP"));
         exportButton_ = new QPushButton(QStringLiteral("Exportar CSV"));
+        copyPartyDiagnosticButton_ = new QPushButton(QStringLiteral("Copiar diagnostico dos jogadores"));
+        copyPartyDiagnosticButton_->setEnabled(false);
         controls->addWidget(startButton_);
         controls->addWidget(stopButton_);
         controls->addWidget(memNickButton_);
@@ -1643,6 +1645,7 @@ public:
         controls->addWidget(unblockButton_);
         controls->addStretch();
         controls->addWidget(exportButton_);
+        controls->addWidget(copyPartyDiagnosticButton_);
         layout->addLayout(controls);
 
         // Force Host
@@ -1716,6 +1719,12 @@ public:
         connect(blockButton_, &QPushButton::clicked, this, [this] { changeFirewall(true); });
         connect(unblockButton_, &QPushButton::clicked, this, [this] { changeFirewall(false); });
         connect(exportButton_, &QPushButton::clicked, this, [this] { exportCsv(); });
+        connect(copyPartyDiagnosticButton_, &QPushButton::clicked, this, [this] {
+            if (lastPartyDiagnosticReport_.isEmpty())
+                return;
+            QApplication::clipboard()->setText(lastPartyDiagnosticReport_);
+            status_->setText(QStringLiteral("Diagnostico partystate copiado para a area de transferencia."));
+        });
         connect(search_, &QLineEdit::textChanged, this, [this] { filterRows(); });
         connect(scanButton_, &QPushButton::clicked, this, [this] { runPatternScan(); });
         connect(copyForceHostOnButton_, &QPushButton::clicked, this,
@@ -1758,6 +1767,7 @@ private:
     QComboBox* adapters_{};
     QPushButton *refreshButton_{}, *startButton_{}, *stopButton_{}, *memNickButton_{};
     QPushButton *blockButton_{}, *unblockButton_{}, *exportButton_{};
+    QPushButton *copyPartyDiagnosticButton_{};
     QPushButton *forceHostButton_{}, *scanButton_{};
     QPushButton *copyForceHostOnButton_{}, *copyForceHostOffButton_{};
     QPushButton *legacyDiagnosticButton_{}, *copyDiagnosticButton_{};
@@ -1786,6 +1796,7 @@ private:
     QStringList memoryNicks_;
 
     QString lastForceHostReport_;
+    QString lastPartyDiagnosticReport_;
 
     void detectAndApplyGame() {
         QString proc;
@@ -2179,6 +2190,11 @@ private:
         const quint16 packetHostPort = parsedPlayers.hostPort;
         const quint16 packetHostInternalPort = parsedPlayers.hostInternalPort;
         const quint64 packetLobbyId = parsedPlayers.lobbyId;
+        const quint8 partyPacketKind = parsedPlayers.packetKind;
+        const int advertisedPlayerCount = parsedPlayers.advertisedPlayerCount;
+        const int packetDecodedPlayerCount = parsedPlayers.packetDecodedPlayerCount;
+        const int combinedPlayerCount = parsedPlayers.combinedPlayerCount;
+        const bool stoppedOnInvalidPlayer = parsedPlayers.stoppedOnInvalidPlayer;
 
         if (!self)
             return;
@@ -2191,7 +2207,9 @@ private:
         QMetaObject::invokeMethod(self, [self, remoteIp, remotePort, nick,
                                          partyPlayers, packetHostIp, packetHostInternalIp,
                                          packetHostPort, packetHostInternalPort, packetLobbyId,
-                                         captureGeneration] {
+                                         partyPacketKind, advertisedPlayerCount,
+                                         packetDecodedPlayerCount, combinedPlayerCount,
+                                         stoppedOnInvalidPlayer, captureGeneration] {
             if (!self || self->captureGeneration_.load() != captureGeneration)
                 return;
             if (packetLobbyId != 0 && self->lobbyId_ != 0 &&
@@ -2229,6 +2247,44 @@ private:
                     self->upsertRow(playerIp, QString::number(playerPort), player.name);
             }
             self->upsertRow(remoteIp, QString::number(remotePort), nick);
+
+            if (partyPacketKind != 0) {
+                QStringList report;
+                report << QStringLiteral("MW2 PARTYSTATE - DIAGNOSTICO DE JOGADORES");
+                report << QStringLiteral("Tipo do pacote: 0x%1").arg(partyPacketKind, 1, 16);
+                report << QStringLiteral("PlayerCount no cabecalho: %1").arg(advertisedPlayerCount);
+                report << QStringLiteral("Registros decodificados neste pacote: %1")
+                              .arg(packetDecodedPlayerCount);
+                report << QStringLiteral("Jogadores unicos apos combinar 0x?8/0x?9: %1")
+                              .arg(combinedPlayerCount);
+                report << QStringLiteral("Parser parou em registro invalido: %1")
+                              .arg(stoppedOnInvalidPlayer ? QStringLiteral("SIM") : QStringLiteral("NAO"));
+                report << QStringLiteral("Lobby ID: 0x%1").arg(packetLobbyId, 0, 16);
+                report << QStringLiteral("");
+                report << QStringLiteral("Jogadores decodificados:");
+                for (const PartyPlayerInfo& player : partyPlayers) {
+                    const QString ip = !player.externalIp.isEmpty()
+                        ? player.externalIp : player.internalIp;
+                    const quint16 port = !player.externalIp.isEmpty()
+                        ? player.externalPort : player.internalPort;
+                    report << QStringLiteral("- %1 | %2:%3")
+                                  .arg(player.name, ip).arg(port);
+                }
+                report << QStringLiteral("");
+                report << QStringLiteral("Observacao: PlayerCount e o byte bruto do cabecalho; compare com a lista combinada, especialmente no pacote 0x?9.");
+                self->lastPartyDiagnosticReport_ = report.join(QLatin1Char('\\n'));
+                self->copyPartyDiagnosticButton_->setEnabled(true);
+                self->status_->setText(
+                    QStringLiteral("Jogadores identificados: %1 | partystate 0x%2: cabecalho=%3, pacote=%4, combinados=%5%6")
+                        .arg(self->table_->rowCount())
+                        .arg(partyPacketKind, 1, 16)
+                        .arg(advertisedPlayerCount)
+                        .arg(packetDecodedPlayerCount)
+                        .arg(combinedPlayerCount)
+                        .arg(stoppedOnInvalidPlayer
+                            ? QStringLiteral(" | registro invalido detectado")
+                            : QString()));
+            }
         }, Qt::QueuedConnection);
     }
 
