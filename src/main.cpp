@@ -50,6 +50,7 @@
 #include <limits>
 #include <optional>
 #include <utility>
+#include <string>
 
 #pragma comment(lib, "psapi.lib")
 
@@ -775,7 +776,7 @@ ProcessEcosystemResult buildProcessEcosystemDiagnostic(DWORD targetGamePid) {
                 ? (*architecture ? QStringLiteral("x64") : QStringLiteral("x86"))
                 : QStringLiteral("indisponivel/acesso negado");
             lines << QStringLiteral("[%1] PID=%2 | PPID=%3 | %4 | arquitetura=%5")
-                .arg(++displayed).arg(pid).arg(process.parentPid).arg(name, architectureText);
+                .arg(displayed + 1).arg(pid).arg(process.parentPid).arg(name, architectureText);
             lines << QStringLiteral("    Papel: %1").arg(labels.join(QStringLiteral("; ")));
             lines << QStringLiteral("    Caminho: %1").arg(path.isEmpty()
                 ? QStringLiteral("(indisponivel; processo pode ter encerrado ou acesso negado)") : path);
