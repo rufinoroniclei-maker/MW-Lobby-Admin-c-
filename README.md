@@ -119,3 +119,21 @@ Para distribuição pública, o projeto ainda precisa de:
 A assinatura permite ao Windows exibir o editor verificado, mas não garante ausência imediata de alertas SmartScreen: arquivos e certificados novos precisam construir reputação. O SmartScreen avalia reputação do editor e do hash do arquivo. Consulte [SmartScreen para desenvolvedores](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation) e [opções de assinatura do Windows](https://learn.microsoft.com/windows/apps/package-and-deploy/code-signing-options).
 
 O Avast mantém revisão e whitelist próprias. Se um build for detectado incorretamente, envie o arquivo detectado e os dados da detecção pelo [formulário oficial de falso positivo](https://www.avast.com/en-us/submit-a-sample). O programa de whitelist da Avast tem critérios próprios e exclui hacks de jogos, cracks e keygens; portanto, a elegibilidade deste projeto precisa ser avaliada pela Avast, não pode ser garantida pelo desenvolvedor.
+
+
+## Monitoramento automatico de lobby MW2
+
+- A opção **Captura automatica ao abrir MW2** vem ativada por padrão. O programa monitora o processo `iw4mp.exe` e inicia a captura Npcap assim que ele aparece, antes de o usuário entrar no lobby, para reduzir a chance de perder o primeiro pacote `0x?8`.
+- A sessão de jogadores começa quando chega um `partystate` válido. Um novo Lobby ID limpa os jogadores da sala anterior. Um pacote `0x?4` é tratado como roster completo e substitui a lista anterior, removendo jogadores que saíram.
+- Se a captura começar depois da primeira metade `0x?8`, continuações `0x?9` consecutivas são agora acumuladas por até 10 segundos, mesmo sem a primeira metade. A deduplicação usa SteamID; se ele não estiver disponível, usa endpoint e nickname. O diagnóstico mantém **Primeira metade 0x?8 disponivel: NAO** nesse cenário e mostra a idade real da sequência pendente.
+- Ao fechar o processo do jogo, a captura termina e o estado dos jogadores é limpo. Troca de processo/PID ou novo Lobby ID também inicia um contexto separado.
+- **Limitação conhecida:** ainda não há um marcador de fim de partida validado para esta build. Portanto, a aplicação não apaga a lista no intervalo entre partidas nem usa o pacote `0x?4` como sinal de fim: esse pacote significa roster completo. A captura permanece ativa enquanto `iw4mp.exe` estiver aberto e a lista é renovada por novos estados completos/Lobby IDs. A detecção precisa de fim de partida dentro do processo continua pendente de evidência de protocolo confiável.
+- A captura automática de jogadores é habilitada somente para MW2. O processo MW3 pode ser reconhecido na interface, mas o parser MW3 ainda não está validado.
+
+## Prioridade Force Host — estado atual
+
+O Force Host foi promovido na interface, mas a automação continua bloqueada para não aplicar alterações em endereços x64 não comprovados.
+
+A investigação do projeto de referência [MW2 Lobby Tools](https://github.com/Scoudcorp/MW2-Lobby-Tools) confirmou que seu toggle combina comandos de console para `party_hostmigration`, `party_connectTimeout`, `party_minplayers` com uma chamada interna `DVAR::SetBoolByName("requireOpenNat", true/false)`. O README do projeto de referência descreve uma DLL injetada em `iw4mp.exe` Steam v1.2.211. O botão externo deste projeto copia apenas os três comandos de console; ele **não** executa a chamada interna de DVAR, não força por si só a eleição do host e não modifica a memória do jogo.
+
+O mecanismo legado x86 e os padrões AOB examinados até agora não comprovam um perfil equivalente para o executável Steam x64 do usuário. Para avançar, ainda é necessário localizar e validar a função/estado relevante na build exata, identificar os parâmetros/ABI e comprovar o resultado em lobbies de teste. Até lá, o scanner continua somente leitura e o botão Force Host automático fica desativado. A prioridade de pesquisa não altera esse bloqueio de segurança.
