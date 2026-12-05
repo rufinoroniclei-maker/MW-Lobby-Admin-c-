@@ -140,3 +140,12 @@ O mecanismo legado x86 e os padrões AOB examinados até agora não comprovam um
 
 
 Uma segunda referência de código, [Scoudcorp/Ultimate](https://github.com/Scoudcorp/Ultimate), mostra outro caminho histórico: um detour em `Live_CanHostServer` no endereço fixo `0x5C7430` que retorna `true`. Esse endereço e implementação também pertencem ao binário antigo x86; servem para identificar a função semântica a investigar, não para copiar o endereço para o executável x64 atual. O scanner deste projeto já procura os nomes `Live_CanHostServer` e `CanHostServer` em modo somente leitura.
+
+
+
+### Nova triagem de Force Host para MW2 x64
+
+- A área Force Host agora inclui **Buscar referências x64 (somente leitura)**. O diagnóstico procura as strings conhecidas do fluxo de lobby e referências RIP-relative no código executável, e também conta ocorrências das assinaturas candidatas de `PartyHost_Frame` e `Dvar_FindVar` documentadas em uma referência comunitária de IW4 multiplayer x64.
+- As assinaturas externas são pontos de partida para comparar a build; ocorrência única não confirma o executável, a ABI, a lógica do hook nem os valores corretos. Zero ocorrências pode indicar uma revisão diferente; múltiplas ocorrências permanecem ambíguas. O relatório inclui SHA-256 do executável, VA/RVA e bytes de referência.
+- Este scan não injeta DLL, não instala detours, não escreve na memória e não altera variáveis do jogo. Não ativa Force Host. Os endereços antigos x86 e os RVAs de IW4 single-player não são reaproveitados no multiplayer x64.
+- Antes de qualquer automação, os resultados precisam ser comparados ao hash exato do `iw4mp.exe`, conferidos em desassembly e validados em lobby privado. O botão Force Host automático permanece desativado até existir um perfil de build demonstrado e um mecanismo de ativação/desativação reversível.
