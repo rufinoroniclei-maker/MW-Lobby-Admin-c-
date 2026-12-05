@@ -1050,7 +1050,7 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
         pendingAtMs != 0 && now - pendingAtMs <= 10000;
     result.pendingFirstHalfCount = pendingFirstHalfCount;
     result.pendingFollowUpPackets = pendingFollowUpPackets;
-    result.pendingStateAgeMs = result.pendingFirstHalfAvailable
+    result.pendingStateAgeMs = pendingAtMs != 0
         ? now - pendingAtMs : -1;
     result.hostIp = snap.hostIp;
     result.hostInternalIp = snap.hostInternalIp;
@@ -1888,7 +1888,12 @@ public:
         setCentralWidget(root);
 
         connect(detectButton_, &QPushButton::clicked, this, [this] { detectAndApplyGame(); });
-        connect(refreshButton_, &QPushButton::clicked, this, [this] { loadAdapters(); });
+        connect(refreshButton_, &QPushButton::clicked, this, [this] {
+            loadAdapters();
+            autoCaptureAttemptedPid_ = 0;
+            manualCaptureStopSuppressed_ = false;
+            monitorGameProcess();
+        });
         connect(startButton_, &QPushButton::clicked, this, [this] { startCapture(false); });
         connect(stopButton_, &QPushButton::clicked, this, [this] { stopCapture(true); });
         connect(autoCaptureCheck_, &QCheckBox::toggled, this, [this](bool enabled) {
