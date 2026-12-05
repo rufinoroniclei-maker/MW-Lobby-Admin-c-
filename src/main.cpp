@@ -1223,25 +1223,41 @@ static bool runPartystateParserSelfTests(QString* failure) {
         tenParsed.packetDecodedPlayerCount != 10)
         return failure ? (*failure = QStringLiteral("12-player regression: first 0x?8 half did not decode 10 advertised members"), false) : false;
 
-    QByteArray lastTwo = makeSyntheticPartystate(0x9, 0, 0, {}, {}, 0, 0, 3);
-    appendManyPlayer(lastTwo, 9, true, false); // overlap with last record of first half
-    appendManyPlayer(lastTwo, 10, true, true);
-    appendManyPlayer(lastTwo, 11, true, false);
+    // The 17 in the short header is not used as a byte-count for this
+    // datagram; decode by payload boundaries, and support multiple 0x?9 parts.
+    QByteArray followPartOne = makeSyntheticPartystate(0x9, 0, 0, {}, {}, 0, 0, 17);
+    appendManyPlayer(followPartOne, 9, true, false); // overlap with the last 0x?8 member
+    appendManyPlayer(followPartOne, 10, true, true);
+    const ParsedPlayers firstFollow = extractPlayersMw2saStyle(
+        reinterpret_cast<const u_char*>(followPartOne.constData()), followPartOne.size());
+    if (firstFollow.players.size() != 11 || firstFollow.pendingFollowUpPackets != 1 ||
+        !firstFollow.pendingFirstHalfAvailable || firstFollow.pendingFirstHalfCount != 10)
+        return failure ? (*failure = QStringLiteral("12-player regression: first 0x?9 continuation was not merged with 0x?8"), false) : false;
+
+    QByteArray followPartTwo = makeSyntheticPartystate(0x9, 0, 0, {}, {}, 0, 0, 17);
+    appendManyPlayer(followPartTwo, 10, true, false); // overlap with previous 0x?9 part
+    appendManyPlayer(followPartTwo, 11, true, true);
     const ParsedPlayers allTwelve = extractPlayersMw2saStyle(
-        reinterpret_cast<const u_char*>(lastTwo.constData()), lastTwo.size());
+        reinterpret_cast<const u_char*>(followPartTwo.constData()), followPartTwo.size());
     if (allTwelve.players.size() != 12 || allTwelve.combinedPlayerCount != 12 ||
-        allTwelve.advertisedPlayerCount != 3 ||
-        allTwelve.packetDecodedPlayerCount != 3 ||
+        allTwelve.advertisedPlayerCount != 17 ||
+        allTwelve.packetDecodedPlayerCount != 2 ||
+        allTwelve.pendingFollowUpPackets != 2 ||
+        !allTwelve.pendingFirstHalfAvailable || allTwelve.pendingFirstHalfCount != 10 ||
+        allTwelve.trailingBytes != 0 ||
         !allTwelve.byEndpoint.contains(endpointKey(QStringLiteral("198.51.100.31"), 31025))) {
         QStringList decodedNames;
         for (const PartyPlayerInfo& player : allTwelve.players)
             decodedNames << player.name;
         const QString details = QStringLiteral(
-            "12-player regression: list=%1 combined=%2 header=%3 packet=%4 endpointLast=%5 names=[%6]")
+            "12-player multi-0x?9 regression: list=%1 combined=%2 header=%3 packet=%4 followups=%5 firstHalf=%6 tail=%7 endpointLast=%8 names=[%9]")
             .arg(allTwelve.players.size())
             .arg(allTwelve.combinedPlayerCount)
             .arg(allTwelve.advertisedPlayerCount)
             .arg(allTwelve.packetDecodedPlayerCount)
+            .arg(allTwelve.pendingFollowUpPackets)
+            .arg(allTwelve.pendingFirstHalfCount)
+            .arg(allTwelve.trailingBytes)
             .arg(allTwelve.byEndpoint.contains(endpointKey(QStringLiteral("198.51.100.31"), 31025))
                      ? QStringLiteral("yes") : QStringLiteral("no"))
             .arg(decodedNames.join(QStringLiteral(", ")));
