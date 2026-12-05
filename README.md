@@ -56,6 +56,22 @@ This branch introduces a conservative UI and packet-processing pass:
 
 **Player identification still needs live validation.** The MW2 parser now follows the MW2KT `PckPartystate` / `PckPartystatePlayer` offsets and packet-type flow, but must be tested against real captures and compared with MW2KT output. MW3 requires a separately verified parser. Memory string scanning is diagnostic only and must not be used to associate a nickname with an IP. Bounded IPv4 fragment reassembly is implemented, including overlap rejection and expiry. IPv6 is not implemented. The capture still needs testing against the exact Npcap adapter/link type and real lobby traffic.
 
+**Force Host console fallback.** The UI can copy the command set used by the public MW2 Lobby Tools reference project for MW2 (Steam v1.2.211). Enable:
+```
+party_hostmigration 0
+party_connectTimeout 1
+party_minplayers 2
+set requireOpenNat 1
+```
+Disable:
+```
+party_hostmigration 1
+party_connectTimeout 0
+party_minplayers 1
+set requireOpenNat 0
+```
+This is a manual, experimental console route—not proof that the current executable accepts every DVAR or that matchmaking selected this PC as host. The original reference project uses an injected DLL and internal game functions; this project does not inject it.
+
 **Force Host is intentionally fail-closed in this branch.** An AOB hit and nearby RIP-relative global are only candidates; they do not prove the target variable's type, layout, game build, or safe value. The scan is restricted to the main executable module and displays the process executable SHA-256 so a future profile can be tied to an exact build. The application therefore refuses to write to the guessed address. A version-specific profile and independent validation are required before enabling writes. The UI must not report Force Host as active merely because a scan succeeded.
 
 ### Validation still required
