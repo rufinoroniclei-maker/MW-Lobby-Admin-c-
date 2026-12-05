@@ -1790,7 +1790,7 @@ public:
         detectButton_ = new QPushButton(QStringLiteral("Detectar MW2/MW3"));
         gameRow->addWidget(gameLabel_, 1);
         gameRow->addWidget(detectButton_);
-        autoCaptureCheck_ = new QCheckBox(QStringLiteral("Captura automatica ao abrir o MW2"));
+        autoCaptureCheck_ = new QCheckBox(QStringLiteral("Captura automatica ao abrir MW2 (recomendado)"));
         autoCaptureCheck_->setChecked(true);
         gameRow->addWidget(autoCaptureCheck_);
         layout->addLayout(gameRow);
@@ -2068,11 +2068,15 @@ private:
             updateDetectedGameUi(detected, proc);
         }
 
-        if (autoCaptureCheck_ && autoCaptureCheck_->isChecked() &&
-            !running_ && !manualCaptureStopSuppressed_ &&
-            autoCaptureAttemptedPid_ != pid) {
+        if (detected == GameKind::MW2 && autoCaptureCheck_ &&
+            autoCaptureCheck_->isChecked() && !running_ &&
+            !manualCaptureStopSuppressed_ && autoCaptureAttemptedPid_ != pid) {
             autoCaptureAttemptedPid_ = pid;
             startCapture(true);
+        } else if (detected == GameKind::MW3 && autoCaptureCheck_ &&
+                   autoCaptureCheck_->isChecked() && !running_) {
+            status_->setText(QStringLiteral(
+                "MW3 detectado. A captura automatica de jogadores esta limitada ao parser MW2 validado."));
         }
     }
 
