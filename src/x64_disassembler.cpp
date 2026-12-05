@@ -31,7 +31,7 @@ QString hexBytes(const uint8_t* bytes, uint16_t size) {
     QStringList parts;
     parts.reserve(size);
     for (uint16_t i = 0; i < size; ++i)
-        parts.append(QStringLiteral("%1").arg(bytes[i], 2, 16, QLatin1Char('0')).toUpper());
+        parts.append(QStringLiteral("%1").arg(static_cast<unsigned int>(bytes[i]), 2, 16, QLatin1Char('0')).toUpper());
     return parts.join(QLatin1Char(' '));
 }
 
