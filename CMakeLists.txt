@@ -28,6 +28,7 @@ target_link_libraries(MW-Lobby-Admin-Roni PRIVATE
     "${PACKET_LIBRARY}"
     ws2_32
     iphlpapi
+    advapi32
 )
 
 if(MSVC)
