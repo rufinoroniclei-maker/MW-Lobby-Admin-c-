@@ -915,6 +915,46 @@ static QString endpointKey(const QString& ip, quint16 port) {
     return ip + QLatin1Char(':') + QString::number(port);
 }
 
+// PlayerCount de 0x?9 e comparado ao roster agregado, mas a igualdade
+// numerica nao substitui a observacao do pacote 0x?4 (variante completa).
+static QString describePartystateRosterStatus(quint8 packetKind,
+                                               bool hasFirstHalf,
+                                               int combinedCount,
+                                               int advertisedCount) {
+    if (packetKind == 0x4)
+        return QStringLiteral("COMPLETO (pacote 0x?4)");
+
+    if (!hasFirstHalf) {
+        return QStringLiteral(
+            "PARCIAL/NAO CONFIRMADO - ainda sem 0x?8; nenhum 0x?4 recebido");
+    }
+
+    if (advertisedCount <= 0) {
+        return QStringLiteral(
+            "MULTIPART - %1 jogadores agregados; PlayerCount indisponivel; sem 0x?4")
+            .arg(combinedCount);
+    }
+
+    const QString coverage = QStringLiteral("%1/%2")
+        .arg(combinedCount).arg(advertisedCount);
+    if (combinedCount == advertisedCount) {
+        return QStringLiteral(
+            "MULTIPART - roster agregado %1 coincide com PlayerCount; "
+            "pacote 0x?4 nao observado (marcador de conclusao ausente)")
+            .arg(coverage);
+    }
+    if (combinedCount < advertisedCount) {
+        return QStringLiteral(
+            "MULTIPART - roster agregado %1 abaixo do PlayerCount; "
+            "captura/continuacoes podem estar incompletas; sem 0x?4")
+            .arg(coverage);
+    }
+    return QStringLiteral(
+        "MULTIPART - roster agregado %1 acima do PlayerCount; "
+        "revisar duplicatas/mesclagem; sem 0x?4")
+        .arg(coverage);
+}
+
 static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payloadLen,
                                                    bool resetState = false) {
     ParsedPlayers result;
@@ -1381,6 +1421,40 @@ bool validateX64UnwindCodeSlots(const QByteArray& info, uint8_t codeCount,
 bool hasAsciiIdentifierBoundaries(const QByteArray& bytes, qsizetype offset, qsizetype length);
 
 static bool runPartystateParserSelfTests(QString* failure) {
+    const QString matchingRoster = describePartystateRosterStatus(0x9, true, 15, 15);
+    if (!matchingRoster.contains(QStringLiteral("15/15")) ||
+        !matchingRoster.contains(QStringLiteral("0x?4")) ||
+        !matchingRoster.contains(QStringLiteral("marcador de conclusao ausente"))) {
+        return failure ? (*failure = QStringLiteral(
+            "Roster status regression: matching multipart count was treated as 0x?4 completion"), false) : false;
+    }
+
+    const QString incompleteRoster = describePartystateRosterStatus(0x9, true, 12, 15);
+    if (!incompleteRoster.contains(QStringLiteral("12/15")) ||
+        !incompleteRoster.contains(QStringLiteral("abaixo do PlayerCount"))) {
+        return failure ? (*failure = QStringLiteral(
+            "Roster status regression: incomplete multipart count was not identified"), false) : false;
+    }
+
+    const QString oversizedRoster = describePartystateRosterStatus(0x9, true, 16, 15);
+    if (!oversizedRoster.contains(QStringLiteral("16/15")) ||
+        !oversizedRoster.contains(QStringLiteral("acima do PlayerCount"))) {
+        return failure ? (*failure = QStringLiteral(
+            "Roster status regression: oversized multipart count was not identified"), false) : false;
+    }
+
+    const QString noFirstHalf = describePartystateRosterStatus(0x9, false, 5, 15);
+    if (!noFirstHalf.contains(QStringLiteral("PARCIAL/NAO CONFIRMADO"))) {
+        return failure ? (*failure = QStringLiteral(
+            "Roster status regression: 0x?9 without 0x?8 was not marked partial"), false) : false;
+    }
+
+    if (describePartystateRosterStatus(0x4, true, 15, 15) !=
+        QStringLiteral("COMPLETO (pacote 0x?4)")) {
+        return failure ? (*failure = QStringLiteral(
+            "Roster status regression: 0x?4 must remain the complete-packet marker"), false) : false;
+    }
+
     // Regression from the user's exact x64 PartyHost_Frame bytes: the E8 byte
     // inside "45 8B E8" is a MOV operand byte, not a CALL instruction.
     const QByteArray partyHostBytes = QByteArray::fromHex(
@@ -3682,11 +3756,9 @@ private:
                 report << QStringLiteral("Idade do estado pendente (ms): %1").arg(pendingStateAgeMs);
                 report << QStringLiteral("Lobby ID: 0x%1").arg(packetLobbyId, 0, 16);
                 report << QStringLiteral("Status do roster: %1")
-                    .arg(partyPacketKind == 0x4
-                        ? QStringLiteral("COMPLETO (pacote 0x?4)")
-                        : (!pendingFirstHalfAvailable
-                            ? QStringLiteral("PARCIAL/NAO CONFIRMADO - ainda sem 0x?8; nenhum 0x?4 recebido")
-                            : QStringLiteral("MULTIPART - primeira metade 0x?8 presente; continuacoes acumuladas")));
+                    .arg(describePartystateRosterStatus(
+                        partyPacketKind, pendingFirstHalfAvailable,
+                        combinedPlayerCount, advertisedPlayerCount));
                 report << QStringLiteral("Endpoints IP:porta ambiguos: %1")
                               .arg(ambiguousPartyEndpoints.size());
                 report << QStringLiteral("");
