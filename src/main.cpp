@@ -1820,12 +1820,32 @@ private:
         captureThread_ = std::thread([this, self] {
             pcap_pkthdr* header = nullptr;
             const u_char* packet = nullptr;
+            QString captureError;
             while (running_) {
                 const int r = pcap_next_ex(captureHandle_, &header, &packet);
-                if (r == 1 && header && packet)
+                if (r == 1 && header && packet) {
                     processPacket(header, packet, self);
-                else if (r == -1 || r == -2)
+                } else if (r == -1) {
+                    captureError = QString::fromLocal8Bit(pcap_geterr(captureHandle_));
                     break;
+                } else if (r == -2) {
+                    break;
+                }
+            }
+
+            // If Npcap stops unexpectedly, restore the UI on the GUI thread.
+            // Manual stop already clears running_, so it will not schedule a
+            // second stop or overwrite the user's status message.
+            const bool unexpectedExit = running_.exchange(false);
+            if (unexpectedExit && self) {
+                QMetaObject::invokeMethod(self, [self, captureError] {
+                    if (!self)
+                        return;
+                    self->stopCapture();
+                    if (!captureError.isEmpty())
+                        self->status_->setText(
+                            QStringLiteral("Falha na captura: %1").arg(captureError));
+                }, Qt::QueuedConnection);
             }
         });
     }
