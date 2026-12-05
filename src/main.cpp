@@ -158,6 +158,25 @@ bool isRealtekNpcapDevice(const pcap_if_t* device,
     return !windowsLabel.isEmpty() && isRealtekAdapterText(windowsLabel);
 }
 
+QString realtekNpcapDisplayName(const pcap_if_t* device,
+                               const QMap<QString, QString>& windowsAdapters) {
+    if (!device || !device->name)
+        return QStringLiteral("Realtek");
+
+    const QString deviceName = QString::fromLocal8Bit(device->name);
+    const QString npcapLabel = device->description
+        ? QString::fromLocal8Bit(device->description) : deviceName;
+    const QString windowsLabel = windowsAdapters.value(
+        normalizeNpcapAdapterIdentifier(deviceName));
+    if (!windowsLabel.isEmpty() && isRealtekAdapterText(windowsLabel)) {
+        if (!npcapLabel.isEmpty() && !isRealtekAdapterText(npcapLabel)) {
+            return QStringLiteral("%1 [Npcap: %2]").arg(windowsLabel, npcapLabel);
+        }
+        return windowsLabel;
+    }
+    return npcapLabel;
+}
+
 bool isRealtekNpcapDeviceName(const QString& deviceName) {
     char errbuf[PCAP_ERRBUF_SIZE]{};
     pcap_if_t* devices = nullptr;
@@ -3320,8 +3339,7 @@ private:
         for (pcap_if_t* d = all; d; d = d->next) {
             if (!isRealtekNpcapDevice(d, windowsAdapters))
                 continue;
-            const QString desc = d->description ? QString::fromLocal8Bit(d->description)
-                                                : QString::fromLocal8Bit(d->name);
+            const QString desc = realtekNpcapDisplayName(d, windowsAdapters);
             adapters_->addItem(desc, QString::fromLocal8Bit(d->name));
         }
         pcap_freealldevs(all);
