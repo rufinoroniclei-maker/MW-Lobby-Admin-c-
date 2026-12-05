@@ -224,3 +224,11 @@ Referências Croella examinadas:
 - `structs.h`: https://github.com/Croella/all-source/blob/068af9a05514cc42d802f6067d779d0ddd2e5f12/IW4%20CONTROLLER/iw4mp/iw4mp-lobbytools/common/game/structs.h
 
 Force Host automático continua bloqueado. Nenhuma memória do processo é escrita, nenhuma DLL é injetada e nenhum detour é instalado pelo nosso aplicativo.
+
+
+## Host header versus endpoint collisions (2026-12-05)
+
+- A captura multipart mostrou que vários SteamIDs podem compartilhar o mesmo endpoint público exato. A associação do host agora é feita em duas passagens: primeiro o parser determina quais endpoints são ambíguos; depois compara o endpoint anunciado no cabeçalho.
+- Um endpoint externo ambíguo não marca todos os jogadores que o compartilham como host. Uma correspondência interna única ainda pode identificar um membro; sem correspondência única, o host fica sem associação e o relatório explica a ambiguidade.
+- O diagnóstico agora imprime os endpoints externo/interno do host anunciados pelo cabeçalho, a resolução da associação e a marca do jogador identificado.
+- O self-test de colisão agora configura o endpoint externo do host como compartilhado por dois SteamIDs e verifica que somente o membro cujo endpoint interno é único seja marcado como host.
