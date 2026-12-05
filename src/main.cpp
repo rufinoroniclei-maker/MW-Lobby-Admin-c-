@@ -54,9 +54,6 @@ namespace {
 enum class GameKind { Unknown, MW2, MW3 };
 
 struct EndpointStats {
-    quint64 packetsIn = 0;
-    quint64 packetsOut = 0;
-    QString lastSeen;
     QString nick;
 };
 
@@ -1493,7 +1490,6 @@ private:
         const quint16 packetHostInternalPort = parsedPlayers.hostInternalPort;
         const quint64 packetLobbyId = parsedPlayers.lobbyId;
 
-        const QString time = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
         if (!self)
             return;
 
@@ -1502,7 +1498,7 @@ private:
         if (nick.isEmpty() && !ambiguousPlayerIps.contains(remoteIp))
             nick = ipToNick.value(remoteIp);
 
-        QMetaObject::invokeMethod(self, [self, remoteIp, remotePort, outgoing, time, nick,
+        QMetaObject::invokeMethod(self, [self, remoteIp, remotePort, nick,
                                          partyPlayers, packetHostIp, packetHostInternalIp,
                                          packetHostPort, packetHostInternalPort, packetLobbyId] {
             if (!self)
@@ -1538,19 +1534,15 @@ private:
                     ? player.externalPort : player.internalPort;
                 if (!playerIp.isEmpty() && playerIp != QLatin1String("0.0.0.0") &&
                     playerPort != 0)
-                    self->upsertRow(playerIp, QString::number(playerPort), false,
-                                    time, player.name);
+                    self->upsertRow(playerIp, QString::number(playerPort), player.name);
             }
-            self->upsertRow(remoteIp, QString::number(remotePort), outgoing, time, nick);
+            self->upsertRow(remoteIp, QString::number(remotePort), nick);
         }, Qt::QueuedConnection);
     }
 
-    void upsertRow(const QString& ip, const QString& port, bool outgoing,
-                   const QString& time, const QString& nick) {
+    void upsertRow(const QString& ip, const QString& port, const QString& nick) {
         const QString key = ip + QLatin1Char(':') + port;
         EndpointStats& st = stats_[key];
-        if (outgoing) ++st.packetsOut; else ++st.packetsIn;
-        st.lastSeen = time;
         const QString endpoint = endpointKey(ip, port.toUShort());
         if (!nick.trimmed().isEmpty()) {
             playerNickByEndpoint_[endpoint] = nick.trimmed();
@@ -1588,11 +1580,7 @@ private:
             table_->insertRow(row);
         }
 
-        QString dir = QStringLiteral("Entrada");
-        if (st.packetsIn && st.packetsOut) dir = QStringLiteral("Bidirecional");
-        else if (st.packetsOut) dir = QStringLiteral("Saida");
-
-        const QString values[] = {
+remove unused direction        const QString values[] = {
             st.nick.isEmpty() ? QStringLiteral("—") : st.nick,
             ip, port,
             (hostIp_.isEmpty() && hostInternalIp_.isEmpty())
