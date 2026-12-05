@@ -239,15 +239,185 @@ QString processSha256(DWORD pid) {
     return QString::fromLatin1(hash.result().toHex());
 }
 
-bool writeProcessUInt32(DWORD pid, uintptr_t address, quint32 value) {
-    HANDLE h = OpenProcess(PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION, FALSE, pid);
-    if (!h)
+
+constexpr uintptr_t kLegacyForceHostPointerSlotVa = 0x01333D24;
+constexpr uintptr_t kLegacyForceHostFieldOffset = 12;
+constexpr quint32 kLegacyForceHostEnableValue = 1;
+constexpr quint32 kLegacyForceHostDisableValue = 4;
+constexpr uintptr_t kExpectedLegacyImageBase = 0x00400000;
+
+struct MainModuleInfo {
+    uintptr_t base = 0;
+    size_t imageSize = 0;
+};
+
+bool getMainModuleInfo(DWORD pid, MainModuleInfo* out) {
+    if (!pid || !out)
         return false;
-    SIZE_T written = 0;
-    const BOOL ok = WriteProcessMemory(h, reinterpret_cast<LPVOID>(address), &value, sizeof(value), &written);
-    CloseHandle(h);
-    return ok && written == sizeof(value);
+    HANDLE process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
+    if (!process)
+        return false;
+    HMODULE modules[1]{};
+    DWORD needed = 0;
+    MODULEINFO info{};
+    const bool ok = EnumProcessModules(process, modules, sizeof(modules), &needed) &&
+                    needed >= sizeof(HMODULE) &&
+                    GetModuleInformation(process, modules[0], &info, sizeof(info));
+    CloseHandle(process);
+    if (!ok)
+        return false;
+    out->base = reinterpret_cast<uintptr_t>(info.lpBaseOfDll);
+    out->imageSize = static_cast<size_t>(info.SizeOfImage);
+    return out->base != 0 && out->imageSize != 0;
 }
+
+bool queryRemoteRange(DWORD pid, uintptr_t address, size_t length,
+                      bool requireWritable, MEMORY_BASIC_INFORMATION* outInfo = nullptr) {
+    if (!pid || !address || !length ||
+        address > (std::numeric_limits<uintptr_t>::max)() - length)
+        return false;
+    HANDLE process = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid);
+    if (!process)
+        return false;
+    MEMORY_BASIC_INFORMATION info{};
+    const SIZE_T queried = VirtualQueryEx(process, reinterpret_cast<LPCVOID>(address),
+                                          &info, sizeof(info));
+    CloseHandle(process);
+    if (queried != sizeof(info) || info.State != MEM_COMMIT ||
+        (info.Protect & PAGE_GUARD) || (info.Protect & 0xFF) == PAGE_NOACCESS)
+        return false;
+
+    const uintptr_t regionStart = reinterpret_cast<uintptr_t>(info.BaseAddress);
+    if (regionStart > (std::numeric_limits<uintptr_t>::max)() - info.RegionSize)
+        return false;
+    const uintptr_t regionEnd = regionStart + info.RegionSize;
+    const uintptr_t requestedEnd = address + length;
+    if (address < regionStart || requestedEnd > regionEnd)
+        return false;
+
+    const DWORD protection = info.Protect & 0xFF;
+    const bool readable =
+        protection == PAGE_READONLY || protection == PAGE_READWRITE ||
+        protection == PAGE_WRITECOPY || protection == PAGE_EXECUTE_READ ||
+        protection == PAGE_EXECUTE_READWRITE || protection == PAGE_EXECUTE_WRITECOPY;
+    const bool writable =
+        protection == PAGE_READWRITE || protection == PAGE_WRITECOPY ||
+        protection == PAGE_EXECUTE_READWRITE || protection == PAGE_EXECUTE_WRITECOPY;
+    if (!readable || (requireWritable && !writable))
+        return false;
+    if (outInfo)
+        *outInfo = info;
+    return true;
+}
+
+QString memoryProtectionName(DWORD protection) {
+    switch (protection & 0xFF) {
+    case PAGE_READONLY: return QStringLiteral("READONLY");
+    case PAGE_READWRITE: return QStringLiteral("READWRITE");
+    case PAGE_WRITECOPY: return QStringLiteral("WRITECOPY");
+    case PAGE_EXECUTE: return QStringLiteral("EXECUTE");
+    case PAGE_EXECUTE_READ: return QStringLiteral("EXECUTE_READ");
+    case PAGE_EXECUTE_READWRITE: return QStringLiteral("EXECUTE_READWRITE");
+    case PAGE_EXECUTE_WRITECOPY: return QStringLiteral("EXECUTE_WRITECOPY");
+    case PAGE_NOACCESS: return QStringLiteral("NOACCESS");
+    default: return QStringLiteral("UNKNOWN(0x%1)").arg(protection, 0, 16);
+    }
+}
+
+QString buildLegacyForceHostDiagnostic(DWORD pid) {
+    QStringList lines;
+    lines << QStringLiteral("MW2 FORCE HOST - DIAGNOSTICO SOMENTE LEITURA");
+    lines << QStringLiteral("PID: %1").arg(pid);
+    const QString imagePath = processImagePath(pid);
+    const QString imageHash = processSha256(pid);
+    lines << QStringLiteral("Executavel: %1").arg(imagePath.isEmpty()
+        ? QStringLiteral("(indisponivel)") : imagePath);
+    lines << QStringLiteral("SHA256: %1").arg(imageHash.isEmpty()
+        ? QStringLiteral("(indisponivel)") : imageHash);
+
+    const auto bitness = processIs64Bit(pid);
+    if (!bitness) {
+        lines << QStringLiteral("Arquitetura: nao foi possivel consultar");
+        lines << QStringLiteral("RESULTADO: INCONCLUSIVO - nenhum acesso de escrita realizado");
+        return lines.join(QLatin1Char('\n'));
+    }
+    lines << QStringLiteral("Arquitetura: %1-bit").arg(*bitness ? 64 : 32);
+
+    MainModuleInfo module;
+    if (!getMainModuleInfo(pid, &module)) {
+        lines << QStringLiteral("Modulo principal: nao foi possivel consultar");
+        lines << QStringLiteral("RESULTADO: INCONCLUSIVO - nenhum acesso de escrita realizado");
+        return lines.join(QLatin1Char('\n'));
+    }
+    lines << QStringLiteral("Base do modulo: 0x%1").arg(module.base, 0, 16);
+    lines << QStringLiteral("Tamanho da imagem: 0x%1").arg(module.imageSize, 0, 16);
+    lines << QStringLiteral("Slot legado (VA absoluto): 0x%1")
+                 .arg(kLegacyForceHostPointerSlotVa, 0, 16);
+    lines << QStringLiteral("Offset do campo: +0x%1").arg(kLegacyForceHostFieldOffset, 0, 16);
+    lines << QStringLiteral("Valores encontrados no fonte legado: ON=%1 / OFF=%2")
+                 .arg(kLegacyForceHostEnableValue).arg(kLegacyForceHostDisableValue);
+
+    if (*bitness) {
+        lines << QStringLiteral("Compatibilidade estrutural: BLOQUEADA - o projeto original e x86");
+        lines << QStringLiteral("RESULTADO: PERFIL NAO APLICAVEL - nenhum acesso de escrita realizado");
+        return lines.join(QLatin1Char('\n'));
+    }
+    if (module.base != kExpectedLegacyImageBase) {
+        lines << QStringLiteral("Compatibilidade estrutural: BLOQUEADA - base esperada 0x%1, atual 0x%2")
+                     .arg(kExpectedLegacyImageBase, 0, 16).arg(module.base, 0, 16);
+        lines << QStringLiteral("O codigo C# original usa endereco absoluto e nao aplica relocacao.");
+        lines << QStringLiteral("RESULTADO: PERFIL NAO APLICAVEL - nenhum acesso de escrita realizado");
+        return lines.join(QLatin1Char('\n'));
+    }
+    if (kLegacyForceHostPointerSlotVa < module.base ||
+        kLegacyForceHostPointerSlotVa > module.base + module.imageSize - sizeof(quint32)) {
+        lines << QStringLiteral("Compatibilidade estrutural: BLOQUEADA - slot fora da imagem principal");
+        lines << QStringLiteral("RESULTADO: PERFIL NAO APLICAVEL - nenhum acesso de escrita realizado");
+        return lines.join(QLatin1Char('\n'));
+    }
+
+    MEMORY_BASIC_INFORMATION slotInfo{};
+    if (!queryRemoteRange(pid, kLegacyForceHostPointerSlotVa, sizeof(quint32), false, &slotInfo)) {
+        lines << QStringLiteral("Slot legado: nao esta em uma regiao comprometida e legivel");
+        lines << QStringLiteral("RESULTADO: PERFIL NAO APLICAVEL - nenhum acesso de escrita realizado");
+        return lines.join(QLatin1Char('\n'));
+    }
+
+    quint32 targetPointer = 0;
+    if (!readProcessUInt32(pid, kLegacyForceHostPointerSlotVa, &targetPointer) ||
+        targetPointer < 0x10000 || targetPointer > 0x7FFEFFF0 ||
+        (targetPointer & 0x3) != 0) {
+        lines << QStringLiteral("Ponteiro lido no slot: invalido, nulo ou desalinhado");
+        lines << QStringLiteral("RESULTADO: PERFIL NAO APLICAVEL - nenhum acesso de escrita realizado");
+        return lines.join(QLatin1Char('\n'));
+    }
+
+    const uintptr_t fieldAddress = static_cast<uintptr_t>(targetPointer) +
+                                   kLegacyForceHostFieldOffset;
+    MEMORY_BASIC_INFORMATION fieldInfo{};
+    const bool fieldReadable = queryRemoteRange(pid, fieldAddress, sizeof(quint32),
+                                                 false, &fieldInfo);
+    const bool fieldWritable = queryRemoteRange(pid, fieldAddress, sizeof(quint32),
+                                                 true, nullptr);
+    lines << QStringLiteral("Ponteiro lido: 0x%1").arg(targetPointer, 0, 16);
+    lines << QStringLiteral("Campo legado (+0xC): 0x%1").arg(fieldAddress, 0, 16);
+    lines << QStringLiteral("Regiao do campo: %1").arg(fieldReadable
+        ? memoryProtectionName(fieldInfo.Protect) : QStringLiteral("NAO LEGIVEL"));
+    lines << QStringLiteral("Pagina gravavel: %1").arg(fieldWritable
+        ? QStringLiteral("SIM") : QStringLiteral("NAO"));
+    quint32 currentValue = 0;
+    if (fieldReadable && readProcessUInt32(pid, fieldAddress, &currentValue))
+        lines << QStringLiteral("Valor atual no campo: %1 (0x%2)")
+                     .arg(currentValue).arg(currentValue, 0, 16);
+    else
+        lines << QStringLiteral("Valor atual no campo: indisponivel");
+
+    lines << QStringLiteral("RESULTADO: CANDIDATO ESTRUTURAL, NAO PERFIL VALIDADO");
+    lines << QStringLiteral("A gravação permanece bloqueada ate confirmar o SHA256 exato do iw4mp.exe e validar o significado desse campo.");
+    lines << QStringLiteral("Este diagnostico NAO modifica memoria do jogo.");
+    return lines.join(QLatin1Char('\n'));
+}
+
 
 bool readProcessUInt32(DWORD pid, uintptr_t address, quint32* out) {
     HANDLE h = OpenProcess(PROCESS_VM_READ | PROCESS_VM_OPERATION, FALSE, pid);
@@ -1048,21 +1218,13 @@ public:
         auto* r1 = new QHBoxLayout();
         r1->addWidget(new QLabel(QStringLiteral("Processo:")));
         processNameEdit_ = new QLineEdit(QStringLiteral("iw4mp.exe"));
-        processNameEdit_->setMaximumWidth(120);
+        processNameEdit_->setMaximumWidth(160);
         r1->addWidget(processNameEdit_);
-        r1->addWidget(new QLabel(QStringLiteral("Offset/alvo (hex):")));
-        offsetEdit_ = new QLineEdit(QStringLiteral("0"));
-        offsetEdit_->setMaximumWidth(140);
+        offsetEdit_ = new QLineEdit(QStringLiteral("—"));
+        offsetEdit_->setMaximumWidth(160);
+        offsetEdit_->setReadOnly(true);
+        r1->addWidget(new QLabel(QStringLiteral("Candidato AOB:")));
         r1->addWidget(offsetEdit_);
-        r1->addWidget(new QLabel(QStringLiteral("Valor:")));
-        forceValueSpin_ = new QSpinBox();
-        forceValueSpin_->setRange(0, 255);
-        forceValueSpin_->setValue(1);
-        forceValueSpin_->setMaximumWidth(70);
-        r1->addWidget(forceValueSpin_);
-        usePointerPlus12_ = new QCheckBox(QStringLiteral("ptr+12 (party*)"));
-        usePointerPlus12_->setChecked(false);
-        r1->addWidget(usePointerPlus12_);
         r1->addStretch();
         fh->addLayout(r1);
 
@@ -1072,15 +1234,17 @@ public:
         r2->addWidget(patternEdit_, 1);
         scanButton_ = new QPushButton(QStringLiteral("Escanear pattern"));
         r2->addWidget(scanButton_);
+        legacyDiagnosticButton_ = new QPushButton(QStringLiteral("Diagnosticar perfil legado"));
+        r2->addWidget(legacyDiagnosticButton_);
+        copyDiagnosticButton_ = new QPushButton(QStringLiteral("Copiar diagnostico"));
+        copyDiagnosticButton_->setEnabled(false);
+        r2->addWidget(copyDiagnosticButton_);
         fh->addLayout(r2);
 
         auto* r3 = new QHBoxLayout();
-        forceHostButton_ = new QPushButton(QStringLiteral("Force Host automatico bloqueado"));
+        forceHostButton_ = new QPushButton(QStringLiteral("Force Host automatico (perfil pendente)"));
         forceHostButton_->setCheckable(true);
         forceHostButton_->setEnabled(false);
-        forceValueSpin_->setEnabled(false);
-        usePointerPlus12_->setEnabled(false);
-        offsetEdit_->setReadOnly(true);
         r3->addWidget(forceHostButton_);
         copyForceHostOnButton_ = new QPushButton(QStringLiteral("Copiar comandos ON"));
         copyForceHostOffButton_ = new QPushButton(QStringLiteral("Copiar comandos OFF"));
@@ -1125,6 +1289,14 @@ public:
                 [this] { copyForceHostCommands(true); });
         connect(copyForceHostOffButton_, &QPushButton::clicked, this,
                 [this] { copyForceHostCommands(false); });
+        connect(legacyDiagnosticButton_, &QPushButton::clicked, this,
+                [this] { diagnoseLegacyForceHostProfile(); });
+        connect(copyDiagnosticButton_, &QPushButton::clicked, this, [this] {
+            if (lastForceHostReport_.isEmpty())
+                return;
+            QApplication::clipboard()->setText(lastForceHostReport_);
+            forceHostStatus_->setText(QStringLiteral("Diagnostico copiado para a area de transferencia"));
+        });
         connect(forceHostButton_, &QPushButton::toggled, this, [this](bool on) {
             if (on) startForceHost(); else stopForceHost();
         });
@@ -1155,6 +1327,7 @@ private:
     QPushButton *blockButton_{}, *unblockButton_{}, *exportButton_{};
     QPushButton *forceHostButton_{}, *scanButton_{};
     QPushButton *copyForceHostOnButton_{}, *copyForceHostOffButton_{};
+    QPushButton *legacyDiagnosticButton_{}, *copyDiagnosticButton_{};
     QLineEdit *search_{}, *processNameEdit_{}, *offsetEdit_{}, *patternEdit_{};
     QSpinBox* forceValueSpin_{};
     QCheckBox* usePointerPlus12_{};
@@ -1177,9 +1350,7 @@ private:
     quint64 lobbyId_ = 0;
     QStringList memoryNicks_;
 
-    std::atomic_bool forceHostRunning_{false};
-    std::thread forceHostThread_;
-    std::atomic<uintptr_t> resolvedAddress_{0};
+    QString lastForceHostReport_;
 
     void detectAndApplyGame() {
         QString proc;
@@ -1783,6 +1954,27 @@ private:
                            "A copia nao significa que voce virou host."));
     }
 
+    void diagnoseLegacyForceHostProfile() {
+        const QString proc = processNameEdit_->text().trimmed();
+        const DWORD pid = findProcessId(proc);
+        if (!pid) {
+            QMessageBox::warning(this, QStringLiteral("Force Host"),
+                                 QStringLiteral("Processo nao encontrado. Abra o MW2 antes de diagnosticar."));
+            return;
+        }
+        lastForceHostReport_ = buildLegacyForceHostDiagnostic(pid);
+        QApplication::clipboard()->setText(lastForceHostReport_);
+        copyDiagnosticButton_->setEnabled(true);
+        forceHostStatus_->setText(QStringLiteral("Diagnostico somente leitura copiado. Force Host continua bloqueado."));
+        QMessageBox box(this);
+        box.setIcon(QMessageBox::Information);
+        box.setWindowTitle(QStringLiteral("Diagnostico Force Host"));
+        box.setText(QStringLiteral("Relatorio copiado para a area de transferencia.\n\n"
+                                   "Nenhuma memoria foi alterada. Cole o relatorio aqui para validarmos o perfil."));
+        box.setDetailedText(lastForceHostReport_);
+        box.exec();
+    }
+
     void runPatternScan() {
         const QString proc = processNameEdit_->text().trimmed();
         const DWORD pid = findProcessId(proc);
@@ -1840,7 +2032,6 @@ private:
             offsetEdit_->setText(QString::number(chosen, 16));
         }
         // Nao promover candidato RIP a endereco gravavel.
-        resolvedAddress_ = 0;
         forceHostStatus_->setText(
             QStringLiteral("PID %1 | %2-bit | candidato 0x%3 (nao validado) | SHA256 %4")
                 .arg(pid).arg(is64 ? 64 : 32).arg(chosen, 0, 16)
@@ -1855,101 +2046,22 @@ private:
     }
 
     void startForceHost() {
-        const QString proc = processNameEdit_->text().trimmed();
-        const DWORD pid = findProcessId(proc);
-        if (!pid) {
+        if (forceHostButton_)
             forceHostButton_->setChecked(false);
-            QMessageBox::warning(this, QStringLiteral("Force Host"), QStringLiteral("Processo nao encontrado."));
-            return;
-        }
-        const auto bitness = processIs64Bit(pid);
-        if (!bitness) {
-            forceHostButton_->setChecked(false);
-            forceHostStatus_->setText(QStringLiteral("Bloqueado: arquitetura do processo desconhecida"));
-            return;
-        }
-        const bool is64 = *bitness;
-        uintptr_t target = resolvedAddress_.load();
-        // O candidato do AOB nao e um perfil validado de memoria.
-        if (!resolvedAddress_.load()) {
-            forceHostButton_->setChecked(false);
-            forceHostStatus_->setText(QStringLiteral("Bloqueado: alvo nao validado para esta versao"));
-            QMessageBox::warning(this, QStringLiteral("Force Host"),
-                QStringLiteral("Force Host bloqueado: o AOB encontrado ainda nao valida o tipo e a estrutura do alvo.\\n"
-                               "Nao sera feita escrita em endereco presumido. Precisamos de um perfil validado para esta versao do jogo."));
-            return;
-        }
-        HANDLE h = OpenProcess(PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION, FALSE, pid);
-        if (!h) {
-            forceHostButton_->setChecked(false);
-            QMessageBox::warning(this, QStringLiteral("Force Host"),
-                                 QStringLiteral("Sem permissao. Execute como Admin."));
-            return;
-        }
-        CloseHandle(h);
-
-        forceHostRunning_ = true;
-        forceHostButton_->setText(QStringLiteral("Desativar Force Host"));
-        const quint32 value = static_cast<quint32>(forceValueSpin_->value());
-        const bool plus12 = usePointerPlus12_->isChecked();
-        forceHostStatus_->setText(
-            QStringLiteral("Ativo | PID %1 | @ 0x%2 | val %3 | %4")
-                .arg(pid).arg(target, 0, 16).arg(value)
-                .arg(plus12 ? QStringLiteral("ptr+12") : QStringLiteral("dvar*")));
-
-        const QString nameCopy = proc;
-        const uintptr_t addrCopy = target;
-        forceHostThread_ = std::thread([this, nameCopy, addrCopy, value, plus12, is64] {
-            int okWrites = 0, failWrites = 0;
-            while (forceHostRunning_) {
-                const DWORD pid = findProcessId(nameCopy);
-                if (pid) {
-                    bool wrote = false;
-                    if (plus12) {
-                        if (is64) {
-                            quint64 hostPtr = 0;
-                            if (readProcessUInt64(pid, addrCopy, &hostPtr) && hostPtr > 0x10000) {
-                                wrote = writeProcessUInt32(pid, static_cast<uintptr_t>(hostPtr) + 12, value);
-                                writeProcessUInt32(pid, static_cast<uintptr_t>(hostPtr) + 0x10, value);
-                            }
-                        } else {
-                            quint32 hostPtr = 0;
-                            if (readProcessUInt32(pid, addrCopy, &hostPtr) && hostPtr) {
-                                wrote = writeProcessUInt32(pid, static_cast<uintptr_t>(hostPtr) + 12, value);
-                            }
-                        }
-                    } else if (is64) {
-                        quint64 dvarPtr = 0;
-                        if (readProcessUInt64(pid, addrCopy, &dvarPtr) && dvarPtr > 0x10000) {
-                            wrote = writeProcessUInt32(pid, static_cast<uintptr_t>(dvarPtr) + 0x20, value);
-                            writeProcessUInt32(pid, static_cast<uintptr_t>(dvarPtr) + 0x28, value);
-                            writeProcessUInt32(pid, static_cast<uintptr_t>(dvarPtr) + 0x30, value);
-                        } else {
-                            wrote = writeProcessUInt32(pid, addrCopy, value);
-                        }
-                    } else {
-                        wrote = writeProcessUInt32(pid, addrCopy, value);
-                    }
-                    if (wrote) ++okWrites; else ++failWrites;
-                }
-                for (int i = 0; i < 10 && forceHostRunning_; ++i)
-                    Sleep(50);
-            }
-            Q_UNUSED(okWrites);
-            Q_UNUSED(failWrites);
-        });
+        forceHostStatus_->setText(QStringLiteral("Bloqueado: perfil Force Host nao validado para este executavel"));
+        QMessageBox::warning(this, QStringLiteral("Force Host"),
+            QStringLiteral("A gravacao automatica esta bloqueada.\n"
+                           "Execute Diagnosticar perfil legado e envie o relatorio.\n"
+                           "O endereço do projeto antigo so e aplicavel ao executavel de 32 bits e ainda nao foi validado pelo SHA256."));
     }
 
     void stopForceHost() {
-        forceHostRunning_ = false;
-        if (forceHostThread_.joinable())
-            forceHostThread_.join();
         if (forceHostButton_) {
             forceHostButton_->setChecked(false);
-            forceHostButton_->setText(QStringLiteral("Ativar Force Host"));
+            forceHostButton_->setText(QStringLiteral("Force Host automatico (perfil pendente)"));
         }
         if (forceHostStatus_)
-            forceHostStatus_->setText(QStringLiteral("Inativo"));
+            forceHostStatus_->setText(QStringLiteral("Inativo - nenhuma gravacao de memoria habilitada"));
     }
 };
 
