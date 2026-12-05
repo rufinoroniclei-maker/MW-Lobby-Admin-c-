@@ -946,6 +946,7 @@ private:
 
     pcap_t* captureHandle_{};
     QSet<QString> localIPv4_;
+    int captureLinkType_ = DLT_EN10MB;
     std::thread captureThread_;
     std::atomic_bool running_{false};
     QSet<QString> blocked_;
@@ -1011,6 +1012,7 @@ private:
             QMessageBox::critical(this, QStringLiteral("Erro"), QString::fromLocal8Bit(errbuf));
             return;
         }
+        captureLinkType_ = pcap_datalink(captureHandle_);
         bpf_program filter{};
         if (pcap_compile(captureHandle_, &filter, bpfForGame(game_), 1, PCAP_NETMASK_UNKNOWN) == 0) {
             pcap_setfilter(captureHandle_, &filter);
@@ -1055,15 +1057,64 @@ private:
     }
 
     void processPacket(const pcap_pkthdr* header, const u_char* packet, QPointer<MainWindow> self) {
-        if (!header || !packet || header->caplen < 42)
+        if (!header || !packet)
             return;
-        if (((quint16(packet[12]) << 8) | packet[13]) != 0x0800)
+
+        int ipOffset = 0;
+        if (captureLinkType_ == DLT_EN10MB) {
+            if (header->caplen < 14)
+                return;
+            quint16 etherType = (quint16(packet[12]) << 8) | packet[13];
+            ipOffset = 14;
+            // Support 802.1Q, 802.1ad and common provider VLAN tags.
+            while (etherType == 0x8100 || etherType == 0x88A8 || etherType == 0x9100) {
+                if (header->caplen < unsigned(ipOffset + 4))
+                    return;
+                etherType = (quint16(packet[ipOffset + 2]) << 8) | packet[ipOffset + 3];
+                ipOffset += 4;
+            }
+            if (etherType != 0x0800)
+                return;
+        }
+#ifdef DLT_RAW
+        else if (captureLinkType_ == DLT_RAW) {
+            ipOffset = 0;
+        }
+#endif
+#ifdef DLT_NULL
+        else if (captureLinkType_ == DLT_NULL) {
+            if (header->caplen < 4)
+                return;
+            quint32 family = 0;
+            memcpy(&family, packet, sizeof(family));
+            if (family != AF_INET)
+                return;
+            ipOffset = 4;
+        }
+#endif
+#ifdef DLT_LOOP
+        else if (captureLinkType_ == DLT_LOOP) {
+            if (header->caplen < 4)
+                return;
+            const quint32 family = (quint32(packet[0]) << 24) |
+                                   (quint32(packet[1]) << 16) |
+                                   (quint32(packet[2]) << 8) | packet[3];
+            if (family != AF_INET)
+                return;
+            ipOffset = 4;
+        }
+#endif
+        else {
             return;
-        const u_char* ip = packet + 14;
+        }
+
+        if (header->caplen < unsigned(ipOffset + 20))
+            return;
+        const u_char* ip = packet + ipOffset;
         if ((ip[0] >> 4) != 4 || ip[9] != 17)
             return;
         const int ihl = int(ip[0] & 0x0f) * 4;
-        if (ihl < 20 || header->caplen < unsigned(14 + ihl + 8))
+        if (ihl < 20 || header->caplen < unsigned(ipOffset + ihl + 8))
             return;
         if (((quint16(ip[6]) << 8) | ip[7]) & 0x3fff)
             return;
@@ -1096,12 +1147,14 @@ private:
         if (localIPv4_.contains(remoteIp) || remoteIp == QLatin1String("255.255.255.255"))
             return;
 
-        const int payOff = 14 + ihl + 8;
+        const int payOff = ipOffset + ihl + 8;
         const quint16 ipTotalLength = (quint16(ip[2]) << 8) | ip[3];
         const int ipPayloadLength = int(ipTotalLength) - ihl - 8;
+        if (ipPayloadLength < 0)
+            return;
         const int capturedPayloadLength = int(header->caplen) - payOff;
         const int payLen = (std::min)(ipPayloadLength, capturedPayloadLength);
-        if (payLen < 0)
+        if (payLen <= 0)
             return;
         ParsedPlayers parsedPlayers;
         if (game_ == GameKind::MW2 && payLen >= 32)
