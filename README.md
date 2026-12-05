@@ -36,3 +36,29 @@ Extraídos de payloads `partystate` (método MW2sa / RE pública).
 ## Build
 
 Qt 6 + Npcap SDK + CMake, x64. Execute como Administrador.
+
+
+## Development branch: player detection and safe host status
+
+This branch introduces a conservative UI and packet-processing pass:
+
+- The main table now contains only **confirmed** player records and has four columns: Nickname, IP, Port, Host.
+- Unidentified network endpoints are kept in internal counters rather than displayed as players.
+- The CSV export now matches the four visible columns.
+- The MW2-style partystate parser is not applied to MW3 traffic.
+- UDP payload parsing respects the IPv4 total-length field.
+- The parser no longer assumes that the first member in a partystate packet is the host.
+
+### Important limitations
+
+**Player identification is not yet complete.** The current partystate parser still contains an approximate member-layout interpretation. It must be replaced or validated against real MW2 captures (including fragment reassembly) before its names/IP associations can be treated as authoritative. MW3 requires a separately verified parser. Memory string scanning is diagnostic only and must not be used to associate a nickname with an IP.
+
+**Force Host is intentionally fail-closed in this branch.** An AOB hit and nearby RIP-relative global are only candidates; they do not prove the target variable's type, layout, game build, or safe value. The application therefore refuses to write to the guessed address. A version-specific profile and independent validation are required before enabling writes. The UI must not report Force Host as active merely because a scan succeeded.
+
+### Validation still required
+
+- Build with the Windows workflow (Qt 6 / MSVC / Npcap SDK).
+- Capture a real MW2 lobby and compare decoded party members against MW2sa output or another trusted reference.
+- Test packet fragmentation/reassembly and multiple network adapters.
+- Implement and test MW3 parsing independently.
+- Validate a version-specific Force Host profile before re-enabling memory writes.
