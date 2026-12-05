@@ -320,6 +320,8 @@ A analise nao coleta linha de comando, credenciais, tokens, conteudo privado ou 
 
 Os self-tests \`--self-test\` tambem verificam a classificacao dos processos e as regras de portas do inventario. O pipeline Windows compila o projeto e executa os testes antes de publicar o ZIP.
 
+Para manter o relatorio legivel, a exibicao e limitada a 100 processos relacionados e 120 endpoints por execucao; o contador total de processos selecionados e endpoints detectados continua sendo informado. Processos conhecidos sao relacionados por funcao/nome e descendencia Steam; processos desconhecidos entram quando o PID aparece como proprietario de uma porta filtrada.
+
 ## Relatorio automatico completo - um unico botao
 
 A interface de diagnostico foi consolidada em **GERAR E COPIAR RELATORIO COMPLETO**. Com o MW2 aberto, um clique executa a bateria de verificacoes somente leitura e copia um unico relatorio para a area de transferencia.
