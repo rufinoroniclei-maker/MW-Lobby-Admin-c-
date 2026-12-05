@@ -1521,11 +1521,15 @@ private:
             // Popula a lista diretamente dos membros do partystate, incluindo
             // o proprio host quando ele e o jogador local desta maquina.
             for (const PartyPlayerInfo& player : partyPlayers) {
-                const QString playerIp = player.externalIp != QLatin1String("0.0.0.0")
+                const bool hasExternalEndpoint =
+                    player.externalIp != QLatin1String("0.0.0.0") &&
+                    player.externalPort != 0;
+                const QString playerIp = hasExternalEndpoint
                     ? player.externalIp : player.internalIp;
-                const quint16 playerPort = player.externalPort != 0
+                const quint16 playerPort = hasExternalEndpoint
                     ? player.externalPort : player.internalPort;
-                if (!playerIp.isEmpty() && playerPort != 0)
+                if (!playerIp.isEmpty() && playerIp != QLatin1String("0.0.0.0") &&
+                    playerPort != 0)
                     self->upsertRow(playerIp, QString::number(playerPort), false,
                                     time, player.name);
             }
