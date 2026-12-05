@@ -1181,8 +1181,8 @@ private:
         EndpointStats& st = stats_[key];
         if (outgoing) ++st.packetsOut; else ++st.packetsIn;
         st.lastSeen = time;
-        if (!nick.isEmpty() && isPlausibleNick(nick))
-            playerNickByIp_[ip] = nick;
+        if (!nick.trimmed().isEmpty())
+            playerNickByIp_[ip] = nick.trimmed();
         if (st.nick.isEmpty())
             st.nick = playerNickByIp_.value(ip);
 
@@ -1447,13 +1447,7 @@ private:
         }
         const bool is64 = isProcess64Bit(pid);
         uintptr_t target = resolvedAddress_.load();
-        // Nao aceitar offset manual presumido.
-        if (!target) {
-            forceHostButton_->setChecked(false);
-            QMessageBox::warning(this, QStringLiteral("Force Host"),
-                                 QStringLiteral("Sem endereco. Rode Escanear pattern antes."));
-            return;
-        }
+        // O candidato do AOB nao e um perfil validado de memoria.
         if (!resolvedAddress_.load()) {
             forceHostButton_->setChecked(false);
             forceHostStatus_->setText(QStringLiteral("Bloqueado: alvo nao validado para esta versao"));
