@@ -2309,7 +2309,16 @@ private:
         const int advertisedPlayerCount = parsedPlayers.advertisedPlayerCount;
         const int packetDecodedPlayerCount = parsedPlayers.packetDecodedPlayerCount;
         const int combinedPlayerCount = parsedPlayers.combinedPlayerCount;
+        const int packetPayloadLength = parsedPlayers.payloadLength;
+        const int playerDataOffset = parsedPlayers.playerDataOffset;
+        const int playerBytesConsumed = parsedPlayers.playerBytesConsumed;
+        const int trailingBytes = parsedPlayers.trailingBytes;
+        const QString parserStopReason = parsedPlayers.parserStopReason;
         const bool stoppedOnInvalidPlayer = parsedPlayers.stoppedOnInvalidPlayer;
+        const bool pendingFirstHalfAvailable = parsedPlayers.pendingFirstHalfAvailable;
+        const int pendingFirstHalfCount = parsedPlayers.pendingFirstHalfCount;
+        const int pendingFollowUpPackets = parsedPlayers.pendingFollowUpPackets;
+        const qint64 pendingStateAgeMs = parsedPlayers.pendingStateAgeMs;
 
         if (!self)
             return;
@@ -2327,7 +2336,12 @@ private:
                                          packetHostPort, packetHostInternalPort, packetLobbyId,
                                          partyPacketKind, advertisedPlayerCount,
                                          packetDecodedPlayerCount, combinedPlayerCount,
-                                         stoppedOnInvalidPlayer, captureGeneration] {
+                                         packetPayloadLength, playerDataOffset,
+                                         playerBytesConsumed, trailingBytes,
+                                         parserStopReason, stoppedOnInvalidPlayer,
+                                         pendingFirstHalfAvailable, pendingFirstHalfCount,
+                                         pendingFollowUpPackets, pendingStateAgeMs,
+                                         captureGeneration] {
             if (!self || self->captureGeneration_.load() != captureGeneration)
                 return;
             if (packetLobbyId != 0 && self->lobbyId_ != 0 &&
@@ -2376,8 +2390,18 @@ private:
                               .arg(packetDecodedPlayerCount);
                 report << QStringLiteral("Jogadores unicos apos combinar 0x?8/0x?9: %1")
                               .arg(combinedPlayerCount);
-                report << QStringLiteral("Parser parou em registro invalido: %1")
+                report << QStringLiteral("Payload MW2 bytes: %1").arg(packetPayloadLength);
+                report << QStringLiteral("Inicio dos registros: offset %1").arg(playerDataOffset);
+                report << QStringLiteral("Bytes consumidos pelos registros: %1").arg(playerBytesConsumed);
+                report << QStringLiteral("Bytes restantes no final: %1").arg(trailingBytes);
+                report << QStringLiteral("Motivo do fim da leitura: %1").arg(parserStopReason);
+                report << QStringLiteral("Registro invalido: %1")
                               .arg(stoppedOnInvalidPlayer ? QStringLiteral("SIM") : QStringLiteral("NAO"));
+                report << QStringLiteral("Primeira metade 0x?8 disponivel: %1")
+                              .arg(pendingFirstHalfAvailable ? QStringLiteral("SIM") : QStringLiteral("NAO"));
+                report << QStringLiteral("Registros guardados da primeira metade: %1").arg(pendingFirstHalfCount);
+                report << QStringLiteral("Pacotes 0x?9 acumulados: %1").arg(pendingFollowUpPackets);
+                report << QStringLiteral("Idade do estado pendente (ms): %1").arg(pendingStateAgeMs);
                 report << QStringLiteral("Lobby ID: 0x%1").arg(packetLobbyId, 0, 16);
                 report << QStringLiteral("");
                 report << QStringLiteral("Jogadores decodificados:");
