@@ -1544,10 +1544,12 @@ private:
         if (outgoing) ++st.packetsOut; else ++st.packetsIn;
         st.lastSeen = time;
         const QString endpoint = endpointKey(ip, port.toUShort());
-        if (!nick.trimmed().isEmpty())
+        if (!nick.trimmed().isEmpty()) {
             playerNickByEndpoint_[endpoint] = nick.trimmed();
-        if (st.nick.isEmpty())
+            st.nick = nick.trimmed();
+        } else if (st.nick.isEmpty()) {
             st.nick = playerNickByEndpoint_.value(endpoint);
+        }
 
         // tenta casar nick de memoria se ainda vazio
         if (st.nick.isEmpty() && !memoryNicks_.isEmpty() && st.packetsIn + st.packetsOut >= 3) {
