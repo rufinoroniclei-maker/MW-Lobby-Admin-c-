@@ -198,3 +198,29 @@ A leitura do executavel Steam informado pelo usuario (\`iw4mp.exe\`, SHA-256 \`9
 - Endpoints IP:porta compartilhados deixam de ser usados como chave primaria de identidade, nao sobrescrevem um nickname por outro e nao recebem associacao automatica de pacote UDP quando a relacao endpoint/jogador e ambigua. Mapeamentos antigos tambem sao limpos quando um endpoint passa a ser ambiguo.
 
 Os self-tests adicionados cobrem limites de identificadores, falsos prefixos, dois SteamIDs no mesmo endpoint publico e a preservacao do roster. Ainda e necessaria uma captura com \`0x?8\` e/ou \`0x?4\` para validar o estado completo da sala, alem da comparacao ao MW2KT/MW2sa no jogo real.
+
+
+## Captura multipart de 15 jogadores e verificação de cobertura (2026-12-05)
+
+- Nova captura informada para o executável Steam x64 com hash `926f8a47959f2b24420898d07f599883e0866050d42d5289f94eef546a4a3492`: primeira metade `0x?8` com 11 registros e uma continuação `0x?9` com cinco registros decodificados; após deduplicação por SteamID, o roster agregado contém 15 jogadores.
+- O cabeçalho anuncia `PlayerCount=15`; o roster agregado também contém 15 identidades. O payload do último datagrama terminou exatamente, sem bytes residuais ou registro inválido.
+- A igualdade `15/15` é uma verificação numérica positiva, mas não equivale à observação da variante `0x?4`. O relatório agora diferencia contagem agregada coincidente, abaixo/acima de `PlayerCount` e pacote `0x?4` efetivamente observado.
+- O Lobby ID observado foi `0x7989a517285e8979`. O estado continua identificado como multipart porque a captura não informou pacote `0x?4`.
+- O endpoint público `216.58.199.78:28960` foi compartilhado por oito identidades SteamID distintas. O parser conserva cada jogador e marca o endpoint como ambíguo; não associa datagramas UDP a um único nickname por esse endpoint.
+- Foram adicionados self-tests para os estados `15/15`, `12/15`, `16/15`, ausência de `0x?8` e presença efetiva de `0x?4`.
+
+## Correspondência documental da referência Croella (2026-12-05)
+
+- O arquivo `IW4 CONTROLLER/iw4mp/iw4mp-lobbytools/common/game/symbols.h` da referência Croella declara `PartyHost_Frame` como `void(PartyData* party, int localControllerIndex, int localClientNum)` e usa a assinatura `44 89 44 24 ? 89 54 24 ? 57`. Essa assinatura coincide com o candidato único localizado no executável informado.
+- O arquivo `serenity/partyhost.cpp` instala um detour nessa função e, quando o DVAR próprio `force_host` está habilitado, altera `PartyData::session->dyn.publicSlots` e campos `current` de DVARs de matchmaking. Portanto, a referência implementa Force Host por integração interna/detour, não por um simples comando de console.
+- Essa correspondência aumenta a confiança de que o hit `PartyHost_Frame` é a rotina pretendida pela referência, mas não prova que os offsets, os objetos DVAR, a ABI completa ou o layout de `PartyData/SessionData` sejam compatíveis com a build Steam de hash acima.
+- A referência Croella também usa a assinatura de `Dvar_FindVar` `48 89 5C 24 ? 57 48 83 EC 20 48 89 6C 24`. No executável examinado, o hit candidato está em uma faixa `.pdata` de apenas `0x0A` bytes, menor que a assinatura; por isso continua rejeitado como identificação validada de função.
+- No candidato `PartyHost_Frame` do executável, a faixa `.pdata` mede `0x51` bytes e o `UNWIND_INFO` é estruturalmente coerente. O decoder conservador encontrou três chamadas diretas, nenhuma para o candidato `Dvar_FindVar`; isso não elimina chamadas indiretas ou auxiliares.
+- Os tipos `PartyData`, `SessionData`, `SessionDynamicData` e `dvar_t` existentes na referência são material para comparação estática, não uma validação independente dos layouts do executável do usuário.
+
+Referências Croella examinadas:
+- `partyhost.cpp`: https://github.com/Croella/all-source/blob/068af9a05514cc42d802f6067d779d0ddd2e5f12/IW4%20CONTROLLER/iw4mp/iw4mp-lobbytools/serenity/partyhost.cpp
+- `symbols.h`: https://github.com/Croella/all-source/blob/068af9a05514cc42d802f6067d779d0ddd2e5f12/IW4%20CONTROLLER/iw4mp/iw4mp-lobbytools/common/game/symbols.h
+- `structs.h`: https://github.com/Croella/all-source/blob/068af9a05514cc42d802f6067d779d0ddd2e5f12/IW4%20CONTROLLER/iw4mp/iw4mp-lobbytools/common/game/structs.h
+
+Force Host automático continua bloqueado. Nenhuma memória do processo é escrita, nenhuma DLL é injetada e nenhum detour é instalado pelo nosso aplicativo.
