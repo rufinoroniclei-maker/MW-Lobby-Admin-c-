@@ -550,6 +550,7 @@ static bool parsePartystatePayload(const u_char* payload, int payloadLen,
 
 struct ParsedPlayers {
     QMap<QString, QString> byIp;
+    QList<PartyPlayerInfo> players;
     QString hostIp;
     quint16 hostPort = 0;
 };
@@ -595,6 +596,7 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
 
     result.hostIp = snap.hostIp;
     result.hostPort = snap.hostPort;
+    result.players = snap.players;
     for (const PartyPlayerInfo& player : snap.players) {
         if (!player.externalIp.isEmpty() && player.externalIp != QLatin1String("0.0.0.0"))
             result.byIp[player.externalIp] = player.name;
@@ -1148,6 +1150,7 @@ private:
         if (game_ == GameKind::MW2 && payLen >= 32)
             parsedPlayers = extractPlayersMw2saStyle(packet + payOff, payLen);
         const QMap<QString, QString> ipToNick = parsedPlayers.byIp;
+        const QList<PartyPlayerInfo> partyPlayers = parsedPlayers.players;
         const QString packetHostIp = parsedPlayers.hostIp;
 
         const QString time = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
@@ -1159,12 +1162,24 @@ private:
         if (nick.isEmpty() && !ipToNick.isEmpty())
             nick = ipToNick.value(remoteIp); // keep
 
-        QMetaObject::invokeMethod(self, [self, remoteIp, remotePort, outgoing, time, nick, ipToNick, packetHostIp] {
+        QMetaObject::invokeMethod(self, [self, remoteIp, remotePort, outgoing, time, nick,
+                                         ipToNick, partyPlayers, packetHostIp] {
             if (!self)
                 return;
             if (!packetHostIp.isEmpty()) {
                 self->hostIp_ = packetHostIp;
                 self->refreshHostColumn();
+            }
+            // Popula a lista diretamente dos membros do partystate, incluindo
+            // o proprio host quando ele e o jogador local desta maquina.
+            for (const PartyPlayerInfo& player : partyPlayers) {
+                const QString playerIp = player.externalIp != QLatin1String("0.0.0.0")
+                    ? player.externalIp : player.internalIp;
+                const quint16 playerPort = player.externalPort != 0
+                    ? player.externalPort : player.internalPort;
+                if (!playerIp.isEmpty() && playerPort != 0)
+                    self->upsertRow(playerIp, QString::number(playerPort), false,
+                                    time, player.name);
             }
             self->upsertRow(remoteIp, QString::number(remotePort), outgoing, time, nick);
             for (auto it = ipToNick.constBegin(); it != ipToNick.constEnd(); ++it) {
