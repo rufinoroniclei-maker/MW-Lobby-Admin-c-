@@ -1,42 +1,21 @@
 [README.md](https://github.com/user-attachments/files/35911989/README.md)
 # MW Lobby Admin Roni — C++ / Windows
 
-Captura UDP (28960 / 27014–27016), nicks via **partystate**, Force Host externo com **pattern scan + resolução RIP** de globais (dvar*).
+Aplicativo Windows em C++/Qt para observar tráfego UDP de lobbies MW2, decodificar membros de `partystate`, identificar endpoints, marcar o host anunciado pelo pacote e exportar CSV.
 
-## Force Host 64-bit (Steam vanilla)
+## Estado do Force Host
 
-Offsets absolutos antigos (ex. `133A5A4`) **não funcionam** no `iw4mp.exe` x64.
+**A automação Force Host está desativada e o scanner é somente leitura.** O executável MW2 Steam analisado nesta investigação é x64; o projeto legado fornecido é x86 e seu endereço absoluto não se aplica.
 
-### AOBs recomendados (analisados nos bins)
+A assinatura AOB abaixo é apenas uma âncora experimental para diagnóstico de inicialização/DVAR. No executável testado, o destino de `LEA RCX` é a string `com_statmon`, e o destino de `LEA R9` contém uma descrição de Streaming SIMD Extensions. Isso **não** identifica `xblive_hostingprivateparty` nem o mecanismo que seleciona o host.
 
-**MW2 (`iw4mp.exe`) — xblive_hostingprivateparty:**
 ```
 45 33 C0 48 8D 0D ?? ?? ?? ?? 33 D2 E8 ?? ?? ?? ?? 4C 8D 0D
 ```
 
-**MW3 (`iw5mp.exe`) — xblive_hostingprivateparty:**
-```
-45 33 C0 48 8D 0D ?? ?? ?? ?? 33 D2 E8 ?? ?? ?? ?? 4C 8D 0D
-```
-(mesmo formato; o scan resolve o global em runtime)
+O scanner lê apenas o módulo principal e mostra destinos RIP-relative, referências globais candidatas e prévias de memória. Esses resultados são evidências para análise, não endereços de escrita. Não há `WriteProcessMemory` nem permissões `PROCESS_VM_WRITE`/`PROCESS_VM_OPERATION` no código. O botão de Force Host automático permanece bloqueado até que a função e o layout exatos de uma build sejam demonstrados.
 
-### O que o scan faz agora (somente leitura)
-
-1. Localiza o AOB no módulo principal.
-2. Confere e decodifica os operandos RIP-relative das instruções `LEA RCX`, `CALL rel32` e `LEA R9` da âncora conhecida.
-3. Mostra os destinos calculados, bytes em memória e prévia ASCII quando legível.
-4. Lista referências `48 89 05` próximas ao Hit, com o VA do global, seu valor de ponteiro e uma prévia da memória apontada.
-5. Busca nomes ASCII de DVARs/rotinas (`xblive_hostingprivateparty`, `party_hostmigration`, `requireOpenNat`, `Live_CanHostServer` etc.) no módulo e informa os endereços/RVAs encontrados.
-6. Copia um relatório completo com SHA-256 do executável, arquitetura, base e RVA dos endereços.
-
-**Importante:** o relatório do executável Steam x64 mostrou que o AOB encontrado aponta para `com_statmon` e uma descrição sobre Streaming SIMD Extensions. Portanto, essa ocorrência é uma âncora de registro/configuração, não evidência de `xblive_hostingprivateparty`. O scanner agora busca os nomes dos DVARs e da função de host diretamente no módulo. `48 89 05` próximo ao Hit continua sendo apenas uma heurística e pode produzir falsos positivos. Uma LEA ou uma string chamada `xblive_hostingprivateparty` também não prova que o endereço seja o controle que escolhe o host. Não use os candidatos como endereços de escrita, não aplique `ptr+12` por suposição e não trate um scan bem-sucedido como Force Host ativo. A gravação automática continua bloqueada até confirmar semântica, tipo, layout e build exatos do executável.
-
-### O que as referências públicas realmente demonstram
-
-- O projeto [MW2 Lobby Tools](https://github.com/Scoudcorp/MW2-Lobby-Tools) alterna `party_hostmigration`, `party_connectTimeout`, `party_minplayers` e `requireOpenNat`. No código, `requireOpenNat` é alterado por `IW4::DVAR::SetBoolByName`, não por um simples comando de console. Isso explica por que a linha `set requireOpenNat 1` pode não funcionar.
-- O projeto [Ultimate](https://github.com/Scoudcorp/Ultimate/blob/master/Ultimate/src/hook/party/CanHostServerDetour.cpp) mostra outra abordagem: um detour de `Live_CanHostServer` cujo hook retorna `true`. A referência usa o endereço fixo `0x5C7430`, específico do binário antigo; ele não deve ser transportado para o executável x64 atual.
-- Portanto, o DVAR `xblive_hostingprivateparty` deve ser tratado como indicador/estado de hospedagem, não como prova de que encontramos a rotina de seleção de host. A investigação do binário atual precisa localizar e validar a rotina equivalente a `CanHostServer`, separadamente do estado do DVAR.
-
+A alternativa de console é experimental: copiar comandos não prova que o executável os aceitou nem que o matchmaking escolheu este computador como host. O comando `requireOpenNat` pode exigir a função interna DVAR usada pelo projeto de referência.
 
 ## Nicks
 
@@ -121,3 +100,18 @@ The application now has **Diagnosticar perfil legado**. It is read-only and repo
 - O diagnóstico mostra comprimento do payload, offset inicial dos registros, bytes consumidos, bytes restantes e motivo exato do fim da leitura (`REGISTRO_INVALIDO`, `CAUDA_MENOR_QUE_73_BYTES`, `LIMITE_DE_18_REGISTROS` ou `FIM_EXATO_DO_PAYLOAD`).
 - O diagnóstico informa se a primeira metade `0x?8` está disponível, quantos registros vieram nela, quantos pacotes `0x?9` foram acumulados e a idade do estado pendente.
 - O self-test de 12 jogadores agora divide a continuação em dois datagramas `0x?9`, repetindo o jogador de fronteira e verificando a lista final com 12 SteamIDs únicos.
+
+
+## Assinatura digital e reputação do executável
+
+Os ZIPs produzidos atualmente pelo GitHub Actions são **não assinados com Authenticode**. Uma compilação aprovada e um SHA-256 verificável comprovam a origem do artefato dentro do fluxo do projeto, mas não significam que Microsoft Defender ou Avast tenham certificado o programa.
+
+Para distribuição pública, o projeto ainda precisa de:
+- Uma identidade de editor e um certificado de assinatura de código (por exemplo, OV de uma autoridade certificadora), ou aprovação em um programa de assinatura para software open source elegível.
+- Assinatura Authenticode do EXE final com carimbo de tempo confiável, executada no pipeline protegido; a chave privada nunca deve ser enviada no chat nem armazenada no repositório.
+- Verificação pós-assinatura e publicação do SHA-256 do EXE e do ZIP.
+
+A assinatura permite ao Windows exibir o editor verificado, mas não garante ausência imediata de alertas SmartScreen: arquivos e certificados novos precisam construir reputação. O SmartScreen avalia reputação do editor e do hash do arquivo. Consulte [SmartScreen para desenvolvedores](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation) e [opções de assinatura do Windows](https://learn.microsoft.com/windows/apps/package-and-deploy/code-signing-options).
+
+O Avast mantém revisão e whitelist próprias. Se um build for detectado incorretamente, envie o arquivo detectado e os dados da detecção pelo [formulário oficial de falso positivo](https://www.avast.com/en-us/submit-a-sample). O programa de whitelist da Avast tem critérios próprios e exclui hacks de jogos, cracks e keygens; portanto, a elegibilidade deste projeto precisa ser avaliada pela Avast, não pode ser garantida pelo desenvolvedor.
+
