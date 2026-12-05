@@ -535,12 +535,9 @@ static QString endpointKey(const QString& ip, quint16 port) {
     return ip + QLatin1Char(':') + QString::number(port);
 }
 
-static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payloadLen) {
+static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payloadLen,
+                                                   bool resetState = false) {
     ParsedPlayers result;
-    PartySnapshot snap;
-    if (!parsePartystatePayload(payload, payloadLen, &snap))
-        return result;
-
     static QList<PartyPlayerInfo> pendingPlayers;
     static QString pendingHostIp;
     static QString pendingHostInternalIp;
@@ -548,6 +545,21 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
     static quint16 pendingHostInternalPort = 0;
     static quint64 pendingLobbyId = 0;
     static qint64 pendingAtMs = 0;
+
+    if (resetState) {
+        pendingPlayers.clear();
+        pendingHostIp.clear();
+        pendingHostInternalIp.clear();
+        pendingHostPort = 0;
+        pendingHostInternalPort = 0;
+        pendingLobbyId = 0;
+        pendingAtMs = 0;
+        return result;
+    }
+
+    PartySnapshot snap;
+    if (!parsePartystatePayload(payload, payloadLen, &snap))
+        return result;
 
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (pendingAtMs != 0 && now - pendingAtMs > 10000) {
@@ -1226,6 +1238,7 @@ private:
         if (localIPv4_.isEmpty())
             localIPv4_ = getLocalIPv4Addresses();
         fragmentCache_.clear();
+        extractPlayersMw2saStyle(nullptr, 0, true);
         stats_.clear();
         playerNickByEndpoint_.clear();
         table_->setRowCount(0);
