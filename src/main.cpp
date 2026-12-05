@@ -1776,6 +1776,11 @@ private:
     void startCapture() {
         if (running_)
             return;
+        if (game_ == GameKind::Unknown) {
+            QMessageBox::warning(this, QStringLiteral("Captura"),
+                QStringLiteral("Abra o MW2 ou MW3 e clique em Detectar MW2/MW3 antes de iniciar a captura."));
+            return;
+        }
         if (!ensureNpcapRuntime()) {
             QMessageBox::warning(this, QStringLiteral("Npcap"),
                 QStringLiteral("O runtime wpcap.dll nao foi encontrado. Instale o Npcap antes de iniciar a captura."));
@@ -1833,6 +1838,8 @@ private:
         startButton_->setEnabled(false);
         stopButton_->setEnabled(true);
         adapters_->setEnabled(false);
+        refreshButton_->setEnabled(false);
+        detectButton_->setEnabled(false);
         status_->setText(QStringLiteral("Capturando..."));
 
         QPointer<MainWindow> self(this);
@@ -1887,6 +1894,8 @@ private:
         if (startButton_) startButton_->setEnabled(true);
         if (stopButton_) stopButton_->setEnabled(false);
         if (adapters_) adapters_->setEnabled(true);
+        if (refreshButton_) refreshButton_->setEnabled(true);
+        if (detectButton_) detectButton_->setEnabled(true);
         if (status_) status_->setText(QStringLiteral("Captura parada."));
     }
 
