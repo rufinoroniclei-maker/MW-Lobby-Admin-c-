@@ -45,6 +45,7 @@
 #include <vector>
 #include <cstring>
 #include <algorithm>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <utility>
