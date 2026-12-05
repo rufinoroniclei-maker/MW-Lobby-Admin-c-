@@ -1210,6 +1210,14 @@ private:
         if (localIPv4_.isEmpty())
             localIPv4_ = getLocalIPv4Addresses();
         fragmentCache_.clear();
+        stats_.clear();
+        playerNickByEndpoint_.clear();
+        table_->setRowCount(0);
+        hostIp_.clear();
+        hostInternalIp_.clear();
+        hostPort_ = 0;
+        hostInternalPort_ = 0;
+        lobbyId_ = 0;
         const QByteArray device = selectedDevice.toLocal8Bit();
         char errbuf[PCAP_ERRBUF_SIZE]{};
         captureHandle_ = pcap_open_live(device.constData(), 65536, 1, 1000, errbuf);
