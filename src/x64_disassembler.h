@@ -1,0 +1,32 @@
+#pragma once
+
+#include <QByteArray>
+#include <QMap>
+#include <QString>
+#include <QStringList>
+
+#include <cstddef>
+#include <cstdint>
+
+struct X64DisassemblySummary {
+    bool available = false;
+    bool complete = false;
+    size_t instructionCount = 0;
+    size_t bytesDecoded = 0;
+    size_t directCallCount = 0;
+    size_t indirectCallCount = 0;
+    size_t directBranchCount = 0;
+    size_t ripRelativeOperandCount = 0;
+    QString error;
+    QStringList relevantInstructions;
+};
+
+// Pure buffer disassembly only. This function never opens a process or writes
+// memory; callers must supply bytes already obtained through a read-only path.
+X64DisassemblySummary disassembleX64ReadOnly(
+    const QByteArray& code,
+    uintptr_t baseAddress,
+    const QMap<uintptr_t, QString>& knownTargets = {},
+    size_t maxOutputLines = 160);
+
+bool runCapstoneX64SelfTests(QString* failure);
