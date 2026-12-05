@@ -47,6 +47,7 @@
 #include <algorithm>
 #include <limits>
 #include <optional>
+#include <utility>
 
 #pragma comment(lib, "psapi.lib")
 
