@@ -37,6 +37,7 @@
 #include <QRegularExpression>
 #include <QTimer>
 #include <QCryptographicHash>
+#include <QClipboard>
 
 #include <atomic>
 #include <thread>
@@ -1055,14 +1056,18 @@ public:
         fh->addLayout(r2);
 
         auto* r3 = new QHBoxLayout();
-        forceHostButton_ = new QPushButton(QStringLiteral("Force Host indisponivel"));
+        forceHostButton_ = new QPushButton(QStringLiteral("Force Host automatico bloqueado"));
         forceHostButton_->setCheckable(true);
         forceHostButton_->setEnabled(false);
         forceValueSpin_->setEnabled(false);
         usePointerPlus12_->setEnabled(false);
         offsetEdit_->setReadOnly(true);
         r3->addWidget(forceHostButton_);
-        forceHostStatus_ = new QLabel(QStringLiteral("Bloqueado: perfil de memoria ainda nao validado"));
+        copyForceHostOnButton_ = new QPushButton(QStringLiteral("Copiar comandos ON"));
+        copyForceHostOffButton_ = new QPushButton(QStringLiteral("Copiar comandos OFF"));
+        r3->addWidget(copyForceHostOnButton_);
+        r3->addWidget(copyForceHostOffButton_);
+        forceHostStatus_ = new QLabel(QStringLiteral("Automacao bloqueada; alternativa por console disponivel"));
         r3->addWidget(forceHostStatus_, 1);
         fh->addLayout(r3);
         layout->addWidget(fhBox);
@@ -1097,6 +1102,10 @@ public:
         connect(exportButton_, &QPushButton::clicked, this, [this] { exportCsv(); });
         connect(search_, &QLineEdit::textChanged, this, [this] { filterRows(); });
         connect(scanButton_, &QPushButton::clicked, this, [this] { runPatternScan(); });
+        connect(copyForceHostOnButton_, &QPushButton::clicked, this,
+                [this] { copyForceHostCommands(true); });
+        connect(copyForceHostOffButton_, &QPushButton::clicked, this,
+                [this] { copyForceHostCommands(false); });
         connect(forceHostButton_, &QPushButton::toggled, this, [this](bool on) {
             if (on) startForceHost(); else stopForceHost();
         });
@@ -1126,6 +1135,7 @@ private:
     QPushButton *refreshButton_{}, *startButton_{}, *stopButton_{}, *memNickButton_{};
     QPushButton *blockButton_{}, *unblockButton_{}, *exportButton_{};
     QPushButton *forceHostButton_{}, *scanButton_{};
+    QPushButton *copyForceHostOnButton_{}, *copyForceHostOffButton_{};
     QLineEdit *search_{}, *processNameEdit_{}, *offsetEdit_{}, *patternEdit_{};
     QSpinBox* forceValueSpin_{};
     QCheckBox* usePointerPlus12_{};
@@ -1709,6 +1719,34 @@ private:
                     ok = table_->item(r, c)->text().contains(term, Qt::CaseInsensitive);
             table_->setRowHidden(r, !ok);
         }
+    }
+
+    void copyForceHostCommands(bool enable) {
+        if (game_ != GameKind::MW2) {
+            QMessageBox::warning(this, QStringLiteral("Force Host"),
+                QStringLiteral("Este conjunto de comandos foi pesquisado para MW2. "
+                               "Nao aplique em MW3 ou em outro executavel."));
+            return;
+        }
+
+        const QString commands = enable
+            ? QStringLiteral("party_hostmigration 0\n"
+                             "party_connectTimeout 1\n"
+                             "party_minplayers 2\n"
+                             "set requireOpenNat 1\n")
+            : QStringLiteral("party_hostmigration 1\n"
+                             "party_connectTimeout 0\n"
+                             "party_minplayers 1\n"
+                             "set requireOpenNat 0\n");
+        QApplication::clipboard()->setText(commands);
+        forceHostStatus_->setText(enable
+            ? QStringLiteral("Comandos ON copiados; cole no console do MW2")
+            : QStringLiteral("Comandos OFF copiados; cole no console do MW2"));
+        QMessageBox::information(this, QStringLiteral("Force Host - console"),
+            QStringLiteral("Os comandos foram copiados. Abra o console do MW2 e cole-os.\n\n"
+                           "Baseados no projeto MW2 Lobby Tools (Steam v1.2.211). "
+                           "A compatibilidade com seu executavel ainda nao foi confirmada; "
+                           "a mensagem de copia nao significa que voce virou host."));
     }
 
     void runPatternScan() {
