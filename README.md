@@ -252,3 +252,17 @@ Observação sobre a captura mais recente: o pacote `0x?9` anunciado com `Player
 - Para o hit de `Dvar_FindVar`, o relatório agora inclui até 96 bytes a partir do hit e as entradas `.pdata` imediatamente anterior e posterior, com seus limites, unwind e bytes iniciais. Isso permite verificar se o hit de 10 bytes é um fragmento/thunk ou falso positivo.
 - O relatório inspeciona também os destinos dos CALLs decodificados dentro de `PartyHost_Frame`: faixa `.pdata`, `UNWIND_INFO`, bytes iniciais e chamadas diretas decodificáveis de cada destino.
 - Tudo permanece estritamente somente leitura. Não chama `Dvar_FindVar`, não altera `publicSlots`, não escreve em DVARs, não injeta DLL e não instala detours. O Force Host automático segue bloqueado até a identidade/ABI de `Dvar_FindVar` e os layouts do alvo exato serem validados.
+
+
+## Resultado do scan de validação Force Host x64 (2026-12-05)
+
+Executável Steam reportado: SHA-256 `926f8a47959f2b24420898d07f599883e0866050d42d5289f94eef546a4a3492`.
+
+- `PartyHost_Frame` continua sendo um candidato fortemente sustentado: uma ocorrência, início exato de faixa `.pdata` de `0x51` bytes e `UNWIND_INFO` estruturalmente coerente.
+- O hit bruto de `Dvar_FindVar` em RVA `+0x273BD0` foi rejeitado. Restam apenas `0x0A` bytes na faixa `.pdata` atual, enquanto o padrão exige 14 bytes. Os bytes seguintes `48 89 6C 24 30` iniciam a faixa distinta em RVA `+0x273BDA`; portanto, a correspondência anterior era uma concatenação acidental de duas funções, não uma identificação válida de `Dvar_FindVar`.
+- A assinatura de `g_lobbyData` foi encontrada uma vez em RVA `+0x0FBEE0`, mas o teste de ponteiros não confirmou o layout Croella. O primeiro campo do objeto candidato apontou para RVA `+0x38C5CE8`, onde a memória é somente leitura e contém a string ASCII `gameSession`, não uma estrutura `SessionData` dinâmica.
+- O inteiro lido anteriormente em `SessionData +0x22C` (`1931501856`, hexadecimal `0x73206120`) veio desse destino inválido e não representa `publicSlots`. O offset `+0x22C` foi invalidado para esta cadeia e não pode ser usado.
+- O scanner agora exige que a assinatura inteira de `Dvar_FindVar` caiba em uma única faixa `.pdata`; hits brutos que cruzam limites são rejeitados. Também exige região `READWRITE` antes de consultar o candidato `publicSlots` e imprime a classificação do destino.
+- As três chamadas diretas encontradas dentro de `PartyHost_Frame` continuam sendo analisadas separadamente. A ausência de chamada direta a `Dvar_FindVar` dentro da função original não prova que um wrapper externo não possa chamá-la, mas não fornece endereço validado para ela.
+
+**Conclusão:** a lógica Croella não pode ser aplicada com os layouts/ponteiros presumidos. O alvo `PartyHost_Frame` permanece promissor, mas `Dvar_FindVar` e a cadeia `g_lobbyData -> PartyData -> SessionData` não foram validados para o binário Steam deste hash. Force Host automático permanece bloqueado; nenhuma escrita, injeção ou detour é habilitado.
