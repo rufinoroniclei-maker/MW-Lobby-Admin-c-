@@ -696,6 +696,7 @@ std::optional<QString> readCStringAscii(const u_char* data, int len, int offset,
 
 struct PartyPlayerInfo {
     QString name;
+    quint8 wirePlayerId = 0;
     quint64 steamId = 0;
     QString externalIp;
     quint16 externalPort = 0;
@@ -785,6 +786,7 @@ static bool parseOnePartyPlayer(const u_char* p, int len, int& off,
         return false;
 
     out->name = name;
+    out->wirePlayerId = p[start];
     out->steamId = steamId;
     out->internalIp = internalIp;
     out->externalIp = externalIp;
@@ -899,6 +901,7 @@ struct ParsedPlayers {
     QMap<QString, QString> byIp;
     QSet<QString> ambiguousIps;
     QMap<QString, QString> byEndpoint;
+    QSet<QString> ambiguousEndpoints;
     QList<PartyPlayerInfo> players;
     QString hostIp;
     QString hostInternalIp;
@@ -1061,6 +1064,7 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
     result.combinedPlayerCount = result.players.size();
 
     QMap<QString, QString> ipCandidates;
+    QMap<QString, QString> endpointIdentity;
     for (PartyPlayerInfo& player : result.players) {
         const bool externalHostMatch = !result.hostIp.isEmpty() &&
             player.externalIp == result.hostIp &&
@@ -1073,7 +1077,20 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
         const auto addEndpoint = [&](const QString& ip, quint16 port) {
             if (ip.isEmpty() || ip == QLatin1String("0.0.0.0") || port == 0)
                 return;
-            result.byEndpoint[endpointKey(ip, port)] = player.name;
+            const QString key = endpointKey(ip, port);
+            if (result.ambiguousEndpoints.contains(key))
+                return;
+            const QString identity = player.steamId != 0
+                ? QStringLiteral("steam:%1").arg(player.steamId)
+                : QStringLiteral("name:%1").arg(player.name);
+            const QString previousIdentity = endpointIdentity.value(key);
+            if (!previousIdentity.isEmpty() && previousIdentity != identity) {
+                result.byEndpoint.remove(key);
+                result.ambiguousEndpoints.insert(key);
+                return;
+            }
+            endpointIdentity.insert(key, identity);
+            result.byEndpoint[key] = player.name;
         };
         addEndpoint(player.externalIp, player.externalPort);
         addEndpoint(player.internalIp, player.internalPort);
@@ -1380,6 +1397,25 @@ static bool runPartystateParserSelfTests(QString* failure) {
     if (decodedPartyHost.size() != 19 || decodedCalls != 3 || falseE8WasDecodedAsCall)
         return failure ? (*failure = QStringLiteral("x64 decoder failed PartyHost_Frame boundary regression"), false) : false;
 
+    QByteArray identifierSamples;
+    identifierSamples.append("party_host");
+    identifierSamples.append('\0');
+    identifierSamples.append("party_hostmigration");
+    identifierSamples.append('\0');
+    identifierSamples.append("xblive_hostingprivateparty");
+    identifierSamples.append('\0');
+    identifierSamples.append("onlinegameandhost");
+    identifierSamples.append('\0');
+    const qsizetype standaloneHost = identifierSamples.indexOf("party_host");
+    const qsizetype migrationHost = identifierSamples.indexOf("party_hostmigration");
+    const qsizetype embeddedHosting = identifierSamples.indexOf("hostingprivateparty");
+    const qsizetype embeddedOnline = identifierSamples.indexOf("onlinegame");
+    if (!hasAsciiIdentifierBoundaries(identifierSamples, standaloneHost, 10) ||
+        hasAsciiIdentifierBoundaries(identifierSamples, migrationHost, 10) ||
+        hasAsciiIdentifierBoundaries(identifierSamples, embeddedHosting, 19) ||
+        hasAsciiIdentifierBoundaries(identifierSamples, embeddedOnline, 10))
+        return failure ? (*failure = QStringLiteral("ASCII identifier boundary regression: prefix/suffix matched as standalone name"), false) : false;
+
     // Regression: ALLOC_LARGE uses the next slot as payload, not a
     // second UNWIND_CODE. Payload byte 0x80 would falsely exceed prologSize.
     const QByteArray validUnwind = QByteArray::fromHex(
@@ -1470,6 +1506,26 @@ static bool runPartystateParserSelfTests(QString* failure) {
         reinterpret_cast<const u_char*>(complete.constData()), complete.size());
     if (full.players.size() != 1 || full.lobbyId != lobbyId + 1)
         return failure ? (*failure = QStringLiteral("MW2 partystate 0x?4 complete packet failed"), false) : false;
+
+    extractPlayersMw2saStyle(nullptr, 0, true);
+    const QByteArray sharedExternal = QByteArray::fromHex("D83AC74E");
+    const QByteArray sharedInternalOne = QByteArray::fromHex("C0A80021");
+    const QByteArray sharedInternalTwo = QByteArray::fromHex("C0A80022");
+    QByteArray collisionPacket = makeSyntheticPartystate(
+        0x4, 0x0C, lobbyId + 10, hostInternal, hostExternal, 28960, 31001, 2);
+    collisionPacket.append(makeSyntheticPlayer(1, QStringLiteral("NatPlayerOne"), 9011,
+        sharedInternalOne, sharedExternal, 28961, 28960, false, false));
+    collisionPacket.append(makeSyntheticPlayer(2, QStringLiteral("NatPlayerTwo"), 9012,
+        sharedInternalTwo, sharedExternal, 28962, 28960, false, false));
+    const ParsedPlayers collisionResult = extractPlayersMw2saStyle(
+        reinterpret_cast<const u_char*>(collisionPacket.constData()), collisionPacket.size());
+    const QString sharedEndpoint = endpointKey(QStringLiteral("216.58.199.78"), 28960);
+    if (collisionResult.players.size() != 2 ||
+        !collisionResult.ambiguousEndpoints.contains(sharedEndpoint) ||
+        collisionResult.byEndpoint.contains(sharedEndpoint) ||
+        collisionResult.byEndpoint.value(endpointKey(QStringLiteral("192.168.0.33"), 28961)) !=
+            QStringLiteral("NatPlayerOne"))
+        return failure ? (*failure = QStringLiteral("Same public endpoint collision was not marked ambiguous while preserving SteamID roster"), false) : false;
 
     // Regression: a 12-player lobby split over 0x?8 + 0x?9 packets.
     // The first 0x?9 record repeats the final 0x?8 player and must be deduped.
@@ -2284,6 +2340,27 @@ QString remoteMemoryPreview(DWORD pid, uintptr_t address, size_t maxBytes = 40) 
 }
 
 
+
+bool isAsciiIdentifierByte(unsigned char value) {
+    return (value >= 'A' && value <= 'Z') ||
+           (value >= 'a' && value <= 'z') ||
+           (value >= '0' && value <= '9') || value == '_';
+}
+
+bool hasAsciiIdentifierBoundaries(const QByteArray& bytes, qsizetype offset,
+                                  qsizetype length) {
+    if (offset < 0 || length <= 0 || offset + length > bytes.size())
+        return false;
+    if (offset > 0 &&
+        isAsciiIdentifierByte(static_cast<unsigned char>(bytes.at(offset - 1))))
+        return false;
+    const qsizetype after = offset + length;
+    if (after < bytes.size() &&
+        isAsciiIdentifierByte(static_cast<unsigned char>(bytes.at(after))))
+        return false;
+    return true;
+}
+
 QMap<QString, QList<uintptr_t>> scanModuleForAsciiStrings(
     DWORD pid, const MainModuleInfo& module, const QStringList& strings,
     int maxHitsPerString = 8) {
@@ -2364,7 +2441,35 @@ QMap<QString, QList<uintptr_t>> scanModuleForAsciiStrings(
                             // Only own matches whose first byte lies in this chunk's primary range.
                             if (static_cast<size_t>(foundAt) < primary) {
                                 const uintptr_t hitVa = readAddress + static_cast<uintptr_t>(foundAt);
-                                if (!hits.contains(hitVa))
+                                // The search list contains identifiers, not arbitrary
+                                // substrings. Reject party_host inside party_hostmigration,
+                                // onlinegame inside onlinegameandhost, and similar prefixes.
+                                bool leftBoundary = hitVa == module.base;
+                                if (hitVa > module.base) {
+                                    unsigned char previousByte = 0;
+                                    SIZE_T previousRead = 0;
+                                    leftBoundary = ReadProcessMemory(
+                                        process, reinterpret_cast<LPCVOID>(hitVa - 1),
+                                        &previousByte, 1, &previousRead) &&
+                                        previousRead == 1 &&
+                                        !isAsciiIdentifierByte(previousByte);
+                                }
+                                const qsizetype afterOffset = foundAt + needle.bytes.size();
+                                unsigned char nextByte = 0;
+                                bool haveNextByte = false;
+                                if (afterOffset < window.size()) {
+                                    nextByte = static_cast<unsigned char>(window.at(afterOffset));
+                                    haveNextByte = true;
+                                } else {
+                                    SIZE_T nextRead = 0;
+                                    haveNextByte = ReadProcessMemory(
+                                        process,
+                                        reinterpret_cast<LPCVOID>(hitVa + needle.bytes.size()),
+                                        &nextByte, 1, &nextRead) && nextRead == 1;
+                                }
+                                const bool rightBoundary = haveNextByte &&
+                                    !isAsciiIdentifierByte(nextByte);
+                                if (leftBoundary && rightBoundary && !hits.contains(hitVa))
                                     hits.append(hitVa);
                             }
                             position = foundAt + 1;
@@ -2608,7 +2713,7 @@ QString defaultAobFor(GameKind g) {
 
 QString lobbyParameterCategory(const QString& name) {
     if (name == QStringLiteral("party_host"))
-        return QStringLiteral("Estado do host (IW4x x64: DVAR_ROM)");
+        return QStringLiteral("Estado/indicador de host (semantica da build a confirmar)");
     if (name == QStringLiteral("party_hostmigration") ||
         name.startsWith(QStringLiteral("partymigrate_")))
         return QStringLiteral("Migracao do host");
@@ -2628,7 +2733,7 @@ QString lobbyParameterCategory(const QString& name) {
         name == QStringLiteral("sv_lanonly") ||
         name == QStringLiteral("net_port") ||
         name.startsWith(QStringLiteral("sv_")))
-        return QStringLiteral("Configuracao de servidor IW4x");
+        return QStringLiteral("Parametro de servidor/engine (nao prova modo dedicado)");
     if (name.startsWith(QStringLiteral("party_")))
         return QStringLiteral("Configuracao de party/lobby");
     return {};
@@ -3440,6 +3545,7 @@ private:
         const QMap<QString, QString> ipToNick = parsedPlayers.byIp;
         const QSet<QString> ambiguousPlayerIps = parsedPlayers.ambiguousIps;
         const QMap<QString, QString> playerByEndpoint = parsedPlayers.byEndpoint;
+        const QSet<QString> ambiguousPartyEndpoints = parsedPlayers.ambiguousEndpoints;
         const QList<PartyPlayerInfo> partyPlayers = parsedPlayers.players;
         const QString packetHostIp = parsedPlayers.hostIp;
         const QString packetHostInternalIp = parsedPlayers.hostInternalIp;
@@ -3473,7 +3579,8 @@ private:
         }
 
         QMetaObject::invokeMethod(self, [self, remoteIp, remotePort, nick,
-                                         partyPlayers, packetHostIp, packetHostInternalIp,
+                                         partyPlayers, ambiguousPartyEndpoints,
+                                         packetHostIp, packetHostInternalIp,
                                          packetHostPort, packetHostInternalPort, packetLobbyId,
                                          partyPacketKind, advertisedPlayerCount,
                                          packetDecodedPlayerCount, combinedPlayerCount,
@@ -3531,7 +3638,7 @@ private:
                     ? player.externalPort : player.internalPort;
                 if (!playerIp.isEmpty() && playerIp != QLatin1String("0.0.0.0") &&
                     playerPort != 0)
-                    self->upsertRow(playerIp, QString::number(playerPort), player.name);
+                    self->upsertPartyPlayerRow(player, ambiguousPartyEndpoints);
             }
             if (!remoteIp.isEmpty() && remotePort != 0)
                 self->upsertRow(remoteIp, QString::number(remotePort), nick);
@@ -3558,19 +3665,43 @@ private:
                 report << QStringLiteral("Pacotes 0x?9 acumulados: %1").arg(pendingFollowUpPackets);
                 report << QStringLiteral("Idade do estado pendente (ms): %1").arg(pendingStateAgeMs);
                 report << QStringLiteral("Lobby ID: 0x%1").arg(packetLobbyId, 0, 16);
+                report << QStringLiteral("Status do roster: %1")
+                    .arg(partyPacketKind == 0x4
+                        ? QStringLiteral("COMPLETO (pacote 0x?4)")
+                        : (!pendingFirstHalfAvailable
+                            ? QStringLiteral("PARCIAL/NAO CONFIRMADO - ainda sem 0x?8; nenhum 0x?4 recebido")
+                            : QStringLiteral("MULTIPART - primeira metade 0x?8 presente; continuacoes acumuladas")));
+                report << QStringLiteral("Endpoints IP:porta ambiguos: %1")
+                              .arg(ambiguousPartyEndpoints.size());
                 report << QStringLiteral("");
-                report << QStringLiteral("Jogadores decodificados:");
+                report << QStringLiteral("Jogadores decodificados (identidade por SteamID):");
+                int playerNumber = 0;
                 for (const PartyPlayerInfo& player : partyPlayers) {
-                    const QString ip = !player.externalIp.isEmpty()
-                        ? player.externalIp : player.internalIp;
-                    const quint16 port = !player.externalIp.isEmpty()
-                        ? player.externalPort : player.internalPort;
-                    report << QStringLiteral("- %1 | %2:%3")
-                                  .arg(player.name, ip).arg(port);
+                    ++playerNumber;
+                    const QString external = player.externalIp.isEmpty()
+                        ? QStringLiteral("(ausente)")
+                        : QStringLiteral("%1:%2").arg(player.externalIp).arg(player.externalPort);
+                    const QString internal = player.internalIp.isEmpty()
+                        ? QStringLiteral("(ausente)")
+                        : QStringLiteral("%1:%2").arg(player.internalIp).arg(player.internalPort);
+                    const QString steam = player.steamId != 0
+                        ? QStringLiteral("0x%1").arg(player.steamId, 16, 16, QLatin1Char('0'))
+                        : QStringLiteral("(ausente)");
+                    const bool collision =
+                        (!player.externalIp.isEmpty() && player.externalPort != 0 &&
+                         ambiguousPartyEndpoints.contains(endpointKey(player.externalIp, player.externalPort))) ||
+                        (!player.internalIp.isEmpty() && player.internalPort != 0 &&
+                         ambiguousPartyEndpoints.contains(endpointKey(player.internalIp, player.internalPort)));
+                    report << QStringLiteral("[%1] %2 | slot=%3 | SteamID=%4 | externo=%5 | interno=%6%7")
+                        .arg(playerNumber).arg(player.name).arg(player.wirePlayerId)
+                        .arg(steam).arg(external).arg(internal)
+                        .arg(collision ? QStringLiteral(" | COLISAO IP:PORTA") : QString());
                 }
                 report << QStringLiteral("");
-                report << QStringLiteral("Observacao: PlayerCount e o byte bruto do cabecalho; compare com a lista combinada, especialmente no pacote 0x?9.");
-                report << QStringLiteral("Sem 0x?8, pacotes 0x?9 consecutivos agora sao acumulados por ate 10 segundos; a primeira metade continua marcada como ausente.");
+                report << QStringLiteral("Observacao: PlayerCount e o byte bruto do cabecalho; no 0x?9 ele nao e usado como quantidade de registros neste datagrama.");
+                report << QStringLiteral("Sem 0x?8/0x?4, a lista de 0x?9 e parcial/nao confirmada; os pacotes sao acumulados por ate 10 segundos.");
+                report << QStringLiteral("Jogadores continuam distintos pelo SteamID mesmo quando compartilham exatamente o mesmo endpoint publico.");
+                report << QStringLiteral("Um endpoint ambiguo nao e usado para associar automaticamente pacotes UDP a um unico nickname.");
                 self->lastPartyDiagnosticReport_ = report.join(QLatin1Char('\n'));
                 self->copyPartyDiagnosticButton_->setEnabled(true);
                 self->status_->setText(
@@ -3600,6 +3731,9 @@ private:
 
         int row = -1;
         for (int i = 0; i < table_->rowCount(); ++i) {
+            if (table_->item(i, 0) &&
+                table_->item(i, 0)->data(Qt::UserRole).toString().startsWith(QStringLiteral("steam:")))
+                continue;
             if (table_->item(i, 1) && table_->item(i, 2) &&
                 table_->item(i, 1)->text() == ip && table_->item(i, 2)->text() == port) {
                 row = i;
@@ -3643,7 +3777,67 @@ private:
                              .arg(table_->rowCount()).arg(stats_.size()));
     }
 
-    
+
+    void upsertPartyPlayerRow(const PartyPlayerInfo& player,
+                              const QSet<QString>& ambiguousEndpoints) {
+        const QString identityKey = player.steamId != 0
+            ? QStringLiteral("steam:%1").arg(player.steamId)
+            : QStringLiteral("party:%1|%2|%3|%4")
+                .arg(player.name, player.externalIp)
+                .arg(player.externalPort)
+                .arg(player.internalIp + QLatin1Char(':') + QString::number(player.internalPort));
+
+        const bool hasExternal =
+            !player.externalIp.isEmpty() && player.externalIp != QLatin1String("0.0.0.0") &&
+            player.externalPort != 0;
+        const bool hasInternal =
+            !player.internalIp.isEmpty() && player.internalIp != QLatin1String("0.0.0.0") &&
+            player.internalPort != 0;
+        const QString ip = hasExternal ? player.externalIp
+            : (hasInternal ? player.internalIp : QStringLiteral("—"));
+        const QString port = hasExternal ? QString::number(player.externalPort)
+            : (hasInternal ? QString::number(player.internalPort) : QStringLiteral("—"));
+        const bool hostKnown = !hostIp_.isEmpty() || !hostInternalIp_.isEmpty();
+        const bool endpointAmbiguous =
+            (hasExternal && ambiguousEndpoints.contains(endpointKey(player.externalIp, player.externalPort))) ||
+            (hasInternal && ambiguousEndpoints.contains(endpointKey(player.internalIp, player.internalPort)));
+
+        int row = -1;
+        for (int i = 0; i < table_->rowCount(); ++i) {
+            if (table_->item(i, 0) &&
+                table_->item(i, 0)->data(Qt::UserRole).toString() == identityKey) {
+                row = i;
+                break;
+            }
+        }
+
+        const bool sorting = table_->isSortingEnabled();
+        table_->setSortingEnabled(false);
+        if (row < 0) {
+            row = table_->rowCount();
+            table_->insertRow(row);
+        }
+        const QString values[] = {
+            player.name,
+            ip,
+            port,
+            !hostKnown ? QStringLiteral("—")
+                       : (player.isHost ? QStringLiteral("SIM") : QStringLiteral("NÃO"))
+        };
+        for (int column = 0; column < 4; ++column) {
+            if (!table_->item(row, column))
+                table_->setItem(row, column, new QTableWidgetItem());
+            table_->item(row, column)->setText(values[column]);
+        }
+        table_->item(row, 0)->setData(Qt::UserRole, identityKey);
+        table_->item(row, 0)->setData(Qt::UserRole + 1, player.isHost);
+        table_->item(row, 0)->setToolTip(endpointAmbiguous
+            ? QStringLiteral("SteamID distinto preservado. Este IP:porta e compartilhado/ambiguo; nao use o endpoint isoladamente para identificar o jogador.")
+            : QStringLiteral("Identidade da linha: SteamID quando disponivel."));
+        table_->setSortingEnabled(sorting);
+        filterRows();
+    }
+
     void refreshHostColumn() {
         for (int row = 0; row < table_->rowCount(); ++row) {
             if (!table_->item(row, 1))
@@ -3654,13 +3848,21 @@ private:
             const QString port = table_->item(row, 2)
                 ? table_->item(row, 2)->text() : QString();
             const bool hostKnown = !hostIp_.isEmpty() || !hostInternalIp_.isEmpty();
-            const bool isHost =
-                (ip == hostIp_ && (hostPort_ == 0 || port.toUShort() == hostPort_)) ||
-                (ip == hostInternalIp_ &&
-                 (hostInternalPort_ == 0 || port.toUShort() == hostInternalPort_));
-            table_->item(row, 3)->setText(!hostKnown ? QStringLiteral("—")
-                                                 : (isHost ? QStringLiteral("SIM")
-                                                           : QStringLiteral("NÃO")));
+            const QString identityKey = table_->item(row, 0)
+                ? table_->item(row, 0)->data(Qt::UserRole).toString() : QString();
+            if (identityKey.startsWith(QStringLiteral("steam:")) ||
+                identityKey.startsWith(QStringLiteral("party:"))) {
+                const bool playerIsHost = table_->item(row, 0)->data(Qt::UserRole + 1).toBool();
+                table_->item(row, 3)->setText(!hostKnown ? QStringLiteral("—")
+                    : (playerIsHost ? QStringLiteral("SIM") : QStringLiteral("NÃO")));
+            } else {
+                const bool isHost =
+                    (ip == hostIp_ && (hostPort_ == 0 || port.toUShort() == hostPort_)) ||
+                    (ip == hostInternalIp_ &&
+                     (hostInternalPort_ == 0 || port.toUShort() == hostInternalPort_));
+                table_->item(row, 3)->setText(!hostKnown ? QStringLiteral("—")
+                    : (isHost ? QStringLiteral("SIM") : QStringLiteral("NÃO")));
+            }
         }
     }
 
