@@ -1455,7 +1455,7 @@ private:
             nick = ipToNick.value(remoteIp);
 
         QMetaObject::invokeMethod(self, [self, remoteIp, remotePort, outgoing, time, nick,
-                                         ipToNick, partyPlayers, packetHostIp,
+                                         partyPlayers, packetHostIp,
                                          packetHostPort, packetLobbyId] {
             if (!self)
                 return;
