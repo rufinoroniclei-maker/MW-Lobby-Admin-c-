@@ -243,3 +243,12 @@ Force Host automático continua bloqueado. Nenhuma memória do processo é escri
 - Os self-tests verificam identificação sem diferenciar maiúsculas/minúsculas, rejeição de Intel/Wi-Fi/virtual e normalização do GUID `\\Device\\NPF_{...}` para comparação com `AdapterName` do Windows.
 
 Observação sobre a captura mais recente: o pacote `0x?9` anunciado com `PlayerCount=17` continha sete registros válidos, mas não havia primeira metade `0x?8` nem pacote completo `0x?4`; o roster permanece parcial/não confirmado. Quatro SteamIDs diferentes compartilham `216.58.199.78:28960`; a associação por esse endpoint permanece ambígua. A varredura Force Host continua apontando `com_statmon` no destino LEA e não fornece um perfil válido de Force Host.
+
+
+## Verificações adicionais Force Host x64 (2026-12-05)
+
+- O scan somente leitura agora procura também a assinatura pública de `g_lobbyData` usada pela referência Croella. Quando há uma única ocorrência, resolve o LEA RIP-relative e segue apenas os ponteiros `g_lobbyData -> PartyData -> session` com `ReadProcessMemory`.
+- A rotina lê somente o prefixo de 16 bytes de `SessionData` e um inteiro candidato em `SessionData + 0x22C`, offset derivado manualmente das estruturas publicadas pela Croella (`SessionStaticData`, `IWNetSessionStatus`, `XSESSION_INFO` e `SessionDynamicData`). O relatório o rotula explicitamente como candidato: um valor entre 0 e 18 é plausível, mas não valida sozinho o layout do binário Steam. Nenhuma chave de sessão ou conteúdo de `XSESSION_INFO` é despejado.
+- Para o hit de `Dvar_FindVar`, o relatório agora inclui até 96 bytes a partir do hit e as entradas `.pdata` imediatamente anterior e posterior, com seus limites, unwind e bytes iniciais. Isso permite verificar se o hit de 10 bytes é um fragmento/thunk ou falso positivo.
+- O relatório inspeciona também os destinos dos CALLs decodificados dentro de `PartyHost_Frame`: faixa `.pdata`, `UNWIND_INFO`, bytes iniciais e chamadas diretas decodificáveis de cada destino.
+- Tudo permanece estritamente somente leitura. Não chama `Dvar_FindVar`, não altera `publicSlots`, não escreve em DVARs, não injeta DLL e não instala detours. O Force Host automático segue bloqueado até a identidade/ABI de `Dvar_FindVar` e os layouts do alvo exato serem validados.
