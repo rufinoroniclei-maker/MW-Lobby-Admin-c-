@@ -25,6 +25,11 @@ Extraídos de payloads `partystate` (método MW2sa / RE pública).
 
 Qt 6 + Npcap SDK + CMake, x64. Execute como Administrador.
 
+## Licença
+
+O código-fonte original deste projeto é disponibilizado sob a licença **MIT**. Consulte o arquivo [LICENSE](LICENSE) para o texto completo e as permissões.
+
+A licença MIT deste repositório não substitui nem amplia as licenças de bibliotecas, SDKs ou ferramentas de terceiros. Componentes como Qt e Npcap permanecem sujeitos aos respectivos termos. Marcas, jogos, conteúdo e arquivos de Call of Duty / Modern Warfare pertencem aos respectivos titulares e não são licenciados por este arquivo.
 
 ## Development branch: player detection and safe host status
 
@@ -93,6 +98,7 @@ The application now has **Diagnosticar perfil legado**. It is read-only and repo
 - The 12-player split-packet regression now includes detailed decoded-name/count output on failure so any boundary mismatch is diagnosable from CI.
 - The 0x?9 follow-up parser now reads the raw PlayerCount byte at offset 21, matching MW2KT's constructor behavior; the 12-player regression checks this header field as well as the merged roster.
 - Starting a new capture clears the previous player-diagnostic report until the new lobby produces a valid partystate packet, preventing stale reports from being copied accidentally.
+
 ### Salas grandes e continuações múltiplas MW2
 
 - A lista pendente agora acumula registros únicos de cada datagrama `0x?9` sucessivo, deduplicando por SteamID contra a primeira metade `0x?8` e contra continuações anteriores.
@@ -100,7 +106,6 @@ The application now has **Diagnosticar perfil legado**. It is read-only and repo
 - O diagnóstico mostra comprimento do payload, offset inicial dos registros, bytes consumidos, bytes restantes e motivo exato do fim da leitura (`REGISTRO_INVALIDO`, `CAUDA_MENOR_QUE_73_BYTES`, `LIMITE_DE_18_REGISTROS` ou `FIM_EXATO_DO_PAYLOAD`).
 - O diagnóstico informa se a primeira metade `0x?8` está disponível, quantos registros vieram nela, quantos pacotes `0x?9` foram acumulados e a idade do estado pendente.
 - O self-test de 12 jogadores agora divide a continuação em dois datagramas `0x?9`, repetindo o jogador de fronteira e verificando a lista final com 12 SteamIDs únicos.
-
 
 ## Assinatura digital e reputação do executável
 
@@ -114,4 +119,3 @@ Para distribuição pública, o projeto ainda precisa de:
 A assinatura permite ao Windows exibir o editor verificado, mas não garante ausência imediata de alertas SmartScreen: arquivos e certificados novos precisam construir reputação. O SmartScreen avalia reputação do editor e do hash do arquivo. Consulte [SmartScreen para desenvolvedores](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation) e [opções de assinatura do Windows](https://learn.microsoft.com/windows/apps/package-and-deploy/code-signing-options).
 
 O Avast mantém revisão e whitelist próprias. Se um build for detectado incorretamente, envie o arquivo detectado e os dados da detecção pelo [formulário oficial de falso positivo](https://www.avast.com/en-us/submit-a-sample). O programa de whitelist da Avast tem critérios próprios e exclui hacks de jogos, cracks e keygens; portanto, a elegibilidade deste projeto precisa ser avaliada pela Avast, não pode ser garantida pelo desenvolvedor.
-
