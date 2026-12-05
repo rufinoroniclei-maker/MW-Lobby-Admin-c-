@@ -1319,10 +1319,11 @@ static bool runPartystateParserSelfTests(QString* failure) {
     const ParsedPlayers orphanSecond = extractPlayersMw2saStyle(
         reinterpret_cast<const u_char*>(orphanFollowTwo.constData()), orphanFollowTwo.size());
     if (orphanFirst.players.size() != 2 || orphanFirst.pendingFirstHalfAvailable ||
-        orphanFirst.pendingFollowUpPackets != 1 ||
+        orphanFirst.pendingFollowUpPackets != 1 || orphanFirst.pendingStateAgeMs < 0 ||
         orphanSecond.players.size() != 3 || orphanSecond.pendingFirstHalfAvailable ||
-        orphanSecond.pendingFirstHalfCount != 0 || orphanSecond.pendingFollowUpPackets != 2)
-        return failure ? (*failure = QStringLiteral("0x?9-only capture regression: continuations were not accumulated without a 0x?8 first half"), false) : false;
+        orphanSecond.pendingFirstHalfCount != 0 || orphanSecond.pendingFollowUpPackets != 2 ||
+        orphanSecond.pendingStateAgeMs < 0)
+        return failure ? (*failure = QStringLiteral("0x?9-only capture regression: continuations or pending age were not accumulated without a 0x?8 first half"), false) : false;
 
     // A valid name may exceed 32 characters while remaining inside the
     // protocol's bounded 64-byte name field.
