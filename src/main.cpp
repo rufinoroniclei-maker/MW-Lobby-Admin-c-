@@ -3602,6 +3602,72 @@ private:
         else
             lines << QStringLiteral("Dvar_FindVar: faixa nao consultada porque a assinatura nao e unica");
 
+        // Map every RIP-string candidate to its unique PE/.pdata owner. This
+        // identifies which bounded code functions reference the lobby DVARs,
+        // without guessing a function name or treating byte hits as calls.
+        QMap<uintptr_t, const X64RuntimeFunctionRange*> ownerRanges;
+        QMap<uintptr_t, QStringList> labelsByOwner;
+        QMap<uintptr_t, QSet<QString>> uniqueTargetsByOwner;
+        int referencesWithoutUniqueOwner = 0;
+        for (const RipStringReference& ref : references) {
+            const X64RuntimeFunctionRange* owner =
+                findX64RuntimeFunctionRange(runtimeFunctionRanges, ref.instructionVa);
+            if (!owner) {
+                ++referencesWithoutUniqueOwner;
+                continue;
+            }
+            ownerRanges.insert(owner->beginVa, owner);
+            QStringList& labels = labelsByOwner[owner->beginVa];
+            if (!labels.contains(ref.label))
+                labels.append(ref.label);
+            uniqueTargetsByOwner[owner->beginVa].insert(
+                QStringLiteral("%1|0x%2").arg(ref.label).arg(ref.targetVa, 0, 16));
+        }
+
+        lines << QStringLiteral("");
+        lines << QStringLiteral("FUNCOES .pdata QUE CONTEM REFERENCIAS RIP AOS NOMES/DVARS:");
+        lines << QStringLiteral("Funcoes com faixa .pdata unica: %1 | referencias sem faixa unica: %2")
+                     .arg(ownerRanges.size()).arg(referencesWithoutUniqueOwner);
+        if (ownerRanges.isEmpty()) {
+            lines << QStringLiteral("(nenhuma referencia RIP foi associada a uma funcao .pdata unica)");
+        } else {
+            for (auto it = ownerRanges.constBegin(); it != ownerRanges.constEnd(); ++it) {
+                const X64RuntimeFunctionRange* range = it.value();
+                if (!range)
+                    continue;
+                const uintptr_t beginRva = range->beginVa - module.base;
+                const uintptr_t endRva = range->endVa - module.base;
+                const size_t functionSize =
+                    static_cast<size_t>(range->endVa - range->beginVa);
+                QStringList labels = labelsByOwner.value(it.key());
+                labels.sort();
+                lines << QStringLiteral("Funcao: inicio=0x%1 (RVA +0x%2), fim=0x%3 (RVA +0x%4), tamanho=0x%5, unwindRVA=+0x%6")
+                             .arg(range->beginVa, 0, 16)
+                             .arg(beginRva, 0, 16)
+                             .arg(range->endVa, 0, 16)
+                             .arg(endRva, 0, 16)
+                             .arg(functionSize, 0, 16)
+                             .arg(range->unwindInfoRva, 0, 16);
+                lines << QStringLiteral("  strings/DVARs distintos: %1 | destinos RIP distintos: %2 | nomes=%3")
+                             .arg(labels.size())
+                             .arg(uniqueTargetsByOwner.value(it.key()).size())
+                             .arg(labels.join(QStringLiteral(", ")));
+                const X64UnwindInfoSummary unwind =
+                    inspectX64UnwindInfo(pid, module, *range);
+                lines << QStringLiteral("  UNWIND_INFO: legivel=%1 | coerente=%2 | version=%3 | flags=0x%4 | prologSize=0x%5 | codeCount=%6 | verificacao=%7")
+                             .arg(unwind.readable ? QStringLiteral("sim") : QStringLiteral("nao"))
+                             .arg(unwind.structurallyValid ? QStringLiteral("sim") : QStringLiteral("NAO"))
+                             .arg(unwind.version)
+                             .arg(unwind.flags, 0, 16)
+                             .arg(unwind.prologSize, 0, 16)
+                             .arg(unwind.codeCount)
+                             .arg(unwind.issue);
+                lines << QStringLiteral("  bytes iniciais: %1")
+                             .arg(remoteMemoryPreview(pid, range->beginVa,
+                                 (std::min)(functionSize, static_cast<size_t>(96))));
+            }
+        }
+
         lines << QStringLiteral("");
         lines << QStringLiteral("CHAMADAS E REFERENCIAS DENTRO DA FAIXA PartyHost_Frame:");
         if (!partyHostRange) {
