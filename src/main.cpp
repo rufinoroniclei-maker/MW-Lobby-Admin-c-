@@ -1795,7 +1795,15 @@ private:
             for (const auto& g : globals) {
                 uintptr_t pointed = 0;
                 QString extra;
-                if (readProcessPointer(pid, g.globalVa, &pointed) && pointed)
+                bool pointerRead = false;
+                if (is64) {
+                    pointerRead = readProcessPointer(pid, g.globalVa, &pointed);
+                } else {
+                    quint32 pointer32 = 0;
+                    pointerRead = readProcessUInt32(pid, g.globalVa, &pointer32);
+                    pointed = pointer32;
+                }
+                if (pointerRead && pointed)
                     extra = QStringLiteral(" -> *0x%1").arg(pointed, 0, 16);
                 lines << QStringLiteral("0x%1%2").arg(g.globalVa, 0, 16).arg(extra);
             }
