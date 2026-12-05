@@ -64,7 +64,16 @@ QString ipv4String(const u_char* p) {
 }
 
 bool isTargetPort(quint16 p) {
-    return p == 28960 || (p >= 27014 && p <= 27016);
+    // MW2: 28960 padrão (pode subir alguns números)
+    // MW3: 3074 padrão (pode subir alguns números)
+    // Steam auth/relay comum: 27014-27016
+    if (p >= 28960 && p <= 29050)
+        return true;
+    if (p >= 3074 && p <= 3200)
+        return true;
+    if (p >= 27014 && p <= 27016)
+        return true;
+    return false;
 }
 
 QString quoteForNetsh(const QString& s) {
@@ -91,26 +100,64 @@ QString stripColorCodes(const QString& name) {
 }
 
 bool isPlausibleNick(const QString& s) {
-    if (s.size() < 1 || s.size() > 32)
+    if (s.size() < 2 || s.size() > 24)
         return false;
-    // precisa ter pelo menos um alfanumérico
-    bool hasAlphaNum = false;
-    for (const QChar& c : s) {
-        if (c.isLetterOrNumber()) {
-            hasAlphaNum = true;
-            break;
-        }
+
+    static const QStringList kBlocked = {
+        QStringLiteral("disconnect"), QStringLiteral("connect"),
+        QStringLiteral("partystate"), QStringLiteral("memberjoin"),
+        QStringLiteral("endlobby"), QStringLiteral("notpresent"),
+        QStringLiteral("host"), QStringLiteral("go"),
+        QStringLiteral("true"), QStringLiteral("false"),
+        QStringLiteral("steam"), QStringLiteral("xuid"),
+        QStringLiteral("party"), QStringLiteral("lobby"),
+        QStringLiteral("server"), QStringLiteral("client"),
+        QStringLiteral("error"), QStringLiteral("timeout"),
+    };
+    const QString low = s.toLower();
+    for (const QString& b : kBlocked) {
+        if (low == b || low.contains(b))
+            return false;
     }
-    if (!hasAlphaNum)
-        return false;
-    // rejeita lixo binário óbvio
+
+    int letters = 0, digits = 0, hexish = 0, spaces = 0, other = 0;
     for (const QChar& c : s) {
         const ushort u = c.unicode();
-        if (u < 0x20 && u != 0)
+        if (u < 0x20 || u == 0x7f)
             return false;
-        if (u == 0x7f)
-            return false;
+        if (c.isLetter()) {
+            ++letters;
+            const QChar l = c.toLower();
+            if ((l >= QLatin1Char('a') && l <= QLatin1Char('f')))
+                ++hexish;
+        } else if (c.isDigit()) {
+            ++digits;
+            ++hexish;
+        } else if (c.isSpace()) {
+            ++spaces;
+        } else if (c == QLatin1Char('_') || c == QLatin1Char('-') ||
+                   c == QLatin1Char('.') || c == QLatin1Char('['') ||
+                   c == QLatin1Char(']')) {
+            // ok em gamertag
+        } else {
+            ++other;
+        }
     }
+
+    // precisa de letras de verdade (não só hex)
+    if (letters < 2)
+        return false;
+    // rejeita dumps tipo "b4f7225c5c227fa0" ou "ng b4f7 40326"
+    if (digits + hexish > letters * 2 && digits >= 4)
+        return false;
+    if (spaces >= 3)
+        return false;
+    if (other > 3)
+        return false;
+    // muito numérico
+    if (digits > letters && digits >= 6)
+        return false;
+
     return true;
 }
 
@@ -144,22 +191,17 @@ std::optional<QString> readCString(const u_char* data, int len, int offset, int 
 // [id:1][pad:3][name\0]
 // Também aceita nomes null-terminated "soltos" em payloads que já passaram
 // pelo filtro de porta do jogo (heurística usada por tools externos).
+bool looksLikePartyPayload(const u_char* payload, int payloadLen);
+
 QStringList extractNicksFromPayload(const u_char* payload, int payloadLen) {
     QStringList found;
-    if (!payload || payloadLen < 4)
+    if (!payload || payloadLen < 8)
         return found;
 
     QSet<QString> unique;
-
     auto consider = [&](const QString& raw) {
-        const QString s = stripColorCodes(raw);
+        const QString s = stripColorCodes(raw).trimmed();
         if (!isPlausibleNick(s))
-            return;
-        // rejeita strings que são claramente protocolo
-        const QString low = s.toLower();
-        if (low.contains("partystate") || low.contains("memberjoin") ||
-            low.startsWith("steam_") || low == "host" || low == "go" ||
-            low == "notpresent" || low == "endlobby")
             return;
         if (!unique.contains(s)) {
             unique.insert(s);
@@ -167,44 +209,53 @@ QStringList extractNicksFromPayload(const u_char* payload, int payloadLen) {
         }
     };
 
-    // A) Varredura de C-strings (UTF-8 / Latin1)
-    for (int i = 0; i < payloadLen; ++i) {
-        // começa em byte imprimível
-        if (payload[i] < 0x20 || payload[i] >= 0x7f)
-            continue;
-        int end = i;
-        while (end < payloadLen && end - i < 32 &&
-               payload[end] >= 0x20 && payload[end] < 0x7f)
-            ++end;
-        // precisa terminar em null ou fim de trecho "nome-like"
-        const bool nullTerm = (end < payloadLen && payload[end] == 0);
-        const int n = end - i;
-        if (n >= 2 && n <= 32 && nullTerm) {
-            QString s = QString::fromUtf8(reinterpret_cast<const char*>(payload + i), n);
-            if (s.contains(QChar::ReplacementCharacter))
-                s = QString::fromLatin1(reinterpret_cast<const char*>(payload + i), n);
-            consider(s);
-        }
-        // estrutura AlicanC: [id][3 pad][name\0] — tenta name em i+4 se i parece id
-        if (i + 6 < payloadLen && payload[i] <= 20) {
-            auto name = readCString(payload, payloadLen, i + 4, 32);
-            if (name)
-                consider(*name);
-        }
-    }
+    // Só tenta em candidatos a party / OOB (reduz lixo de relay)
+    bool partyish = looksLikePartyPayload(payload, payloadLen);
+    if (!partyish && payloadLen < 24)
+        return found;
 
-    // B) Após marcador OOB FF FF FF FF + texto
+    // 1) OOB: FF FF FF FF + comando ASCII
     if (payloadLen >= 8 &&
-        payload[0] == 0xFF && payload[1] == 0xFF &&
-        payload[2] == 0xFF && payload[3] == 0xFF) {
-        for (int i = 4; i < payloadLen; ++i) {
-            auto name = readCString(payload, payloadLen, i, 32);
-            if (name)
+        payload[0]==0xFF && payload[1]==0xFF &&
+        payload[2]==0xFF && payload[3]==0xFF) {
+        // pula comando até espaço/null, depois procura nomes
+        int i = 4;
+        while (i < payloadLen && payload[i] != 0 && payload[i] != ' ' && i < 64)
+            ++i;
+        while (i < payloadLen) {
+            while (i < payloadLen && (payload[i] < 0x20 || payload[i] >= 0x7f))
+                ++i;
+            auto name = readCString(payload, payloadLen, i, 24);
+            if (name) {
                 consider(*name);
+                i += name->toUtf8().size() + 1;
+            } else {
+                ++i;
+            }
         }
     }
 
-    while (found.size() > 12)
+    // 2) Estrutura estilo AlicanC: [id<=18][3 bytes][name\0]
+    if (partyish || payloadLen >= 40) {
+        for (int i = 0; i + 8 < payloadLen; ++i) {
+            if (payload[i] > 18)
+                continue;
+            // os 3 bytes seguintes não precisam ser zero, mas o nome deve ser C-string limpa
+            if (payload[i + 4] < 0x20 || payload[i + 4] >= 0x7f)
+                continue;
+            auto name = readCString(payload, payloadLen, i + 4, 24);
+            if (!name)
+                continue;
+            // após o nome, frequentemente steamID (8 bytes) — se couber, boa sinal
+            const int after = i + 4 + name->toUtf8().size() + 1;
+            consider(*name);
+            if (found.size() >= 18)
+                break;
+            i = after;
+        }
+    }
+
+    while (found.size() > 18)
         found.removeLast();
     return found;
 }
@@ -610,11 +661,11 @@ public:
         row1->addWidget(new QLabel("Valor:"));
         forceValueSpin_ = new QSpinBox();
         forceValueSpin_->setRange(0, 255);
-        forceValueSpin_->setValue(1);
+        forceValueSpin_->setValue(1); // 1 = host on na maioria dos flags/dvars
         forceValueSpin_->setMaximumWidth(70);
         row1->addWidget(forceValueSpin_);
         usePointerPlus12_ = new QCheckBox("ptr+12");
-        usePointerPlus12_->setChecked(true);
+        usePointerPlus12_->setChecked(false); // 64-bit: global dvar* (desmarque ptr+12)
         row1->addWidget(usePointerPlus12_);
         row1->addStretch();
         fhOuter->addLayout(row1);
@@ -634,7 +685,7 @@ public:
         forceHostButton_ = new QPushButton("Ativar Force Host");
         forceHostButton_->setCheckable(true);
         row3->addWidget(forceHostButton_);
-        forceHostStatus_ = new QLabel("Inativo");
+        forceHostStatus_ = new QLabel("Inativo | 64-bit: desmarque ptr+12 e Valor=1 após o scan");
         row3->addWidget(forceHostStatus_, 1);
         fhOuter->addLayout(row3);
         layout->addWidget(fhBox);
@@ -752,7 +803,7 @@ private:
         }
 
         bpf_program filter{};
-        const char* expression = "udp and (port 28960 or portrange 27014-27016)";
+        const char* expression = "udp and (portrange 28960-29050 or portrange 3074-3200 or portrange 27014-27016)";
         if (pcap_compile(captureHandle_, &filter, expression, 1, PCAP_NETMASK_UNKNOWN) == 0) {
             pcap_setfilter(captureHandle_, &filter);
             pcap_freecode(&filter);
@@ -762,7 +813,7 @@ private:
         startButton_->setEnabled(false);
         stopButton_->setEnabled(true);
         adapters_->setEnabled(false);
-        status_->setText("Capturando... nicks via partystate quando disponíveis.");
+        status_->setText("Capturando MW2 (28960+) e MW3 (3074+)...");
 
         QPointer<MainWindow> self(this);
         captureThread_ = std::thread([this, self] {
@@ -844,9 +895,11 @@ private:
 
         if (udpPayloadLen >= 8) {
             const u_char* payload = packet + udpPayloadOffset;
-            const QStringList nicks = extractNicksFromPayload(payload, udpPayloadLen);
-            if (!nicks.isEmpty())
-                extractedNick = nicks.first();
+            if (looksLikePartyPayload(payload, udpPayloadLen) || udpPayloadLen >= 64) {
+                const QStringList nicks = extractNicksFromPayload(payload, udpPayloadLen);
+                if (!nicks.isEmpty())
+                    extractedNick = nicks.first();
+            }
         }
 
         const QString port = QString::number(remotePort);
@@ -1199,17 +1252,31 @@ private:
                 const DWORD pid = findProcessId(nameCopy);
                 if (pid != 0) {
                     if (usePlus12) {
+                        // Party pointer clássico
                         if (is64) {
                             quint64 hostPtr = 0;
-                            if (readProcessUInt64(pid, addrCopy, &hostPtr) && hostPtr != 0)
+                            if (readProcessUInt64(pid, addrCopy, &hostPtr) && hostPtr > 0x10000) {
                                 writeProcessUInt32(pid, static_cast<uintptr_t>(hostPtr) + 12, value);
+                                writeProcessUInt32(pid, static_cast<uintptr_t>(hostPtr) + 0x10, value);
+                            }
                         } else {
                             quint32 hostPtr = 0;
                             if (readProcessUInt32(pid, addrCopy, &hostPtr) && hostPtr != 0)
                                 writeProcessUInt32(pid, static_cast<uintptr_t>(hostPtr) + 12, value);
                         }
                     } else {
-                        writeProcessUInt32(pid, addrCopy, value);
+                        // Global de dvar*: lê ponteiro e grava current em offsets comuns
+                        if (is64) {
+                            quint64 dvarPtr = 0;
+                            if (readProcessUInt64(pid, addrCopy, &dvarPtr) && dvarPtr > 0x10000) {
+                                writeProcessUInt32(pid, static_cast<uintptr_t>(dvarPtr) + 0x20, value);
+                                writeProcessUInt32(pid, static_cast<uintptr_t>(dvarPtr) + 0x28, value);
+                            } else {
+                                writeProcessUInt32(pid, addrCopy, value);
+                            }
+                        } else {
+                            writeProcessUInt32(pid, addrCopy, value);
+                        }
                     }
                 }
                 for (int i = 0; i < 10 && forceHostRunning_; ++i)
