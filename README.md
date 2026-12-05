@@ -338,3 +338,25 @@ O relatorio reune:
 Os avisos de campo nao sao mascarados como aprovacao: sem Npcap, sem interface Realtek ou sem trafego partystate atual, o relatorio indica explicitamente o que falta. O botao de Force Host automatico permanece desabilitado; o relatorio nao injeta DLL, nao instala hooks e nao escreve na memoria do jogo.
 
 A bateria automatizada `--self-test` continua sendo executada pelo pipeline Windows antes de publicar o ZIP. O relatorio em tempo de execucao complementa esses testes com a identidade e as evidencias do executavel aberto no computador do usuario; nao substitui a comparacao com uma captura real nem comprova que o matchmaking elegeu este computador como host.
+
+## Analise x64 completa para pesquisa de NAT / Force Host
+
+A triagem x64 agora usa **Capstone 5.0.9** como disassembler completo, fixado no commit upstream `022575848782a4801fd150fdbc927effcbca0864`. Somente o backend x86 do Capstone e compilado, e a biblioteca e vinculada estaticamente. A licenca BSD do Capstone esta em `third_party/CAPSTONE-LICENSE.txt`.
+
+O relatorio completo decodifica as faixas de funcao delimitadas pela tabela PE `.pdata` para:
+- `PartyHost_Frame` candidato (`+0x10FE70`);
+- `+0x23CA40`;
+- `+0x10A740`;
+- `+0x292600`.
+
+Para cada funcao, o Capstone informa a quantidade de instrucoes e bytes realmente decodificados, CALLs diretos/indiretos, branches e operandos RIP-relative. As instrucoes relevantes incluem os destinos de chamadas, slots indiretos e nomes de DVARs quando o destino coincide com uma string conhecida. O decodificador conservador anterior permanece como verificacao independente.
+
+A triagem tambem pesquisa `bandwidthtest_enable` e `party_autoTeams`, citados pela referencia publica Scoudcorp/Ultimate. Esses nomes e estados sao candidatos documentais; sua presenca nao prova DVAR ativo, efeito na eleicao ou compatibilidade com o executavel Steam x64.
+
+### Criterio de compatibilidade NAT
+
+A referencia Scoudcorp/Ultimate e configurada como Win32/x86 e usa estruturas/endereco absolutos de outra build. Sua rotina de Force Host altera `party_connectTimeout`, `bandwidthtest_enable`, `party_autoTeams`, `party_maxTeamDiff`, `requireOpenNat`, um indicador interno de qualidade do host e um estado de NAT. A referencia MW2 Lobby Tools anterior usa valor oposto para `requireOpenNat`. Essa divergencia e explicitada no relatorio; nenhum desses enderecos ou valores e transplantado para o Steam x64.
+
+Os botoes de preset de console foram renomeados como **legados/experimentais**. Eles apenas copiam texto e nao aplicam configuracoes. Force Host automatico continua desabilitado: nao ha escrita de memoria, injecao de DLL, detour ou alteracao automatica do matchmaking.
+
+O pipeline Windows executa os novos testes Capstone dentro de `--self-test`: decodificacao integral dos 81 bytes da amostra real de `PartyHost_Frame`, tres CALLs diretos e resolucao de uma referencia RIP-relative rotulada como `requireOpenNat`.
