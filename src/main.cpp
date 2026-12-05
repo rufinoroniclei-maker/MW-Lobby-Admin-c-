@@ -1125,6 +1125,47 @@ static bool runPartystateParserSelfTests(QString* failure) {
     if (full.players.size() != 1 || full.lobbyId != lobbyId + 1)
         return failure ? (*failure = QStringLiteral("MW2 partystate 0x?4 complete packet failed"), false) : false;
 
+    // Regression: a 12-player lobby split over 0x?8 + 0x?9 packets.
+    // The first 0x?9 record repeats the final 0x?8 player and must be deduped.
+    extractPlayersMw2saStyle(nullptr, 0, true);
+    const QByteArray manyHostInternal = QByteArray::fromHex("C0A80014");
+    const QByteArray manyHostExternal = QByteArray::fromHex("C6336414");
+    QByteArray firstTen = makeSyntheticPartystate(
+        0x8, 0x04, lobbyId + 2, manyHostInternal, manyHostExternal,
+        28960, 31014, 12);
+    auto appendManyPlayer = [&](QByteArray& packet, int index,
+                                bool followUpPackage, bool shortened) {
+        QByteArray internalIp = QByteArray::fromHex("C0A80014");
+        QByteArray externalIp = QByteArray::fromHex("C6336414");
+        internalIp[3] = char(20 + index);
+        externalIp[3] = char(20 + index);
+        const QString name = QStringLiteral("RoomPlayer%1").arg(index, 2, 10, QLatin1Char('0'));
+        packet.append(makeSyntheticPlayer(
+            static_cast<quint8>(index), name, 3000 + static_cast<quint64>(index),
+            internalIp, externalIp, static_cast<quint16>(28960 + index),
+            static_cast<quint16>(31014 + index), followUpPackage, shortened));
+    };
+    for (int i = 0; i < 10; ++i)
+        appendManyPlayer(firstTen, i, false, i == 0 || (i % 4) == 0);
+
+    const ParsedPlayers tenParsed = extractPlayersMw2saStyle(
+        reinterpret_cast<const u_char*>(firstTen.constData()), firstTen.size());
+    if (tenParsed.players.size() != 10 || tenParsed.advertisedPlayerCount != 12 ||
+        tenParsed.packetDecodedPlayerCount != 10)
+        return failure ? (*failure = QStringLiteral("12-player regression: first 0x?8 half did not decode 10 advertised members"), false) : false;
+
+    QByteArray lastTwo = makeSyntheticPartystate(0x9, 0, 0, {}, {}, 0, 0, 3);
+    appendManyPlayer(lastTwo, 9, true, false); // overlap with last record of first half
+    appendManyPlayer(lastTwo, 10, true, true);
+    appendManyPlayer(lastTwo, 11, true, false);
+    const ParsedPlayers allTwelve = extractPlayersMw2saStyle(
+        reinterpret_cast<const u_char*>(lastTwo.constData()), lastTwo.size());
+    if (allTwelve.players.size() != 12 || allTwelve.combinedPlayerCount != 12 ||
+        allTwelve.advertisedPlayerCount != 3 ||
+        allTwelve.packetDecodedPlayerCount != 3 ||
+        !allTwelve.byEndpoint.contains(endpointKey(QStringLiteral("198.51.100.31"), 31025)))
+        return failure ? (*failure = QStringLiteral("12-player regression: 0x?9 overlap merge failed to produce all 12 unique players"), false) : false;
+
     if (failure)
         failure->clear();
     return true;
