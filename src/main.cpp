@@ -1175,8 +1175,21 @@ static bool runPartystateParserSelfTests(QString* failure) {
     if (allTwelve.players.size() != 12 || allTwelve.combinedPlayerCount != 12 ||
         allTwelve.advertisedPlayerCount != 3 ||
         allTwelve.packetDecodedPlayerCount != 3 ||
-        !allTwelve.byEndpoint.contains(endpointKey(QStringLiteral("198.51.100.31"), 31025)))
-        return failure ? (*failure = QStringLiteral("12-player regression: 0x?9 overlap merge failed to produce all 12 unique players"), false) : false;
+        !allTwelve.byEndpoint.contains(endpointKey(QStringLiteral("198.51.100.31"), 31025))) {
+        QStringList decodedNames;
+        for (const PartyPlayerInfo& player : allTwelve.players)
+            decodedNames << player.name;
+        const QString details = QStringLiteral(
+            "12-player regression: list=%1 combined=%2 header=%3 packet=%4 endpointLast=%5 names=[%6]")
+            .arg(allTwelve.players.size())
+            .arg(allTwelve.combinedPlayerCount)
+            .arg(allTwelve.advertisedPlayerCount)
+            .arg(allTwelve.packetDecodedPlayerCount)
+            .arg(allTwelve.byEndpoint.contains(endpointKey(QStringLiteral("198.51.100.31"), 31025))
+                     ? QStringLiteral("yes") : QStringLiteral("no"))
+            .arg(decodedNames.join(QStringLiteral(", ")));
+        return failure ? (*failure = details, false) : false;
+    }
 
     // A valid name may exceed 32 characters while remaining inside the
     // protocol's bounded 64-byte name field.
