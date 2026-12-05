@@ -4936,8 +4936,10 @@ private:
         const auto references = scanModuleForRipStringReferences(
             pid, module, stringHits, 512);
         QMap<uintptr_t, QString> knownStringLabels;
-        for (const RipStringReference& reference : references)
-            knownStringLabels.insert(reference.targetVa, reference.label);
+        for (auto it = stringHits.constBegin(); it != stringHits.constEnd(); ++it) {
+            for (const uintptr_t address : it.value())
+                knownStringLabels.insert(address, it.key());
+        }
 
         // Signatures published by the community IW4 MP x64 controller source.
         // They are candidates only until match counts and the target build are checked.
