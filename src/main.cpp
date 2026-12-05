@@ -308,7 +308,9 @@ struct PartyPlayerInfo {
 
 struct PartySnapshot {
     QString hostIp;
+    QString hostInternalIp;
     quint16 hostPort = 0;
+    quint16 hostInternalPort = 0;
     int playerCount = 0;
     quint8 packetKind = 0;
     quint64 lobbyId = 0;
@@ -327,17 +329,15 @@ static bool parseOnePartyPlayer(const u_char* p, int len, int& off,
     if (!p || !out || off < 0 || off + 5 >= len)
         return false;
     const int start = off;
-    if (p[start] > 18)
-        return false;
     const int nameStart = start + 4;
     int nameEnd = nameStart;
     while (nameEnd < len && nameEnd - nameStart <= 64 && p[nameEnd] != 0)
         ++nameEnd;
-    if (nameEnd >= len || nameEnd - nameStart < 1 || nameEnd - nameStart > 64)
+    if (nameEnd >= len || nameEnd == nameStart || nameEnd - nameStart > 64)
         return false;
 
-    QString name = QString::fromUtf8(reinterpret_cast<const char*>(p + nameStart),
-                                     nameEnd - nameStart);
+    const int nameBytes = nameEnd - nameStart;
+    QString name = QString::fromUtf8(reinterpret_cast<const char*>(p + nameStart), nameBytes);
     static const QRegularExpression colorCodes(QStringLiteral("\\^[0-9]"));
     name.replace(colorCodes, QString());
     name = name.trimmed();
@@ -348,33 +348,30 @@ static bool parseOnePartyPlayer(const u_char* p, int len, int& off,
             return false;
     }
 
-    const int afterName = nameEnd + 1;
-    const int steamOffset = afterName + 4;
-    const int internalIpOffset = afterName + 12;
-    const int externalIpOffset = afterName + 16;
-    const int internalPortOffset = afterName + 20;
-    const int externalPortOffset = afterName + 22;
-    const int partyIdOffset = afterName + 48;
-    const int levelOffset = afterName + 56 + (followUp ? 4 : (shortened ? 3 : 4));
+    // Offsets from MW2KT PckPartystatePlayer.
+    const int playerNameOffset = 4 + nameBytes + 1;
+    const int steamOffset = start + playerNameOffset + 4;
+    const int internalIpOffset = start + playerNameOffset + 12;
+    const int externalIpOffset = start + playerNameOffset + 16;
+    const int internalPortOffset = start + playerNameOffset + 20;
+    const int externalPortOffset = start + playerNameOffset + 22;
+    const int partyIdOffset = start + playerNameOffset + 48;
+    const int levelOffset = start + playerNameOffset + 56 +
+                            (followUp ? 4 : (shortened ? 3 : 4));
     if (levelOffset + 2 > len || partyIdOffset + 8 > len ||
         externalPortOffset + 2 > len)
         return false;
 
     quint64 steamId = 0;
-    quint64 partyId = 0;
     quint16 internalPort = 0;
     quint16 externalPort = 0;
     memcpy(&steamId, p + steamOffset, sizeof(steamId));
-    memcpy(&partyId, p + partyIdOffset, sizeof(partyId));
     memcpy(&internalPort, p + internalPortOffset, sizeof(internalPort));
     memcpy(&externalPort, p + externalPortOffset, sizeof(externalPort));
 
     const QString internalIp = ipFromBytes(p + internalIpOffset);
     const QString externalIp = ipFromBytes(p + externalIpOffset);
-    if (steamId == 0 || externalIp == QLatin1String("0.0.0.0"))
-        return false;
-
-    const int playerLength = (shortened ? 73 : 74) + (nameEnd - nameStart) + 1;
+    const int playerLength = (shortened ? 73 : 74) + nameBytes + 1;
     if (start + playerLength > len)
         return false;
 
@@ -386,7 +383,6 @@ static bool parseOnePartyPlayer(const u_char* p, int len, int& off,
     out->externalPort = externalPort;
     out->isHost = !hostIp.isEmpty() && externalIp == hostIp;
     off = start + playerLength;
-    Q_UNUSED(partyId);
     return true;
 }
 
@@ -396,7 +392,7 @@ static bool parsePartystatePayload(const u_char* payload, int payloadLen,
     if (!payload || !snap || payloadLen < 22)
         return false;
 
-    // MW2KT: FF FF FF FF 30 "partystate" 00, seguido do header binario.
+    // MW2KT PckPartystate: UDP payload begins FF FF FF FF 30 "partystate" 00.
     static const char marker[] = "partystate";
     if (payload[0] != 0xFF || payload[1] != 0xFF ||
         payload[2] != 0xFF || payload[3] != 0xFF ||
@@ -405,28 +401,37 @@ static bool parsePartystatePayload(const u_char* payload, int payloadLen,
         return false;
 
     const quint8 packetType = payload[20];
-    const quint8 kind = packetType & 0x0F;
-    if (packetType == 0x39 || (kind != 0x4 && kind != 0x8 && kind != 0x9))
+    const quint8 packetKind = packetType & 0x0F;
+    if (packetType == 0x39 ||
+        (packetKind != 0x4 && packetKind != 0x8 && packetKind != 0x9))
         return false;
 
-    snap->packetKind = kind;
-    const bool followUp = kind == 0x9;
+    snap->packetKind = packetKind;
+    const bool followUp = packetKind == 0x9;
     int pos = followUp ? 22 : 130;
-    if (pos >= payloadLen)
-        return false;
 
     if (!followUp) {
+        // MW2KT offsets: PlayerCount 21, ValidationByte 46, LobbyID 47,
+        // Host internal/external IP 55/59 and ports 63/65.
         if (payloadLen < 67)
             return false;
+        const quint8 validationKind = payload[46] & 0x0F;
+        if (validationKind != 0x4 && validationKind != 0x0C)
+            return false;
+
         snap->playerCount = payload[21];
         memcpy(&snap->lobbyId, payload + 47, sizeof(snap->lobbyId));
+        snap->hostInternalIp = ipFromBytes(payload + 55);
         snap->hostIp = ipFromBytes(payload + 59);
+        memcpy(&snap->hostInternalPort, payload + 63, sizeof(snap->hostInternalPort));
         memcpy(&snap->hostPort, payload + 65, sizeof(snap->hostPort));
     }
 
+    if (pos >= payloadLen)
+        return false;
     QList<PartyPlayerInfo> players;
     int playerIndex = 0;
-    while (pos + 73 <= payloadLen && playerIndex < 18) {
+    while (payloadLen - pos >= 73 && playerIndex < 18) {
         const bool shortened = followUp
             ? (playerIndex == 1 || (((playerIndex - 1) % 4) == 0))
             : (playerIndex == 0 || ((playerIndex % 4) == 0));
@@ -451,6 +456,8 @@ static bool parsePartystatePayload(const u_char* payload, int payloadLen,
 
 struct ParsedPlayers {
     QMap<QString, QString> byIp;
+    QSet<QString> ambiguousIps;
+    QMap<QString, QString> byEndpoint;
     QList<PartyPlayerInfo> players;
     QString hostIp;
     quint16 hostPort = 0;
