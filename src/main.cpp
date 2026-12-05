@@ -57,6 +57,14 @@ struct EndpointStats {
     QString nick;
 };
 
+bool ensureNpcapRuntime() {
+    HMODULE wpcap = LoadLibraryW(L"wpcap.dll");
+    if (!wpcap)
+        return false;
+    FreeLibrary(wpcap);
+    return true;
+}
+
 QString ipv4String(const u_char* p) {
     char buf[INET_ADDRSTRLEN]{};
     if (!inet_ntop(AF_INET, p, buf, sizeof(buf)))
@@ -1180,6 +1188,12 @@ private:
 
     void loadAdapters() {
         adapters_->clear();
+        if (!ensureNpcapRuntime()) {
+            status_->setText(QStringLiteral("Npcap nao instalado: instale o runtime para capturar."));
+            startButton_->setEnabled(false);
+            return;
+        }
+        startButton_->setEnabled(true);
         char errbuf[PCAP_ERRBUF_SIZE]{};
         pcap_if_t* all = nullptr;
         if (pcap_findalldevs(&all, errbuf) == -1) {
@@ -1198,6 +1212,11 @@ private:
     void startCapture() {
         if (running_)
             return;
+        if (!ensureNpcapRuntime()) {
+            QMessageBox::warning(this, QStringLiteral("Npcap"),
+                QStringLiteral("O runtime wpcap.dll nao foi encontrado. Instale o Npcap antes de iniciar a captura."));
+            return;
+        }
         if (adapters_->currentIndex() < 0) {
             QMessageBox::warning(this, QStringLiteral("Npcap"), QStringLiteral("Sem interface."));
             return;
