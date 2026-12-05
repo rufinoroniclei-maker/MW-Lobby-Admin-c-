@@ -182,3 +182,19 @@ A interface agora inclui **Guia IW4x / DEDI** e a varredura x64 inclui uma class
 - **Self-test:** o \`--self-test\` tambem valida a classificacao de \`party_host\`, \`party_hostmigration\`, \`partymigrate_*\`, \`party_search*\` e \`sv_lanonly\`, alem de verificar que o guia continue contendo as ressalvas de compatibilidade e seguranca.
 
 O novo botao apenas copia o guia para a area de transferencia. O scanner continua sem escrita na memoria, sem injecao de DLL e sem detours; Force Host automatico permanece desativado.
+
+
+### Triagem do relatorio Steam x64 e correcoes de identidade (2026-12-05)
+
+A leitura do executavel Steam informado pelo usuario (\`iw4mp.exe\`, SHA-256 \`926f8a47959f2b24420898d07f599883e0866050d42d5289f94eef546a4a3492\`) produziu estas conclusoes conservadoras:
+
+- A rotina em RVA \`+0x10a740\` referencia 31 nomes de party/migracao e tem faixa PE \`.pdata\` coerente. Ela e classificada como rotina candidata de registro/configuracao de DVAR, nao como funcao Force Host.
+- A assinatura candidata \`PartyHost_Frame\` aparece uma vez em RVA \`+0x10fe70\`, com faixa \`.pdata\` de \`0x51\` bytes. Foram decodificadas tres chamadas diretas, mas nenhuma aponta para a assinatura candidata \`Dvar_FindVar\`.
+- O hit candidato \`Dvar_FindVar\` em RVA \`+0x273bd0\` esta numa faixa \`.pdata\` de apenas \`0x0A\` bytes, menor que os 14 bytes da assinatura. O hit continua rejeitado como identificacao de funcao.
+- A funcao em RVA \`+0x292600\` contem referencias a \`xblive_privatematch\`, \`xblive_hostingprivateparty\` e \`requireOpenNat\`. Isso merece estudo estatico adicional, mas nao prova que a rotina controle a eleicao de host nem autoriza alterar o processo.
+- A primeira versao do scanner contava substrings. Assim, \`party_host\` podia aparecer tambem no inicio de \`party_hostmigration\`; \`onlinegame\` podia aparecer dentro de \`onlinegameandhost\`. A varredura agora exige limites de identificador, evitando essas falsas ocorrencias por prefixo/sufixo. A classificacao de \`party_host\` no executavel Steam nao importa a flag \`DVAR_ROM\` que pertence a referencia IW4x.
+- O diagnostico de jogadores agora conserva linhas separadas por SteamID, mesmo que dois membros tenham o mesmo IP publico e a mesma porta. O relatorio mostra slot, fingerprint SHA-256 curto do SteamID, IP/porta interno e externo, e marca endpoints ambiguos. O fingerprint nao revela o SteamID completo.
+- O pacote observado era \`0x?9\`, sem primeira metade \`0x?8\`, com dois datagramas de continuacao, sete identidades unicas e Lobby ID zero. A interface agora descreve esse resultado como parcial/nao confirmado, em vez de sugerir que os sete registros formam necessariamente o roster completo. O byte bruto \`PlayerCount=17\` nao e tratado como numero de registros presentes no datagrama \`0x?9\`.
+- Endpoints IP:porta compartilhados deixam de ser usados como chave primaria de identidade, nao sobrescrevem um nickname por outro e nao recebem associacao automatica de pacote UDP quando a relacao endpoint/jogador e ambigua. Mapeamentos antigos tambem sao limpos quando um endpoint passa a ser ambiguo.
+
+Os self-tests adicionados cobrem limites de identificadores, falsos prefixos, dois SteamIDs no mesmo endpoint publico e a preservacao do roster. Ainda e necessaria uma captura com \`0x?8\` e/ou \`0x?4\` para validar o estado completo da sala, alem da comparacao ao MW2KT/MW2sa no jogo real.
