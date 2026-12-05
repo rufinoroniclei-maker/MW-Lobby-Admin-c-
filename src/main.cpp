@@ -811,6 +811,9 @@ static bool parsePartystatePayload(const u_char* payload, int payloadLen,
         return false;
 
     snap->packetKind = packetKind;
+    // MW2KT reads PlayerCount at byte 21 for every packet variant,
+    // including the short 0x?9 continuation packet.
+    snap->playerCount = payload[21];
     const bool followUp = packetKind == 0x9;
     int pos = followUp ? 22 : 130;
 
@@ -822,8 +825,6 @@ static bool parsePartystatePayload(const u_char* payload, int payloadLen,
         const quint8 validationKind = payload[46] & 0x0F;
         if (validationKind != 0x4 && validationKind != 0x0C)
             return false;
-
-        snap->playerCount = payload[21];
         memcpy(&snap->lobbyId, payload + 47, sizeof(snap->lobbyId));
         snap->hostInternalIp = ipFromBytes(payload + 55);
         snap->hostIp = ipFromBytes(payload + 59);
