@@ -1499,6 +1499,76 @@ uintptr_t scanProcessReadable(DWORD pid, const std::vector<int>& pattern, uintpt
     return hit;
 }
 
+
+std::vector<uintptr_t> scanModuleExecutablePatternHits(
+    DWORD pid, const MainModuleInfo& module,
+    const std::vector<int>& pattern, size_t maxHits = 16) {
+    std::vector<uintptr_t> hits;
+    if (!pid || !module.base || !module.imageSize || pattern.size() < 8 ||
+        maxHits == 0 ||
+        module.base > (std::numeric_limits<uintptr_t>::max)() - module.imageSize)
+        return hits;
+
+    HANDLE process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
+    if (!process)
+        return hits;
+
+    constexpr size_t kChunkBytes = 256 * 1024;
+    const uintptr_t moduleEnd = module.base + module.imageSize;
+    uintptr_t cursor = module.base;
+    while (cursor < moduleEnd && hits.size() < maxHits) {
+        MEMORY_BASIC_INFORMATION info{};
+        const SIZE_T queried = VirtualQueryEx(
+            process, reinterpret_cast<LPCVOID>(cursor), &info, sizeof(info));
+        if (queried != sizeof(info) || info.RegionSize == 0)
+            break;
+
+        const uintptr_t regionStart = reinterpret_cast<uintptr_t>(info.BaseAddress);
+        if (regionStart > (std::numeric_limits<uintptr_t>::max)() - info.RegionSize)
+            break;
+        const uintptr_t regionEnd = regionStart + info.RegionSize;
+        const uintptr_t scanStart = (std::max)(cursor, regionStart);
+        const uintptr_t scanEnd = (std::min)(moduleEnd, regionEnd);
+        if (scanEnd <= cursor)
+            break;
+
+        const DWORD protection = info.Protect & 0xFF;
+        const bool executableReadable = info.State == MEM_COMMIT &&
+            !(info.Protect & PAGE_GUARD) &&
+            (protection == PAGE_EXECUTE_READ ||
+             protection == PAGE_EXECUTE_READWRITE ||
+             protection == PAGE_EXECUTE_WRITECOPY);
+
+        if (executableReadable && scanEnd > scanStart) {
+            const size_t regionLength = static_cast<size_t>(scanEnd - scanStart);
+            size_t offset = 0;
+            while (offset < regionLength && hits.size() < maxHits) {
+                const size_t primary = (std::min)(kChunkBytes, regionLength - offset);
+                const size_t request = (std::min)(
+                    regionLength - offset, primary + pattern.size() - 1);
+                std::vector<uint8_t> buffer(request);
+                SIZE_T received = 0;
+                const uintptr_t readAddress = scanStart + offset;
+                if (ReadProcessMemory(process, reinterpret_cast<LPCVOID>(readAddress),
+                                      buffer.data(), request, &received) &&
+                    received >= pattern.size()) {
+                    const size_t available = static_cast<size_t>(received);
+                    for (size_t i = 0; i < primary &&
+                         i + pattern.size() <= available && hits.size() < maxHits; ++i) {
+                        if (matchPatternAt(buffer.data() + i, available - i, pattern))
+                            hits.push_back(readAddress + i);
+                    }
+                }
+                offset += primary;
+            }
+        }
+        cursor = scanEnd;
+    }
+
+    CloseHandle(process);
+    return hits;
+}
+
 struct Ipv4FragmentAssembly {
     QMap<int, QByteArray> pieces;
     int totalLength = -1;
@@ -3100,6 +3170,17 @@ private:
         const auto stringHits = scanModuleForAsciiStrings(pid, module, names, 32);
         const auto references = scanModuleForRipStringReferences(
             pid, module, stringHits, 128);
+
+        // Signatures published by the community IW4 MP x64 controller source.
+        // They are candidates only until match counts and the target build are checked.
+        const QString partyHostFrameSignature =
+            QStringLiteral("44 89 44 24 ?? 89 54 24 ?? 57");
+        const QString dvarFindVarSignature =
+            QStringLiteral("48 89 5C 24 ?? 57 48 83 EC 20 48 89 6C 24");
+        const auto partyHostFrameHits = scanModuleExecutablePatternHits(
+            pid, module, parsePattern(partyHostFrameSignature), 16);
+        const auto dvarFindVarHits = scanModuleExecutablePatternHits(
+            pid, module, parsePattern(dvarFindVarSignature), 16);
         QApplication::restoreOverrideCursor();
 
         QStringList lines;
@@ -3133,6 +3214,26 @@ private:
         }
 
         lines << QStringLiteral("");
+        lines << QStringLiteral("ASSINATURAS CANDIDATAS DO PROJETO IW4 MP x64:");
+        auto appendSignatureHits = [&](const QString& label, const QString& signature,
+                                       const std::vector<uintptr_t>& hits) {
+            lines << QStringLiteral("%1 | pattern=%2 | ocorrencias=%3")
+                         .arg(label).arg(signature).arg(hits.size());
+            for (const uintptr_t address : hits) {
+                const QString rva = address >= module.base
+                    ? QStringLiteral(" (RVA +0x%1)").arg(address - module.base, 0, 16)
+                    : QString();
+                lines << QStringLiteral("  0x%1%2").arg(address, 0, 16).arg(rva);
+            }
+            if (hits.size() >= 16)
+                lines << QStringLiteral("  (limite de 16 resultados atingido; pode haver mais ocorrencias)");
+        };
+        appendSignatureHits(QStringLiteral("PartyHost_Frame"),
+                            partyHostFrameSignature, partyHostFrameHits);
+        appendSignatureHits(QStringLiteral("Dvar_FindVar"),
+                            dvarFindVarSignature, dvarFindVarHits);
+
+        lines << QStringLiteral("");
         lines << QStringLiteral("REFERENCIAS ENCONTRADAS NO CODIGO EXECUTAVEL:");
         if (references.empty()) {
             lines << QStringLiteral("(nenhuma referencia RIP-relativa direta para as strings pesquisadas)");
@@ -3159,6 +3260,8 @@ private:
         lines << QStringLiteral("");
         lines << QStringLiteral("INTERPRETACAO:");
         lines << QStringLiteral("- Cada linha e um candidato de referencia RIP-relative cujo destino coincide exatamente com uma string encontrada.");
+        lines << QStringLiteral("- As assinaturas PartyHost_Frame e Dvar_FindVar foram encontradas em uma referencia comunitaria de IW4 multiplayer x64; uma ocorrencia unica e necessaria, mas ainda nao prova identidade de build nem ABI.");
+        lines << QStringLiteral("- Se uma assinatura aparecer zero vezes, ela pode pertencer a outra revisao; se aparecer mais de uma vez, permanece ambigua e nao deve ser usada como endereco.");
         lines << QStringLiteral("- O scanner nao faz disassembly completo: bytes coincidentes nao provam funcao, chamada ou variavel semantica.");
         lines << QStringLiteral("- Nomes ausentes podem estar removidos, armazenados por hash ou construidos dinamicamente.");
         lines << QStringLiteral("- Enderecos e offsets de fontes x86/iw4sp.exe nao foram reutilizados no iw4mp.exe.");
