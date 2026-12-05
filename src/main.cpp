@@ -1904,6 +1904,8 @@ private:
             localIPv4_ = getLocalIPv4Addresses();
         fragmentCache_.clear();
         extractPlayersMw2saStyle(nullptr, 0, true);
+        lastPartyDiagnosticReport_.clear();
+        copyPartyDiagnosticButton_->setEnabled(false);
         stats_.clear();
         playerNickByEndpoint_.clear();
         table_->setRowCount(0);
