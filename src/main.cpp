@@ -1857,9 +1857,9 @@ std::vector<RipStringReference> scanModuleForRipStringReferences(
                 const uintptr_t readAddress = scanStart + offset;
 
                 if (ReadProcessMemory(process, reinterpret_cast<LPCVOID>(readAddress),
-                                      buffer.data(), request, &received) && received >= 7) {
+                                      buffer.data(), request, &received) && received >= 6) {
                     const size_t available = static_cast<size_t>(received);
-                    for (size_t i = 0; i < primary && i + 7 <= available &&
+                    for (size_t i = 0; i < primary && i + 6 <= available &&
                          results.size() < maxResults; ++i) {
                         size_t opcodePos = i;
                         if (buffer[opcodePos] == 0x67) // address-size override: not RIP-relative
@@ -1894,13 +1894,13 @@ std::vector<RipStringReference> scanModuleForRipStringReferences(
 
                         const size_t displacementPos = modrmPos + 1;
                         size_t instructionLength = displacementPos + sizeof(int32_t) - i;
-                        if ((!twoByteOpcode && opcode == 0xC7) ||
-                            (twoByteOpcode && opcode == 0xBA))
+                        if (!twoByteOpcode && opcode == 0xC7)
                             instructionLength += 4;
-                        else if (!twoByteOpcode && opcode == 0xC6)
+                        else if ((!twoByteOpcode && opcode == 0xC6) ||
+                                 (twoByteOpcode && opcode == 0xBA))
                             instructionLength += 1;
 
-                        if (instructionLength < 7 ||
+                        if (instructionLength < 6 ||
                             instructionLength > 16 ||
                             i + instructionLength > available)
                             continue;
