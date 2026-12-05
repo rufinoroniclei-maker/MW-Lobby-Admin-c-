@@ -299,3 +299,21 @@ Executável informado: `iw4mp.exe`, x64, SHA-256 `926f8a47959f2b24420898d07f5998
 - Dois registros podem ter o mesmo slot de wire (`slot=11`) e ainda representar jogadores distintos: a identidade continua sendo o SteamID, não o slot nem o nickname. O diagnóstico reportou zero endpoints IP:porta ambíguos nesta captura.
 
 A próxima validação útil é uma captura da mesma build que inclua a primeira metade `0x?8` e, idealmente, o pacote completo `0x?4`, além de desassembly mais abrangente da rotina `+0x10A740` e das chamadas relevantes. Até lá, os resultados são pistas estáticas e não autorizam ativar Force Host automático.
+
+
+## Relatorio automatico completo - um unico botao
+
+A interface de diagnostico foi consolidada em **GERAR E COPIAR RELATORIO COMPLETO**. Com o MW2 aberto, um clique executa a bateria de verificacoes somente leitura e copia um unico relatorio para a area de transferencia.
+
+O relatorio reune:
+- Identidade do processo, arquitetura, caminho e SHA-256 do executavel.
+- Busca de nomes/DVARs e referencias RIP-relative no modulo principal.
+- Validacao de assinaturas contra limites de funcao em `.pdata`, verificacao estrutural de `UNWIND_INFO`, chamadas diretas e chamadas indiretas RIP-relative.
+- Analise detalhada dos RVAs `+0x23CA40`, `+0x23AAB0`, `+0x10A740` e `+0x292600`, **somente quando o SHA-256 for exatamente** `926f8a47959f2b24420898d07f599883e0866050d42d5289f94eef546a4a3492`. Em qualquer outro binario, esses RVAs sao pulados.
+- Self-tests do parser MW2 partystate (0x?8, 0x?9, 0x?4, acumulacao, SteamID, colisao NAT, validacao e UTF-8) e dos guardas de compatibilidade/filtro Realtek.
+- Estado do Npcap, interfaces Realtek enumeradas, captura ativa, idade do ultimo partystate e diagnostico de roster mais recente, quando disponivel.
+- Contagem objetiva de testes aprovados, falhas e avisos que dependem de validacao em jogo.
+
+Os avisos de campo nao sao mascarados como aprovacao: sem Npcap, sem interface Realtek ou sem trafego partystate atual, o relatorio indica explicitamente o que falta. O botao de Force Host automatico permanece desabilitado; o relatorio nao injeta DLL, nao instala hooks e nao escreve na memoria do jogo.
+
+A bateria automatizada `--self-test` continua sendo executada pelo pipeline Windows antes de publicar o ZIP. O relatorio em tempo de execucao complementa esses testes com a identidade e as evidencias do executavel aberto no computador do usuario; nao substitui a comparacao com uma captura real nem comprova que o matchmaking elegeu este computador como host.
