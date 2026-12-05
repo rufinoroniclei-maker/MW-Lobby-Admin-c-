@@ -744,6 +744,12 @@ uintptr_t scanProcessReadable(DWORD pid, const std::vector<int>& pattern, uintpt
     return 0;
 }
 
+struct Ipv4FragmentAssembly {
+    QMap<int, QByteArray> pieces;
+    int totalLength = -1;
+    qint64 lastSeenMs = 0;
+};
+
 struct ResolvedGlobal {
     uintptr_t instructionVa = 0;
     uintptr_t globalVa = 0;
@@ -947,6 +953,7 @@ private:
     pcap_t* captureHandle_{};
     QSet<QString> localIPv4_;
     int captureLinkType_ = DLT_EN10MB;
+    QMap<QString, Ipv4FragmentAssembly> fragmentCache_;
     std::thread captureThread_;
     std::atomic_bool running_{false};
     QSet<QString> blocked_;
@@ -1005,6 +1012,7 @@ private:
             return;
         }
         localIPv4_ = getLocalIPv4Addresses();
+        fragmentCache_.clear();
         const QByteArray device = adapters_->currentData().toString().toLocal8Bit();
         char errbuf[PCAP_ERRBUF_SIZE]{};
         captureHandle_ = pcap_open_live(device.constData(), 65536, 1, 1000, errbuf);
@@ -1116,13 +1124,124 @@ private:
         const int ihl = int(ip[0] & 0x0f) * 4;
         if (ihl < 20 || header->caplen < unsigned(ipOffset + ihl + 8))
             return;
-        if (((quint16(ip[6]) << 8) | ip[7]) & 0x3fff)
+        const quint16 ipTotalLength = (quint16(ip[2]) << 8) | ip[3];
+        if (ipTotalLength < ihl + 8)
             return;
-        const u_char* udp = ip + ihl;
-        const quint16 srcPort = (quint16(udp[0]) << 8) | udp[1];
-        const quint16 dstPort = (quint16(udp[2]) << 8) | udp[3];
+        const int fragmentPayloadLength = int(ipTotalLength) - ihl;
+        const int ipPayloadOffset = ipOffset + ihl;
+        const int capturedFragmentLength = (std::min)(
+            fragmentPayloadLength, int(header->caplen) - ipPayloadOffset);
+        if (capturedFragmentLength <= 0)
+            return;
+
         const QString srcIp = ipv4String(ip + 12);
         const QString dstIp = ipv4String(ip + 16);
+        const quint16 fragmentField = (quint16(ip[6]) << 8) | ip[7];
+        const int fragmentOffset = int(fragmentField & 0x1FFF) * 8;
+        const bool moreFragments = (fragmentField & 0x2000) != 0;
+        const bool fragmented = moreFragments || fragmentOffset != 0;
+
+        QByteArray reassembledDatagram;
+        const u_char* udp = nullptr;
+        int udpAvailable = 0;
+        if (fragmented) {
+            // Do not attempt to decode truncated fragments or malformed overlaps.
+            if (capturedFragmentLength != fragmentPayloadLength ||
+                (moreFragments && (fragmentPayloadLength % 8) != 0))
+                return;
+
+            const quint16 identification = (quint16(ip[4]) << 8) | ip[5];
+            const QString fragmentKey = QStringLiteral("%1|%2|%3|%4")
+                .arg(srcIp, dstIp)
+                .arg(identification)
+                .arg(ip[9]);
+            const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+
+            for (auto it = fragmentCache_.begin(); it != fragmentCache_.end();) {
+                if (nowMs - it.value().lastSeenMs > 10000)
+                    it = fragmentCache_.erase(it);
+                else
+                    ++it;
+            }
+            if (!fragmentCache_.contains(fragmentKey) && fragmentCache_.size() >= 128) {
+                auto oldest = fragmentCache_.begin();
+                for (auto it = fragmentCache_.begin(); it != fragmentCache_.end(); ++it) {
+                    if (it.value().lastSeenMs < oldest.value().lastSeenMs)
+                        oldest = it;
+                }
+                fragmentCache_.erase(oldest);
+            }
+
+            Ipv4FragmentAssembly& assembly = fragmentCache_[fragmentKey];
+            assembly.lastSeenMs = nowMs;
+            const QByteArray bytes(reinterpret_cast<const char*>(ip + ihl),
+                                   fragmentPayloadLength);
+            const int fragmentEnd = fragmentOffset + fragmentPayloadLength;
+            if (fragmentEnd > 65535 ||
+                (assembly.totalLength >= 0 && fragmentEnd > assembly.totalLength)) {
+                fragmentCache_.remove(fragmentKey);
+                return;
+            }
+
+            bool duplicate = false;
+            for (auto it = assembly.pieces.constBegin(); it != assembly.pieces.constEnd(); ++it) {
+                const int oldStart = it.key();
+                const int oldEnd = oldStart + it.value().size();
+                if (oldStart == fragmentOffset && it.value() == bytes) {
+                    duplicate = true;
+                    break;
+                }
+                if (fragmentOffset < oldEnd && oldStart < fragmentEnd) {
+                    fragmentCache_.remove(fragmentKey);
+                    return;
+                }
+            }
+            if (!duplicate)
+                assembly.pieces.insert(fragmentOffset, bytes);
+
+            if (!moreFragments) {
+                if (assembly.totalLength >= 0 && assembly.totalLength != fragmentEnd) {
+                    fragmentCache_.remove(fragmentKey);
+                    return;
+                }
+                assembly.totalLength = fragmentEnd;
+            }
+            if (assembly.pieces.size() > 64) {
+                fragmentCache_.remove(fragmentKey);
+                return;
+            }
+            if (assembly.totalLength < 8 || !assembly.pieces.contains(0))
+                return;
+
+            int cursor = 0;
+            for (auto it = assembly.pieces.constBegin(); it != assembly.pieces.constEnd(); ++it) {
+                if (it.key() != cursor)
+                    return;
+                reassembledDatagram.append(it.value());
+                cursor += it.value().size();
+                if (cursor > assembly.totalLength) {
+                    fragmentCache_.remove(fragmentKey);
+                    return;
+                }
+            }
+            if (cursor != assembly.totalLength)
+                return;
+
+            fragmentCache_.remove(fragmentKey);
+            udp = reinterpret_cast<const u_char*>(reassembledDatagram.constData());
+            udpAvailable = reassembledDatagram.size();
+        } else {
+            udp = ip + ihl;
+            udpAvailable = capturedFragmentLength;
+        }
+
+        if (!udp || udpAvailable < 8)
+            return;
+        const quint16 udpLength = (quint16(udp[4]) << 8) | udp[5];
+        if (udpLength < 8 || udpLength > udpAvailable)
+            return;
+        const quint16 srcPort = (quint16(udp[0]) << 8) | udp[1];
+        const quint16 dstPort = (quint16(udp[2]) << 8) | udp[3];
 
         const bool srcLocal = localIPv4_.contains(srcIp);
         const bool dstLocal = localIPv4_.contains(dstIp);
@@ -1147,18 +1266,13 @@ private:
         if (localIPv4_.contains(remoteIp) || remoteIp == QLatin1String("255.255.255.255"))
             return;
 
-        const int payOff = ipOffset + ihl + 8;
-        const quint16 ipTotalLength = (quint16(ip[2]) << 8) | ip[3];
-        const int ipPayloadLength = int(ipTotalLength) - ihl - 8;
-        if (ipPayloadLength < 0)
-            return;
-        const int capturedPayloadLength = int(header->caplen) - payOff;
-        const int payLen = (std::min)(ipPayloadLength, capturedPayloadLength);
+        const int payLen = int(udpLength) - 8;
         if (payLen <= 0)
             return;
+        const u_char* udpPayload = udp + 8;
         ParsedPlayers parsedPlayers;
         if (game_ == GameKind::MW2 && payLen >= 32)
-            parsedPlayers = extractPlayersMw2saStyle(packet + payOff, payLen);
+            parsedPlayers = extractPlayersMw2saStyle(udpPayload, payLen);
         const QMap<QString, QString> ipToNick = parsedPlayers.byIp;
         const QSet<QString> ambiguousPlayerIps = parsedPlayers.ambiguousIps;
         const QMap<QString, QString> playerByEndpoint = parsedPlayers.byEndpoint;
