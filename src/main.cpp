@@ -1533,7 +1533,7 @@ QString remoteAsciiCString(DWORD pid, uintptr_t address, size_t maxBytes = 96) {
 
 QString defaultAobFor(GameKind g) {
     Q_UNUSED(g);
-    // Mesmo AOB de xblive_hostingprivateparty (funciona como ancora nos dois bins analisados)
+    // Ancora AOB experimental de uma rotina de inicializacao/DVAR; nao identifica por si so Force Host.
     return QStringLiteral("45 33 C0 48 8D 0D ?? ?? ?? ?? 33 D2 E8 ?? ?? ?? ?? 4C 8D 0D");
 }
 
