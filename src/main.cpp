@@ -4392,11 +4392,23 @@ private:
                            "48 83 C4 28 E9 ?? ?? ?? ??");
         const auto partyHostFrameHits = scanModuleExecutablePatternHits(
             pid, module, parsePattern(partyHostFrameSignature), 16);
-        const auto dvarFindVarHits = scanModuleExecutablePatternHits(
+        const auto dvarFindVarPatternHits = scanModuleExecutablePatternHits(
             pid, module, parsePattern(dvarFindVarSignature), 16);
         const auto lobbyDataHits = scanModuleExecutablePatternHits(
             pid, module, parsePattern(lobbyDataSignature), 16);
         const auto runtimeFunctionRanges = readX64RuntimeFunctionTable(pid, module);
+        // A function signature must fit wholly inside one .pdata runtime
+        // function. The previous report demonstrated a 14-byte pattern made
+        // from the tail of one function plus the prologue of the next.
+        std::vector<uintptr_t> dvarFindVarHits;
+        const size_t dvarFindVarPatternSize = parsePattern(dvarFindVarSignature).size();
+        for (const uintptr_t hit : dvarFindVarPatternHits) {
+            const X64RuntimeFunctionRange* owner =
+                findX64RuntimeFunctionRange(runtimeFunctionRanges, hit);
+            if (owner && hit <= owner->endVa &&
+                dvarFindVarPatternSize <= owner->endVa - hit)
+                dvarFindVarHits.push_back(hit);
+        }
         QApplication::restoreOverrideCursor();
 
         QStringList lines;
@@ -4458,7 +4470,9 @@ private:
         };
         appendSignatureHits(QStringLiteral("PartyHost_Frame"),
                             partyHostFrameSignature, partyHostFrameHits);
-        appendSignatureHits(QStringLiteral("Dvar_FindVar"),
+        appendSignatureHits(QStringLiteral("Dvar_FindVar (hit bruto de bytes)"),
+                            dvarFindVarSignature, dvarFindVarPatternHits);
+        appendSignatureHits(QStringLiteral("Dvar_FindVar (assinatura inteira em uma faixa .pdata)"),
                             dvarFindVarSignature, dvarFindVarHits);
         appendSignatureHits(QStringLiteral("g_lobbyData (referencia Croella)"),
                             lobbyDataSignature, lobbyDataHits);
@@ -4530,7 +4544,7 @@ private:
         if (dvarFindVarHits.size() == 1)
             appendRuntimeRange(QStringLiteral("Dvar_FindVar"), dvarFindVarHits.front(), dvarFindRange);
         else
-            lines << QStringLiteral("Dvar_FindVar: faixa nao consultada porque a assinatura nao e unica");
+            lines << QStringLiteral("Dvar_FindVar: nenhum hit validado; assinatura bruta nao pode cruzar limites .pdata");
 
         // The prior report showed a 0x0A .pdata range for a 14-byte
         // Dvar_FindVar signature. Print the bytes beyond that range and the
@@ -4538,16 +4552,28 @@ private:
         // be distinguished from a false positive. This remains read-only.
         lines << QStringLiteral("");
         lines << QStringLiteral("CONTEXTO ESTENDIDO Dvar_FindVar (.pdata adjacente):");
-        if (dvarFindVarHits.size() == 1) {
-            lines << QStringLiteral("bytes a partir do hit (ate 96 bytes): %1")
-                         .arg(remoteMemoryPreview(pid, dvarFindVarHits.front(), 96));
-            if (dvarFindRange) {
+        if (dvarFindVarPatternHits.size() == 1) {
+            const uintptr_t rawDvarHit = dvarFindVarPatternHits.front();
+            const X64RuntimeFunctionRange* rawDvarRange =
+                findX64RuntimeFunctionRange(runtimeFunctionRanges, rawDvarHit);
+            lines << QStringLiteral("bytes a partir do hit bruto (ate 96 bytes): %1")
+                         .arg(remoteMemoryPreview(pid, rawDvarHit, 96));
+            const bool rawPatternFits = rawDvarRange &&
+                rawDvarHit <= rawDvarRange->endVa &&
+                dvarFindVarPatternSize <= rawDvarRange->endVa - rawDvarHit;
+            if (!rawPatternFits && rawDvarRange) {
+                lines << QStringLiteral("REJEITADO: o hit bruto tem apenas 0x%1 bytes restantes na faixa .pdata, mas a assinatura exige 0x%2 bytes.")
+                             .arg(rawDvarRange->endVa - rawDvarHit, 0, 16)
+                             .arg(dvarFindVarPatternSize, 0, 16);
+                lines << QStringLiteral("Os bytes restantes pertencem a outra entrada .pdata; este hit nao identifica Dvar_FindVar.");
+            }
+            if (rawDvarRange) {
                 auto rangeIt = std::find_if(runtimeFunctionRanges.cbegin(),
                     runtimeFunctionRanges.cend(),
                     [&](const X64RuntimeFunctionRange& item) {
-                        return item.beginVa == dvarFindRange->beginVa &&
-                               item.endVa == dvarFindRange->endVa &&
-                               item.unwindInfoRva == dvarFindRange->unwindInfoRva;
+                        return item.beginVa == rawDvarRange->beginVa &&
+                               item.endVa == rawDvarRange->endVa &&
+                               item.unwindInfoRva == rawDvarRange->unwindInfoRva;
                     });
                 if (rangeIt != runtimeFunctionRanges.cend()) {
                     const size_t index = static_cast<size_t>(
@@ -4582,8 +4608,10 @@ private:
                     lines << QStringLiteral("Nao foi possivel localizar o indice da faixa na tabela .pdata");
                 }
             }
+        } else if (dvarFindVarPatternHits.size() > 1) {
+            lines << QStringLiteral("Contexto estendido omitido: hit bruto Dvar_FindVar ambiguo");
         } else {
-            lines << QStringLiteral("Contexto estendido omitido: assinatura Dvar_FindVar nao unica");
+            lines << QStringLiteral("Nenhum hit bruto Dvar_FindVar nesta build.");
         }
 
         // Croella's public symbol resolves a global PartyData* slot. Follow
@@ -4626,6 +4654,8 @@ private:
                                                sizeof(uintptr_t)) {
                         lines << QStringLiteral("PartyData* fora do intervalo de endereco valido");
                     } else {
+                        lines << QStringLiteral("bytes do objeto apontado por g_lobbyData (primeiros 32): %1")
+                                     .arg(remoteMemoryPreview(pid, partyPointer, 32));
                         QByteArray sessionPointerBytes;
                         uintptr_t sessionPointer = 0;
                         if (!readProcessBytes(pid, partyPointer, sizeof(sessionPointer),
@@ -4637,27 +4667,46 @@ private:
                             lines << QStringLiteral("PartyData.session (primeiro campo segundo Croella): 0x%1")
                                          .arg(sessionPointer, 0, 16);
                             if (!sessionPointer) {
-                                lines << QStringLiteral("SessionData* nulo nesta fase do lobby");
+                                lines << QStringLiteral("Ponteiro do primeiro campo nulo");
                             } else if (sessionPointer >
                                        (std::numeric_limits<uintptr_t>::max)() - 0x22C - sizeof(int32_t)) {
-                                lines << QStringLiteral("SessionData* fora do intervalo de endereco valido");
+                                lines << QStringLiteral("Ponteiro do primeiro campo fora do intervalo de endereco valido");
                             } else {
-                                lines << QStringLiteral("SessionData inicial (16 bytes, sem dados de sessao/chaves): %1")
+                                MEMORY_BASIC_INFORMATION sessionMemoryInfo{};
+                                const bool sessionTargetWritable =
+                                    queryRemoteRange(pid, sessionPointer, 16, true,
+                                                     &sessionMemoryInfo);
+                                lines << QStringLiteral("primeiro campo aponta para: %1")
                                              .arg(remoteMemoryPreview(pid, sessionPointer, 16));
-                                constexpr uintptr_t kCroellaPublicSlotsOffsetInSessionData = 0x22C;
-                                QByteArray publicSlotsBytes;
-                                if (readProcessBytes(pid,
-                                        sessionPointer + kCroellaPublicSlotsOffsetInSessionData,
-                                        sizeof(int32_t), &publicSlotsBytes)) {
-                                    int32_t publicSlotsCandidate = 0;
-                                    memcpy(&publicSlotsCandidate, publicSlotsBytes.constData(),
-                                           sizeof(publicSlotsCandidate));
-                                    lines << QStringLiteral("publicSlots candidato (SessionData +0x22C, layout publicado Croella): %1 | plausivel_0_a_18=%2")
-                                                 .arg(publicSlotsCandidate)
-                                                 .arg(publicSlotsCandidate >= 0 && publicSlotsCandidate <= 18
-                                                     ? QStringLiteral("sim") : QStringLiteral("nao"));
+                                const QString pointedAscii = remoteAsciiCString(pid, sessionPointer, 48);
+                                if (!pointedAscii.isEmpty())
+                                    lines << QStringLiteral("texto ASCII no destino: \"%1\"")
+                                                 .arg(pointedAscii);
+                                if (!sessionTargetWritable) {
+                                    lines << QStringLiteral("CADEIA CROELLA REJEITADA: o primeiro campo aponta para uma regiao que nao e READWRITE; nao e tratado como SessionData e o offset publicSlots nao sera lido.");
                                 } else {
-                                    lines << QStringLiteral("publicSlots candidato +0x22C: leitura indisponivel");
+                                    constexpr uintptr_t kCroellaPublicSlotsOffsetInSessionData = 0x22C;
+                                    MEMORY_BASIC_INFORMATION slotsInfo{};
+                                    if (!queryRemoteRange(pid,
+                                            sessionPointer + kCroellaPublicSlotsOffsetInSessionData,
+                                            sizeof(int32_t), true, &slotsInfo)) {
+                                        lines << QStringLiteral("publicSlots +0x22C nao consultado: campo nao esta em regiao READWRITE confirmada");
+                                    } else {
+                                        QByteArray publicSlotsBytes;
+                                        if (readProcessBytes(pid,
+                                                sessionPointer + kCroellaPublicSlotsOffsetInSessionData,
+                                                sizeof(int32_t), &publicSlotsBytes)) {
+                                            int32_t publicSlotsCandidate = 0;
+                                            memcpy(&publicSlotsCandidate, publicSlotsBytes.constData(),
+                                                   sizeof(publicSlotsCandidate));
+                                            lines << QStringLiteral("publicSlots candidato (SessionData +0x22C, layout publicado Croella): %1 | plausivel_0_a_18=%2")
+                                                         .arg(publicSlotsCandidate)
+                                                         .arg(publicSlotsCandidate >= 0 && publicSlotsCandidate <= 18
+                                                             ? QStringLiteral("sim") : QStringLiteral("nao"));
+                                        } else {
+                                            lines << QStringLiteral("publicSlots candidato +0x22C: leitura indisponivel");
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -4665,7 +4714,7 @@ private:
                 }
             }
         }
-        lines << QStringLiteral("Aviso: a cadeia g_lobbyData/PartyData e o offset +0x22C sao probes somente leitura derivados da referencia; plausibilidade numerica nao valida o layout do executavel.");
+        lines << QStringLiteral("Aviso: g_lobbyData/PartyData e publicSlots sao probes de diagnostico derivados da referencia Croella. Um ponteiro para string, regiao somente leitura ou valor fora de 0..18 invalida a hipotese de layout; nenhum valor e escrito.");
 
         // Map every RIP-string candidate to its unique PE/.pdata owner. This
         // identifies which bounded code functions reference the lobby DVARs,
@@ -4737,8 +4786,6 @@ private:
         lines << QStringLiteral("CHAMADAS E REFERENCIAS DENTRO DA FAIXA PartyHost_Frame:");
         if (!partyHostRange) {
             lines << QStringLiteral("(sem faixa .pdata unica; chamadas nao foram classificadas)");
-        } else if (dvarFindVarHits.size() != 1) {
-            lines << QStringLiteral("(Dvar_FindVar nao possui endereco unico; chamadas nao foram procuradas)");
         } else {
             size_t decodedInstructionCount = 0;
             size_t decodedByteCount = 0;
