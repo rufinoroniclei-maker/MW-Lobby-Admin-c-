@@ -460,6 +460,7 @@ struct ParsedPlayers {
     QMap<QString, QString> byEndpoint;
     QList<PartyPlayerInfo> players;
     QString hostIp;
+    quint64 lobbyId = 0;
     quint16 hostPort = 0;
 };
 
@@ -530,6 +531,7 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
 
     result.hostIp = snap.hostIp;
     result.hostPort = snap.hostPort;
+    result.lobbyId = snap.lobbyId;
     result.players = snap.players;
 
     QMap<QString, QString> ipCandidates;
@@ -951,6 +953,7 @@ private:
     QMap<QString, QString> playerNickByEndpoint_;
     QString hostIp_;
     quint16 hostPort_ = 0;
+    quint64 lobbyId_ = 0;
     QStringList memoryNicks_;
 
     std::atomic_bool forceHostRunning_{false};
@@ -1109,6 +1112,7 @@ private:
         const QList<PartyPlayerInfo> partyPlayers = parsedPlayers.players;
         const QString packetHostIp = parsedPlayers.hostIp;
         const quint16 packetHostPort = parsedPlayers.hostPort;
+        const quint64 packetLobbyId = parsedPlayers.lobbyId;
 
         const QString time = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
         if (!self)
@@ -1121,9 +1125,19 @@ private:
 
         QMetaObject::invokeMethod(self, [self, remoteIp, remotePort, outgoing, time, nick,
                                          ipToNick, partyPlayers, packetHostIp,
-                                         packetHostPort] {
+                                         packetHostPort, packetLobbyId] {
             if (!self)
                 return;
+            if (packetLobbyId != 0 && self->lobbyId_ != 0 &&
+                packetLobbyId != self->lobbyId_) {
+                self->table_->setRowCount(0);
+                self->stats_.clear();
+                self->playerNickByEndpoint_.clear();
+                self->hostIp_.clear();
+                self->hostPort_ = 0;
+            }
+            if (packetLobbyId != 0)
+                self->lobbyId_ = packetLobbyId;
             if (!packetHostIp.isEmpty()) {
                 self->hostIp_ = packetHostIp;
                 self->hostPort_ = packetHostPort;
