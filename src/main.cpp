@@ -1627,6 +1627,149 @@ bool readProcessBytes(DWORD pid, uintptr_t address, size_t length, QByteArray* o
     return true;
 }
 
+
+struct X64RuntimeFunctionRange {
+    uintptr_t beginVa = 0;
+    uintptr_t endVa = 0;
+    DWORD unwindInfoRva = 0;
+};
+
+// Reads the PE x64 exception directory (.pdata) to obtain compiler-emitted
+// function ranges. This is metadata inspection only; it does not invoke code.
+std::vector<X64RuntimeFunctionRange> readX64RuntimeFunctionTable(
+    DWORD pid, const MainModuleInfo& module) {
+    std::vector<X64RuntimeFunctionRange> ranges;
+    if (!pid || !module.base || module.imageSize < sizeof(IMAGE_DOS_HEADER))
+        return ranges;
+
+    QByteArray dosBytes;
+    if (!readProcessBytes(pid, module.base, sizeof(IMAGE_DOS_HEADER), &dosBytes))
+        return ranges;
+    IMAGE_DOS_HEADER dos{};
+    memcpy(&dos, dosBytes.constData(), sizeof(dos));
+    if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew <= 0 ||
+        static_cast<size_t>(dos.e_lfanew) > 1024 * 1024)
+        return ranges;
+
+    if (module.base > (std::numeric_limits<uintptr_t>::max)() -
+                      static_cast<uintptr_t>(dos.e_lfanew))
+        return ranges;
+    QByteArray ntBytes;
+    if (!readProcessBytes(pid, module.base + static_cast<uintptr_t>(dos.e_lfanew),
+                          sizeof(IMAGE_NT_HEADERS64), &ntBytes))
+        return ranges;
+    IMAGE_NT_HEADERS64 nt{};
+    memcpy(&nt, ntBytes.constData(), sizeof(nt));
+    if (nt.Signature != IMAGE_NT_SIGNATURE ||
+        nt.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+        nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
+        nt.OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_EXCEPTION)
+        return ranges;
+
+    const IMAGE_DATA_DIRECTORY directory =
+        nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    constexpr size_t kRuntimeFunctionBytes = 3 * sizeof(DWORD);
+    constexpr size_t kMaximumDirectoryBytes = 16 * 1024 * 1024;
+    if (!directory.VirtualAddress || directory.Size < kRuntimeFunctionBytes ||
+        directory.Size > kMaximumDirectoryBytes ||
+        directory.Size % kRuntimeFunctionBytes != 0 ||
+        directory.VirtualAddress > module.imageSize ||
+        directory.Size > module.imageSize - directory.VirtualAddress ||
+        module.base > (std::numeric_limits<uintptr_t>::max)() -
+                      directory.VirtualAddress)
+        return ranges;
+
+    QByteArray table;
+    if (!readProcessBytes(pid, module.base + directory.VirtualAddress,
+                          directory.Size, &table))
+        return ranges;
+
+    ranges.reserve(static_cast<size_t>(directory.Size / kRuntimeFunctionBytes));
+    for (qsizetype offset = 0;
+         offset + static_cast<qsizetype>(kRuntimeFunctionBytes) <= table.size();
+         offset += static_cast<qsizetype>(kRuntimeFunctionBytes)) {
+        DWORD beginRva = 0, endRva = 0, unwindRva = 0;
+        memcpy(&beginRva, table.constData() + offset, sizeof(beginRva));
+        memcpy(&endRva, table.constData() + offset + 4, sizeof(endRva));
+        memcpy(&unwindRva, table.constData() + offset + 8, sizeof(unwindRva));
+        if (beginRva >= endRva || endRva > module.imageSize ||
+            unwindRva >= module.imageSize)
+            continue;
+        if (module.base > (std::numeric_limits<uintptr_t>::max)() - endRva)
+            continue;
+        ranges.push_back({module.base + beginRva, module.base + endRva, unwindRva});
+    }
+    return ranges;
+}
+
+const X64RuntimeFunctionRange* findX64RuntimeFunctionRange(
+    const std::vector<X64RuntimeFunctionRange>& ranges, uintptr_t address) {
+    const X64RuntimeFunctionRange* match = nullptr;
+    for (const auto& range : ranges) {
+        if (address < range.beginVa || address >= range.endVa)
+            continue;
+        if (match)
+            return nullptr; // overlapping entries are treated as ambiguous
+        match = &range;
+    }
+    return match;
+}
+
+struct RelativeCallCandidate {
+    uintptr_t instructionVa = 0;
+    uintptr_t targetVa = 0;
+};
+
+// This searches a PE/.pdata-bounded function for E8 rel32 byte sequences.
+// It is intentionally labelled a candidate scan, not full instruction decoding.
+std::vector<RelativeCallCandidate> scanRuntimeFunctionForDirectCalls(
+    DWORD pid, const X64RuntimeFunctionRange& range, uintptr_t wantedTarget,
+    size_t maxResults = 64, bool* truncated = nullptr) {
+    std::vector<RelativeCallCandidate> results;
+    if (truncated)
+        *truncated = false;
+    if (!pid || !range.beginVa || range.endVa <= range.beginVa || !wantedTarget)
+        return results;
+
+    constexpr size_t kMaximumFunctionRead = 64 * 1024;
+    const size_t functionSize = static_cast<size_t>(range.endVa - range.beginVa);
+    const size_t readSize = (std::min)(functionSize, kMaximumFunctionRead);
+    if (truncated)
+        *truncated = functionSize > readSize;
+
+    QByteArray bytes;
+    if (!readProcessBytes(pid, range.beginVa, readSize, &bytes))
+        return results;
+
+    for (qsizetype i = 0; i + 5 <= bytes.size() && results.size() < maxResults; ++i) {
+        if (static_cast<unsigned char>(bytes.at(i)) != 0xE8)
+            continue;
+        int32_t displacement = 0;
+        memcpy(&displacement, bytes.constData() + i + 1, sizeof(displacement));
+        const uintptr_t instructionVa = range.beginVa + static_cast<uintptr_t>(i);
+        if (instructionVa > (std::numeric_limits<uintptr_t>::max)() - 5)
+            continue;
+        const uintptr_t nextInstruction = instructionVa + 5;
+        uintptr_t target = 0;
+        if (displacement >= 0) {
+            const uintptr_t positive = static_cast<uintptr_t>(displacement);
+            if (nextInstruction > (std::numeric_limits<uintptr_t>::max)() - positive)
+                continue;
+            target = nextInstruction + positive;
+        } else {
+            const uintptr_t negative =
+                static_cast<uintptr_t>(-static_cast<int64_t>(displacement));
+            if (nextInstruction < negative)
+                continue;
+            target = nextInstruction - negative;
+        }
+        if (target == wantedTarget)
+            results.push_back({instructionVa, target});
+    }
+    return results;
+}
+
+
 bool resolveRipRelativeOperand(DWORD pid, uintptr_t instructionVa,
                                const QByteArray& opcode, int instructionLength,
                                uintptr_t* target) {
@@ -3161,7 +3304,12 @@ private:
             QStringLiteral("party_connectTimeout"),
             QStringLiteral("party_connecttimeout"),
             QStringLiteral("party_minplayers"),
-            QStringLiteral("party_IAmSelected")
+            QStringLiteral("party_IAmSelected"),
+            QStringLiteral("force_host"),
+            QStringLiteral("party_maxplayers"),
+            QStringLiteral("party_matchedPlayerCount"),
+            QStringLiteral("party_searchPauseTime"),
+            QStringLiteral("party_maxTeamDiff")
         };
 
         forceHostStatus_->setText(QStringLiteral("Buscando referências x64 no código (somente leitura)..."));
@@ -3181,6 +3329,7 @@ private:
             pid, module, parsePattern(partyHostFrameSignature), 16);
         const auto dvarFindVarHits = scanModuleExecutablePatternHits(
             pid, module, parsePattern(dvarFindVarSignature), 16);
+        const auto runtimeFunctionRanges = readX64RuntimeFunctionTable(pid, module);
         QApplication::restoreOverrideCursor();
 
         QStringList lines;
@@ -3234,6 +3383,87 @@ private:
                             dvarFindVarSignature, dvarFindVarHits);
 
         lines << QStringLiteral("");
+        lines << QStringLiteral("VALIDACAO PE x64 (.pdata / RUNTIME_FUNCTION):");
+        lines << QStringLiteral("Entradas de funcao x64 validas lidas: %1")
+                     .arg(runtimeFunctionRanges.size());
+        const X64RuntimeFunctionRange* partyHostRange =
+            partyHostFrameHits.size() == 1
+                ? findX64RuntimeFunctionRange(runtimeFunctionRanges, partyHostFrameHits.front())
+                : nullptr;
+        const X64RuntimeFunctionRange* dvarFindRange =
+            dvarFindVarHits.size() == 1
+                ? findX64RuntimeFunctionRange(runtimeFunctionRanges, dvarFindVarHits.front())
+                : nullptr;
+        auto appendRuntimeRange = [&](const QString& label, uintptr_t hit,
+                                      const X64RuntimeFunctionRange* range) {
+            if (!range) {
+                lines << QStringLiteral("%1: sem faixa .pdata unica correspondente (nao validado)")
+                             .arg(label);
+                return;
+            }
+            const uintptr_t beginRva = range->beginVa - module.base;
+            const uintptr_t endRva = range->endVa - module.base;
+            const bool exactEntry = hit == range->beginVa;
+            lines << QStringLiteral("%1: inicio=0x%2 (RVA +0x%3), fim=0x%4 (RVA +0x%5), tamanho=0x%6, unwindRVA=+0x%7, assinatura_no_inicio=%8")
+                         .arg(label)
+                         .arg(range->beginVa, 0, 16)
+                         .arg(beginRva, 0, 16)
+                         .arg(range->endVa, 0, 16)
+                         .arg(endRva, 0, 16)
+                         .arg(range->endVa - range->beginVa, 0, 16)
+                         .arg(range->unwindInfoRva, 0, 16)
+                         .arg(exactEntry ? QStringLiteral("sim") : QStringLiteral("nao; offset +0x%1").arg(hit - range->beginVa));
+            lines << QStringLiteral("  bytes iniciais: %1")
+                         .arg(remoteMemoryPreview(pid, range->beginVa, 64));
+        };
+        if (partyHostFrameHits.size() == 1)
+            appendRuntimeRange(QStringLiteral("PartyHost_Frame"), partyHostFrameHits.front(), partyHostRange);
+        else
+            lines << QStringLiteral("PartyHost_Frame: faixa nao consultada porque a assinatura nao e unica");
+        if (dvarFindVarHits.size() == 1)
+            appendRuntimeRange(QStringLiteral("Dvar_FindVar"), dvarFindVarHits.front(), dvarFindRange);
+        else
+            lines << QStringLiteral("Dvar_FindVar: faixa nao consultada porque a assinatura nao e unica");
+
+        lines << QStringLiteral("");
+        lines << QStringLiteral("CHAMADAS E REFERENCIAS DENTRO DA FAIXA PartyHost_Frame:");
+        if (!partyHostRange) {
+            lines << QStringLiteral("(sem faixa .pdata unica; chamadas nao foram classificadas)");
+        } else if (dvarFindVarHits.size() != 1) {
+            lines << QStringLiteral("(Dvar_FindVar nao possui endereco unico; chamadas nao foram procuradas)");
+        } else {
+            bool truncatedCalls = false;
+            const auto dvarCalls = scanRuntimeFunctionForDirectCalls(
+                pid, *partyHostRange, dvarFindVarHits.front(), 64, &truncatedCalls);
+            lines << QStringLiteral("Sequencias E8 rel32 candidatas ao endereco Dvar_FindVar: %1")
+                         .arg(dvarCalls.size());
+            for (const auto& call : dvarCalls) {
+                const uintptr_t rva = call.instructionVa - module.base;
+                lines << QStringLiteral("  call candidato=0x%1 (RVA +0x%2) -> Dvar_FindVar")
+                             .arg(call.instructionVa, 0, 16).arg(rva, 0, 16);
+            }
+            if (truncatedCalls)
+                lines << QStringLiteral("  (faixa maior que 64 KiB; apenas os primeiros 64 KiB foram lidos)");
+            if (dvarCalls.empty())
+                lines << QStringLiteral("  (nenhuma sequencia E8 rel32 correspondente; chamadas indiretas nao sao detectadas)");
+
+            int inFunctionStringRefs = 0;
+            for (const RipStringReference& ref : references) {
+                if (ref.instructionVa < partyHostRange->beginVa ||
+                    ref.instructionVa >= partyHostRange->endVa)
+                    continue;
+                ++inFunctionStringRefs;
+                lines << QStringLiteral("  referencia RIP candidate: %1 instr=0x%2 -> string=0x%3 bytes=%4")
+                             .arg(ref.label)
+                             .arg(ref.instructionVa, 0, 16)
+                             .arg(ref.targetVa, 0, 16)
+                             .arg(QString::fromLatin1(ref.instructionBytes.toHex(' ').toUpper()));
+            }
+            lines << QStringLiteral("Referencias RIP a strings pesquisadas dentro da faixa: %1")
+                         .arg(inFunctionStringRefs);
+        }
+
+        lines << QStringLiteral("");
         lines << QStringLiteral("REFERENCIAS ENCONTRADAS NO CODIGO EXECUTAVEL:");
         if (references.empty()) {
             lines << QStringLiteral("(nenhuma referencia RIP-relativa direta para as strings pesquisadas)");
@@ -3262,7 +3492,10 @@ private:
         lines << QStringLiteral("- Cada linha e um candidato de referencia RIP-relative cujo destino coincide exatamente com uma string encontrada.");
         lines << QStringLiteral("- As assinaturas PartyHost_Frame e Dvar_FindVar foram encontradas em uma referencia comunitaria de IW4 multiplayer x64; uma ocorrencia unica e necessaria, mas ainda nao prova identidade de build nem ABI.");
         lines << QStringLiteral("- Se uma assinatura aparecer zero vezes, ela pode pertencer a outra revisao; se aparecer mais de uma vez, permanece ambigua e nao deve ser usada como endereco.");
-        lines << QStringLiteral("- O scanner nao faz disassembly completo: bytes coincidentes nao provam funcao, chamada ou variavel semantica.");
+        lines << QStringLiteral("- A tabela PE .pdata/RUNTIME_FUNCTION delimita faixas de funcoes x64; isso confirma limites registrados pelo compilador, nao identidade semantica por si so.");
+        lines << QStringLiteral("- Sequencias E8 rel32 sao candidatas a CALL direta e sao comparadas com o endereco exato de Dvar_FindVar; o scan nao substitui disassembly completo.");
+        lines << QStringLiteral("- Referencias RIP duplicadas ou sobrepostas nao devem ser contadas como chamadas independentes.");
+        lines << QStringLiteral("- A estrutura dvar_t e SessionDynamicData da fonte comunitaria ainda nao e considerada validada para este hash de executavel.");
         lines << QStringLiteral("- Nomes ausentes podem estar removidos, armazenados por hash ou construidos dinamicamente.");
         lines << QStringLiteral("- Enderecos e offsets de fontes x86/iw4sp.exe nao foram reutilizados no iw4mp.exe.");
         lines << QStringLiteral("RESULTADO: TRIAGEM ESTATICA x64 - nenhuma memoria foi modificada.");
