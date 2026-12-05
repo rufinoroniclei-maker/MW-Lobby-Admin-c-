@@ -70,7 +70,7 @@ party_connectTimeout 0
 party_minplayers 1
 set requireOpenNat 0
 ```
-This is a manual, experimental console route—not proof that the current executable accepts every DVAR or that matchmaking selected this PC as host. The original reference project uses an injected DLL and internal game functions; this project does not inject it.
+This is a manual, experimental console route—not proof that the current executable accepts every DVAR or that matchmaking selected this PC as host. In the reference source, `requireOpenNat` is changed through an internal DVAR function, so the copied `set requireOpenNat` line may be rejected by the console. The original reference project uses an injected DLL and internal game functions; this project does not inject it.
 
 **Force Host is intentionally fail-closed in this branch.** An AOB hit and nearby RIP-relative global are only candidates; they do not prove the target variable's type, layout, game build, or safe value. The scan is restricted to the main executable module and displays the process executable SHA-256 so a future profile can be tied to an exact build. The application therefore refuses to write to the guessed address. A version-specific profile and independent validation are required before enabling writes. The UI must not report Force Host as active merely because a scan succeeded.
 
