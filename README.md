@@ -60,7 +60,8 @@ This branch introduces a conservative UI and packet-processing pass:
 
 ### Validation still required
 
-- Build with the Windows workflow (Qt 6 / MSVC / Npcap SDK).
+- Build with the Windows workflow (Qt 6 / MSVC / Npcap SDK); CI runs `--self-test` against synthetic MW2 `0x?8` + `0x?9` and `0x?4` packets, invalid validation bytes, UTF-8 names, host identification and two players sharing one public NAT IP.
+- Compare the parser output against a real MW2 capture / MW2KT output before treating live results as verified.
 - Capture a real MW2 lobby and compare decoded party members against MW2sa output or another trusted reference.
 - Test packet fragmentation/reassembly and multiple network adapters.
 - Implement and test MW3 parsing independently.
