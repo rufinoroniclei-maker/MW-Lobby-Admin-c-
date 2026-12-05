@@ -404,8 +404,12 @@ static bool parseOnePartyPlayer(const u_char* p, int len, int& off,
     static const QRegularExpression colorCodes(QStringLiteral("\\^[0-9]"));
     name.replace(colorCodes, QString());
     name = name.trimmed();
-    if (!mw2saNickOk(name))
+    if (name.isEmpty() || name.size() > 32)
         return false;
+    for (const QChar& ch : name) {
+        if (ch.isNull() || ch.category() == QChar::Other_Control)
+            return false;
+    }
 
     const int afterName = nameEnd + 1;
     const int steamOffset = afterName + 4;
