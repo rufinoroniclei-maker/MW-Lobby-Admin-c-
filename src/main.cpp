@@ -711,6 +711,11 @@ struct PartySnapshot {
     quint16 hostInternalPort = 0;
     int playerCount = 0; // PlayerCount byte from the packet header
     int parsedPlayerCount = 0;
+    int payloadLength = 0;
+    int playerDataOffset = 0;
+    int playerBytesConsumed = 0;
+    int trailingBytes = 0;
+    QString parserStopReason;
     bool stoppedOnInvalidPlayer = false;
     quint8 packetKind = 0;
     quint64 lobbyId = 0;
@@ -834,6 +839,7 @@ static bool parsePartystatePayload(const u_char* payload, int payloadLen,
 
     if (pos >= payloadLen)
         return false;
+    const int playerDataStart = pos;
     QList<PartyPlayerInfo> players;
     int playerIndex = 0;
     while (payloadLen - pos >= 73 && playerIndex < 18) {
@@ -851,6 +857,21 @@ static bool parsePartystatePayload(const u_char* payload, int payloadLen,
         players.append(player);
         ++playerIndex;
     }
+
+    snap->payloadLength = payloadLen;
+    snap->playerDataOffset = playerDataStart;
+    snap->playerBytesConsumed = pos - playerDataStart;
+    snap->trailingBytes = payloadLen - pos;
+    if (snap->stoppedOnInvalidPlayer) {
+        snap->parserStopReason = QStringLiteral("REGISTRO_INVALIDO");
+    } else if (playerIndex >= 18 && snap->trailingBytes >= 73) {
+        snap->parserStopReason = QStringLiteral("LIMITE_DE_18_REGISTROS");
+    } else if (snap->trailingBytes > 0) {
+        snap->parserStopReason = QStringLiteral("CAUDA_MENOR_QUE_73_BYTES");
+    } else {
+        snap->parserStopReason = QStringLiteral("FIM_EXATO_DO_PAYLOAD");
+    }
+
     if (players.isEmpty())
         return false;
 
@@ -865,7 +886,16 @@ struct ParsedPlayers {
     int advertisedPlayerCount = 0;
     int packetDecodedPlayerCount = 0;
     int combinedPlayerCount = 0;
+    int payloadLength = 0;
+    int playerDataOffset = 0;
+    int playerBytesConsumed = 0;
+    int trailingBytes = 0;
+    QString parserStopReason;
     bool stoppedOnInvalidPlayer = false;
+    bool pendingFirstHalfAvailable = false;
+    int pendingFirstHalfCount = 0;
+    int pendingFollowUpPackets = 0;
+    qint64 pendingStateAgeMs = -1;
     QMap<QString, QString> byIp;
     QSet<QString> ambiguousIps;
     QMap<QString, QString> byEndpoint;
@@ -892,6 +922,8 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
     static quint16 pendingHostInternalPort = 0;
     static quint64 pendingLobbyId = 0;
     static qint64 pendingAtMs = 0;
+    static int pendingFirstHalfCount = 0;
+    static int pendingFollowUpPackets = 0;
 
     if (resetState) {
         pendingPlayers.clear();
@@ -901,6 +933,8 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
         pendingHostInternalPort = 0;
         pendingLobbyId = 0;
         pendingAtMs = 0;
+        pendingFirstHalfCount = 0;
+        pendingFollowUpPackets = 0;
         return result;
     }
 
@@ -917,6 +951,8 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
         pendingHostInternalPort = 0;
         pendingLobbyId = 0;
         pendingAtMs = 0;
+        pendingFirstHalfCount = 0;
+        pendingFollowUpPackets = 0;
     }
     if (snap.packetKind == 0x8) {
         pendingPlayers = snap.players;
@@ -926,6 +962,8 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
         pendingHostInternalPort = snap.hostInternalPort;
         pendingLobbyId = snap.lobbyId;
         pendingAtMs = now;
+        pendingFirstHalfCount = pendingPlayers.size();
+        pendingFollowUpPackets = 0;
     } else if (snap.packetKind == 0x9) {
         const bool pendingFresh = !pendingPlayers.isEmpty() &&
                                   now - pendingAtMs <= 10000;
@@ -944,7 +982,12 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
                         seen.insert(player.steamId);
                 }
             }
-            snap.players = combined;
+            // Keep the merged roster so a lobby split over more than one
+            // 0x?9 datagram does not lose players decoded from earlier parts.
+            pendingPlayers = combined;
+            pendingAtMs = now;
+            ++pendingFollowUpPackets;
+            snap.players = pendingPlayers;
             snap.hostIp = pendingHostIp;
             snap.hostInternalIp = pendingHostInternalIp;
             snap.hostPort = pendingHostPort;
@@ -959,13 +1002,26 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
         pendingHostInternalPort = 0;
         pendingLobbyId = 0;
         pendingAtMs = 0;
+        pendingFirstHalfCount = 0;
+        pendingFollowUpPackets = 0;
     }
 
     result.packetKind = snap.packetKind;
     result.advertisedPlayerCount = snap.playerCount;
     result.packetDecodedPlayerCount = snap.parsedPlayerCount;
     result.combinedPlayerCount = snap.players.size();
+    result.payloadLength = snap.payloadLength;
+    result.playerDataOffset = snap.playerDataOffset;
+    result.playerBytesConsumed = snap.playerBytesConsumed;
+    result.trailingBytes = snap.trailingBytes;
+    result.parserStopReason = snap.parserStopReason;
     result.stoppedOnInvalidPlayer = snap.stoppedOnInvalidPlayer;
+    result.pendingFirstHalfAvailable = !pendingPlayers.isEmpty() &&
+        pendingAtMs != 0 && now - pendingAtMs <= 10000;
+    result.pendingFirstHalfCount = pendingFirstHalfCount;
+    result.pendingFollowUpPackets = pendingFollowUpPackets;
+    result.pendingStateAgeMs = result.pendingFirstHalfAvailable
+        ? now - pendingAtMs : -1;
     result.hostIp = snap.hostIp;
     result.hostInternalIp = snap.hostInternalIp;
     result.hostPort = snap.hostPort;
