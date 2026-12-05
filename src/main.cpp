@@ -313,6 +313,146 @@ bool queryRemoteRange(DWORD pid, uintptr_t address, size_t length,
     return true;
 }
 
+bool sha256ExecutableSections(DWORD pid, const MainModuleInfo& module,
+                            bool expected64Bit, QString* outHash,
+                            quint64* outBytes, QString* error) {
+    if (outHash)
+        outHash->clear();
+    if (outBytes)
+        *outBytes = 0;
+    if (!pid || !module.base || !module.imageSize || !outHash || !outBytes) {
+        if (error) *error = QStringLiteral("Argumentos invalidos");
+        return false;
+    }
+
+    HANDLE process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
+    if (!process) {
+        if (error) *error = QStringLiteral("OpenProcess falhou: %1").arg(GetLastError());
+        return false;
+    }
+
+    auto readRemote = [&](uintptr_t address, void* destination, size_t length) {
+        if (!destination || !length || address < module.base ||
+            address - module.base > module.imageSize ||
+            length > module.imageSize - static_cast<size_t>(address - module.base))
+            return false;
+        SIZE_T received = 0;
+        return ReadProcessMemory(process, reinterpret_cast<LPCVOID>(address),
+                                 destination, length, &received) && received == length;
+    };
+
+    IMAGE_DOS_HEADER dos{};
+    if (!readRemote(module.base, &dos, sizeof(dos)) ||
+        dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew <= 0) {
+        CloseHandle(process);
+        if (error) *error = QStringLiteral("Cabecalho DOS do modulo invalido");
+        return false;
+    }
+
+    const uint64_t ntOffset = static_cast<uint32_t>(dos.e_lfanew);
+    const uint64_t fileHeaderOffset = ntOffset + sizeof(DWORD);
+    if (fileHeaderOffset + sizeof(IMAGE_FILE_HEADER) > module.imageSize) {
+        CloseHandle(process);
+        if (error) *error = QStringLiteral("Cabecalho PE fora da imagem");
+        return false;
+    }
+
+    DWORD signature = 0;
+    IMAGE_FILE_HEADER fileHeader{};
+    if (!readRemote(module.base + static_cast<uintptr_t>(ntOffset), &signature, sizeof(signature)) ||
+        signature != IMAGE_NT_SIGNATURE ||
+        !readRemote(module.base + static_cast<uintptr_t>(fileHeaderOffset),
+                    &fileHeader, sizeof(fileHeader)) ||
+        fileHeader.NumberOfSections == 0 || fileHeader.NumberOfSections > 96) {
+        CloseHandle(process);
+        if (error) *error = QStringLiteral("Cabecalho NT/numero de secoes invalido");
+        return false;
+    }
+
+    const uint64_t optionalHeaderOffset = fileHeaderOffset + sizeof(IMAGE_FILE_HEADER);
+    WORD optionalMagic = 0;
+    if (fileHeader.SizeOfOptionalHeader < sizeof(WORD) ||
+        optionalHeaderOffset + fileHeader.SizeOfOptionalHeader > module.imageSize ||
+        !readRemote(module.base + static_cast<uintptr_t>(optionalHeaderOffset),
+                    &optionalMagic, sizeof(optionalMagic))) {
+        CloseHandle(process);
+        if (error) *error = QStringLiteral("Cabecalho opcional PE invalido");
+        return false;
+    }
+
+    const bool pe64 = optionalMagic == IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+    const bool pe32 = optionalMagic == IMAGE_NT_OPTIONAL_HDR32_MAGIC;
+    if ((!pe32 && !pe64) || pe64 != expected64Bit) {
+        CloseHandle(process);
+        if (error) *error = QStringLiteral("Arquitetura PE nao corresponde ao processo");
+        return false;
+    }
+
+    const uint64_t sectionTableOffset = optionalHeaderOffset + fileHeader.SizeOfOptionalHeader;
+    const uint64_t sectionTableBytes =
+        uint64_t(fileHeader.NumberOfSections) * sizeof(IMAGE_SECTION_HEADER);
+    if (sectionTableOffset + sectionTableBytes > module.imageSize) {
+        CloseHandle(process);
+        if (error) *error = QStringLiteral("Tabela de secoes fora da imagem");
+        return false;
+    }
+
+    std::vector<IMAGE_SECTION_HEADER> sections(fileHeader.NumberOfSections);
+    if (!readRemote(module.base + static_cast<uintptr_t>(sectionTableOffset),
+                    sections.data(), static_cast<size_t>(sectionTableBytes))) {
+        CloseHandle(process);
+        if (error) *error = QStringLiteral("Nao foi possivel ler a tabela de secoes");
+        return false;
+    }
+
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    std::vector<char> buffer(1024 * 1024);
+    quint64 totalBytes = 0;
+    int executableSections = 0;
+    for (const IMAGE_SECTION_HEADER& section : sections) {
+        if (!(section.Characteristics & IMAGE_SCN_MEM_EXECUTE))
+            continue;
+        const size_t sectionSize = static_cast<size_t>(section.Misc.VirtualSize);
+        const size_t sectionRva = static_cast<size_t>(section.VirtualAddress);
+        if (!sectionSize)
+            continue;
+        if (sectionRva > module.imageSize || sectionSize > module.imageSize - sectionRva) {
+            CloseHandle(process);
+            if (error) *error = QStringLiteral("Secao executavel excede os limites da imagem");
+            return false;
+        }
+
+        ++executableSections;
+        size_t offset = 0;
+        while (offset < sectionSize) {
+            const size_t chunk = (std::min)(buffer.size(), sectionSize - offset);
+            const uintptr_t address = module.base + sectionRva + offset;
+            SIZE_T received = 0;
+            if (!ReadProcessMemory(process, reinterpret_cast<LPCVOID>(address),
+                                  buffer.data(), chunk, &received) || received != chunk) {
+                CloseHandle(process);
+                if (error) *error = QStringLiteral("Falha ao ler secao executavel em 0x%1")
+                                        .arg(address, 0, 16);
+                return false;
+            }
+            hash.addData(buffer.data(), static_cast<qsizetype>(chunk));
+            offset += chunk;
+            totalBytes += chunk;
+        }
+    }
+    CloseHandle(process);
+
+    if (executableSections == 0 || totalBytes == 0) {
+        if (error) *error = QStringLiteral("Nenhuma secao executavel encontrada");
+        return false;
+    }
+    *outHash = QString::fromLatin1(hash.result().toHex()).toUpper();
+    *outBytes = totalBytes;
+    if (error)
+        error->clear();
+    return true;
+}
+
 QString memoryProtectionName(DWORD protection) {
     switch (protection & 0xFF) {
     case PAGE_READONLY: return QStringLiteral("READONLY");
@@ -354,6 +494,16 @@ QString buildLegacyForceHostDiagnostic(DWORD pid) {
     }
     lines << QStringLiteral("Base do modulo: 0x%1").arg(module.base, 0, 16);
     lines << QStringLiteral("Tamanho da imagem: 0x%1").arg(module.imageSize, 0, 16);
+    QString codeHashError;
+    QString codeHash;
+    quint64 codeBytes = 0;
+    if (sha256ExecutableSections(pid, module, *bitness, &codeHash, &codeBytes,
+                                 &codeHashError)) {
+        lines << QStringLiteral("SHA256 das secoes executaveis em memoria: %1").arg(codeHash);
+        lines << QStringLiteral("Bytes executaveis incluidos: %1").arg(codeBytes);
+    } else {
+        lines << QStringLiteral("SHA256 do codigo em memoria: indisponivel (%1)").arg(codeHashError);
+    }
     lines << QStringLiteral("Slot legado (VA absoluto): 0x%1")
                  .arg(kLegacyForceHostPointerSlotVa, 0, 16);
     lines << QStringLiteral("Offset do campo: +0x%1").arg(kLegacyForceHostFieldOffset, 0, 16);
