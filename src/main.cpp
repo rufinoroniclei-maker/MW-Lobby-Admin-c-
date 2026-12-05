@@ -392,6 +392,10 @@ static bool parseOnePartyPlayer(const u_char* p, int len, int& off, PartyPlayerI
         off = save;
         return false;
     }
+    if (off + 3 >= len) {
+        off = save;
+        return false;
+    }
     off += 3; // unknown2
     if (off >= len) {
         off = save;
@@ -1127,6 +1131,15 @@ private:
                 break;
             }
         }
+        // A lista principal mostra somente jogadores com nickname confirmado.
+        // Endpoints sem identidade continuam nas estatisticas internas/diagnostico.
+        if (st.nick.isEmpty()) {
+            if (row >= 0)
+                table_->removeRow(row);
+            status_->setText(QStringLiteral("Jogadores identificados: %1 | Endpoints em diagnostico: %2")
+                                 .arg(table_->rowCount()).arg(stats_.size()));
+            return;
+        }
         const bool sortOn = table_->isSortingEnabled();
         table_->setSortingEnabled(false);
         if (row < 0) {
@@ -1361,6 +1374,7 @@ private:
         }
         if (!resolvedAddress_.load()) {
             forceHostButton_->setChecked(false);
+            forceHostStatus_->setText(QStringLiteral("Bloqueado: alvo nao validado para esta versao"));
             QMessageBox::warning(this, QStringLiteral("Force Host"),
                 QStringLiteral("Force Host bloqueado: o AOB encontrado ainda nao valida o tipo e a estrutura do alvo.\\n"
                                "Nao sera feita escrita em endereco presumido. Precisamos de um perfil validado para esta versao do jogo."));
