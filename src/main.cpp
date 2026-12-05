@@ -74,34 +74,6 @@ QString ipv4String(const u_char* p) {
     return QString::fromLatin1(buf);
 }
 
-QSet<QString> getLocalIPv4Addresses() {
-    QSet<QString> result;
-    ULONG bytes = 0;
-    const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
-                        GAA_FLAG_SKIP_DNS_SERVER;
-    if (GetAdaptersAddresses(AF_INET, flags, nullptr, nullptr, &bytes) != ERROR_BUFFER_OVERFLOW ||
-        bytes == 0)
-        return result;
-
-    std::vector<unsigned char> storage(bytes);
-    auto* adapters = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(storage.data());
-    if (GetAdaptersAddresses(AF_INET, flags, nullptr, adapters, &bytes) != NO_ERROR)
-        return result;
-
-    for (auto* adapter = adapters; adapter; adapter = adapter->Next) {
-        for (auto* address = adapter->FirstUnicastAddress; address; address = address->Next) {
-            if (!address->Address.lpSockaddr ||
-                address->Address.lpSockaddr->sa_family != AF_INET)
-                continue;
-            const auto* ipv4 = reinterpret_cast<const sockaddr_in*>(address->Address.lpSockaddr);
-            char text[INET_ADDRSTRLEN]{};
-            if (inet_ntop(AF_INET, &ipv4->sin_addr, text, sizeof(text)))
-                result.insert(QString::fromLatin1(text));
-        }
-    }
-    return result;
-}
-
 QSet<QString> getAdapterIPv4Addresses(const QString& deviceName) {
     QSet<QString> result;
     char errbuf[PCAP_ERRBUF_SIZE]{};
@@ -123,6 +95,86 @@ QSet<QString> getAdapterIPv4Addresses(const QString& deviceName) {
     }
     pcap_freealldevs(devices);
     return result;
+}
+
+QString normalizeNpcapAdapterIdentifier(QString identifier) {
+    identifier = identifier.trimmed().toLower();
+    const QString npfPrefix = QStringLiteral("\\device\\npf_");
+    if (identifier.startsWith(npfPrefix))
+        identifier.remove(0, npfPrefix.size());
+    identifier.remove(QRegularExpression(QStringLiteral("[^a-z0-9]")));
+    return identifier;
+}
+
+bool isRealtekAdapterText(const QString& text) {
+    return text.contains(QStringLiteral("realtek"), Qt::CaseInsensitive);
+}
+
+QMap<QString, QString> getWindowsAdapterDescriptions() {
+    QMap<QString, QString> result;
+    ULONG bytes = 0;
+    const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
+                        GAA_FLAG_SKIP_DNS_SERVER;
+    if (GetAdaptersAddresses(AF_UNSPEC, flags, nullptr, nullptr, &bytes) != ERROR_BUFFER_OVERFLOW ||
+        bytes == 0)
+        return result;
+
+    std::vector<unsigned char> storage(bytes);
+    auto* adapters = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(storage.data());
+    if (GetAdaptersAddresses(AF_UNSPEC, flags, nullptr, adapters, &bytes) != NO_ERROR)
+        return result;
+
+    for (auto* adapter = adapters; adapter; adapter = adapter->Next) {
+        if (!adapter->AdapterName)
+            continue;
+        const QString identifier = normalizeNpcapAdapterIdentifier(
+            QString::fromLocal8Bit(adapter->AdapterName));
+        if (identifier.isEmpty())
+            continue;
+
+        QStringList labels;
+        if (adapter->Description)
+            labels << QString::fromWCharArray(adapter->Description);
+        if (adapter->FriendlyName)
+            labels << QString::fromWCharArray(adapter->FriendlyName);
+        result.insert(identifier, labels.join(QStringLiteral(" | ")));
+    }
+    return result;
+}
+
+bool isRealtekNpcapDevice(const pcap_if_t* device,
+                          const QMap<QString, QString>& windowsAdapters) {
+    if (!device || !device->name)
+        return false;
+
+    const QString deviceName = QString::fromLocal8Bit(device->name);
+    const QString description = device->description
+        ? QString::fromLocal8Bit(device->description) : QString();
+    if (isRealtekAdapterText(description) || isRealtekAdapterText(deviceName))
+        return true;
+
+    const QString identifier = normalizeNpcapAdapterIdentifier(deviceName);
+    const QString windowsLabel = windowsAdapters.value(identifier);
+    return !windowsLabel.isEmpty() && isRealtekAdapterText(windowsLabel);
+}
+
+bool isRealtekNpcapDeviceName(const QString& deviceName) {
+    char errbuf[PCAP_ERRBUF_SIZE]{};
+    pcap_if_t* devices = nullptr;
+    if (pcap_findalldevs(&devices, errbuf) != 0)
+        return false;
+
+    const QMap<QString, QString> windowsAdapters = getWindowsAdapterDescriptions();
+    bool found = false;
+    for (pcap_if_t* device = devices; device; device = device->next) {
+        if (device->name &&
+            QString::fromLocal8Bit(device->name) == deviceName) {
+            found = isRealtekNpcapDevice(device, windowsAdapters);
+            break;
+        }
+    }
+    pcap_freealldevs(devices);
+    return found;
 }
 
 QString quoteForNetsh(const QString& s) {
@@ -2873,6 +2925,18 @@ bool runResearchGuardSelfTests(QString* failure) {
         if (failure) *failure = QStringLiteral("Research guard self-test: ") + message;
         return false;
     };
+    if (!isRealtekAdapterText(QStringLiteral("Realtek PCIe GbE Family Controller")) ||
+        !isRealtekAdapterText(QStringLiteral("REALTEK USB 2.5GbE Family Controller")))
+        return fail(QStringLiteral("Realtek filtering must be case-insensitive and match adapter descriptions"));
+    if (isRealtekAdapterText(QStringLiteral("Intel(R) Ethernet Controller I225-V")) ||
+        isRealtekAdapterText(QStringLiteral("Microsoft Wi-Fi Direct Virtual Adapter")) ||
+        isRealtekAdapterText(QStringLiteral("Qualcomm Wireless Adapter")))
+        return fail(QStringLiteral("non-Realtek network adapters must remain excluded"));
+    if (normalizeNpcapAdapterIdentifier(QStringLiteral("\\Device\\NPF_{A1-B2-C3}")) !=
+            QStringLiteral("a1b2c3") ||
+        normalizeNpcapAdapterIdentifier(QStringLiteral("{A1-B2-C3}")) !=
+            QStringLiteral("a1b2c3"))
+        return fail(QStringLiteral("Npcap device path and Windows adapter GUID must normalize to the same identifier"));
     const QString hostCategory = lobbyParameterCategory(QStringLiteral("party_host"));
     if (!hostCategory.contains(QStringLiteral("semantica da build")) ||
         hostCategory.contains(QStringLiteral("DVAR_ROM")))
@@ -2929,11 +2993,14 @@ public:
         layout->addLayout(gameRow);
 
         auto* top = new QHBoxLayout();
-        top->addWidget(new QLabel(QStringLiteral("Interface:")));
+        auto* adapterLabel = new QLabel(QStringLiteral("Interface (somente Realtek):"));
+        top->addWidget(adapterLabel);
         adapters_ = new QComboBox();
         adapters_->setMinimumWidth(400);
+        adapters_->setToolTip(QStringLiteral(
+            "Somente interfaces identificadas como Realtek pela descricao do Windows/Npcap aparecem aqui."));
         top->addWidget(adapters_, 1);
-        refreshButton_ = new QPushButton(QStringLiteral("Atualizar"));
+        refreshButton_ = new QPushButton(QStringLiteral("Atualizar Realtek"));
         top->addWidget(refreshButton_);
         layout->addLayout(top);
 
@@ -3232,26 +3299,52 @@ private:
     }
 
     void loadAdapters() {
+        const QString previousDevice = adapters_->currentData().toString();
         adapters_->clear();
         if (!ensureNpcapRuntime()) {
             status_->setText(QStringLiteral("Npcap nao instalado: instale o runtime para capturar."));
             startButton_->setEnabled(false);
             return;
         }
-        startButton_->setEnabled(true);
+
         char errbuf[PCAP_ERRBUF_SIZE]{};
         pcap_if_t* all = nullptr;
         if (pcap_findalldevs(&all, errbuf) == -1) {
-            status_->setText(QString::fromLocal8Bit(errbuf));
+            status_->setText(QStringLiteral("Falha ao listar interfaces Npcap: %1")
+                .arg(QString::fromLocal8Bit(errbuf)));
+            startButton_->setEnabled(false);
             return;
         }
+
+        const QMap<QString, QString> windowsAdapters = getWindowsAdapterDescriptions();
         for (pcap_if_t* d = all; d; d = d->next) {
+            if (!isRealtekNpcapDevice(d, windowsAdapters))
+                continue;
             const QString desc = d->description ? QString::fromLocal8Bit(d->description)
                                                 : QString::fromLocal8Bit(d->name);
             adapters_->addItem(desc, QString::fromLocal8Bit(d->name));
         }
         pcap_freealldevs(all);
-        status_->setText(QStringLiteral("%1 interface(s)").arg(adapters_->count()));
+
+        if (!previousDevice.isEmpty()) {
+            const int previousIndex = adapters_->findData(previousDevice);
+            if (previousIndex >= 0)
+                adapters_->setCurrentIndex(previousIndex);
+        }
+
+        const int realtekCount = adapters_->count();
+        startButton_->setEnabled(realtekCount > 0);
+        refreshButton_->setEnabled(!running_);
+        if (realtekCount == 0) {
+            status_->setText(QStringLiteral(
+                "Nenhuma interface Realtek foi identificada pelo Npcap/Windows. "
+                "Verifique o driver Realtek e atualize a lista."));
+        } else {
+            status_->setText(QStringLiteral(
+                "Filtro Realtek ativo: %1 interface(s) disponivel(is). "
+                "As demais interfaces estao ocultas.")
+                .arg(realtekCount));
+        }
     }
 
     void startCapture(bool automatic = false) {
@@ -3281,9 +3374,18 @@ private:
             return;
         }
         const QString selectedDevice = adapters_->currentData().toString();
+        if (!isRealtekNpcapDeviceName(selectedDevice)) {
+            const QString message = QStringLiteral(
+                "Captura bloqueada: a interface selecionada nao foi confirmada como Realtek.");
+            status_->setText(message);
+            if (!automatic)
+                QMessageBox::warning(this, QStringLiteral("Somente Realtek"), message);
+            loadAdapters();
+            return;
+        }
+        // Deliberately use only addresses attached to the selected Realtek
+        // Npcap device. Never mix in IPs from Intel, Wi-Fi, VPN or virtual NICs.
         localIPv4_ = getAdapterIPv4Addresses(selectedDevice);
-        if (localIPv4_.isEmpty())
-            localIPv4_ = getLocalIPv4Addresses();
         fragmentCache_.clear();
         extractPlayersMw2saStyle(nullptr, 0, true);
         lastPartyDiagnosticReport_.clear();
