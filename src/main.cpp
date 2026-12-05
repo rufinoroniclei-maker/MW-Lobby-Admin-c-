@@ -45,6 +45,7 @@
 #include <vector>
 #include <cstring>
 #include <algorithm>
+#include <limits>
 #include <optional>
 
 #pragma comment(lib, "psapi.lib")
@@ -245,6 +246,8 @@ constexpr uintptr_t kLegacyForceHostFieldOffset = 12;
 constexpr quint32 kLegacyForceHostEnableValue = 1;
 constexpr quint32 kLegacyForceHostDisableValue = 4;
 constexpr uintptr_t kExpectedLegacyImageBase = 0x00400000;
+
+bool readProcessUInt32(DWORD pid, uintptr_t address, quint32* out);
 
 struct MainModuleInfo {
     uintptr_t base = 0;
