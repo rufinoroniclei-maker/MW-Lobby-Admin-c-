@@ -20,15 +20,15 @@ Offsets absolutos antigos (ex. `133A5A4`) **não funcionam** no `iw4mp.exe` x64.
 ```
 (mesmo formato; o scan resolve o global em runtime)
 
-### O que o scan faz agora
+### O que o scan faz agora (somente leitura)
 
-1. Localiza o AOB no módulo principal  
-2. Procura `mov [rip+disp], rax` (`48 89 05`) na vizinhança  
-3. Resolve o **VA do global** (ponteiro de dvar)  
-4. Preenche o offset manual e usa esse alvo no Force Host  
+1. Localiza o AOB no módulo principal.
+2. Confere e decodifica os operandos RIP-relative das instruções `LEA RCX`, `CALL rel32` e `LEA R9` da âncora conhecida.
+3. Mostra os destinos calculados, bytes em memória e prévia ASCII quando legível.
+4. Lista referências `48 89 05` próximas ao Hit, com o VA do global, seu valor de ponteiro e uma prévia da memória apontada.
+5. Copia um relatório completo com SHA-256 do executável, arquitetura, base e RVA dos endereços.
 
-Marque **ptr+12** só se estiver na lógica clássica de ponteiro de party; para global de dvar, teste também **desmarcado** (escrita direta).
-
+**Importante:** `48 89 05` próximo ao Hit é apenas uma heurística e pode produzir falsos positivos. Uma LEA ou uma string chamada `xblive_hostingprivateparty` também não prova que o endereço seja o controle que escolhe o host. Não use os candidatos como endereços de escrita, não aplique `ptr+12` por suposição e não trate um scan bem-sucedido como Force Host ativo. A gravação automática continua bloqueada até confirmar semântica, tipo, layout e build exatos do executável.
 ## Nicks
 
 Extraídos de payloads `partystate` (método MW2sa / RE pública).
