@@ -3656,11 +3656,11 @@ public:
         forceHostButton_->setCheckable(true);
         forceHostButton_->setEnabled(false);
         r3->addWidget(forceHostButton_);
-        copyForceHostOnButton_ = new QPushButton(QStringLiteral("Copiar comandos ON"));
-        copyForceHostOffButton_ = new QPushButton(QStringLiteral("Copiar comandos OFF"));
+        copyForceHostOnButton_ = new QPushButton(QStringLiteral("Preset legado ON (experimental)"));
+        copyForceHostOffButton_ = new QPushButton(QStringLiteral("Preset legado OFF (experimental)"));
         r3->addWidget(copyForceHostOnButton_);
         r3->addWidget(copyForceHostOffButton_);
-        forceHostStatus_ = new QLabel(QStringLiteral("PRIORIDADE: Force Host | perfil x64 nao validado; assistente manual parcial"));
+        forceHostStatus_ = new QLabel(QStringLiteral("Force Host x64 pendente | presets de console sao legados/experimentais"));
         r3->addWidget(forceHostStatus_, 1);
         fh->addLayout(r3);
         layout->addWidget(fhBox);
@@ -4808,15 +4808,14 @@ private:
                              "party_minplayers 1\n");
         QApplication::clipboard()->setText(commands);
         forceHostStatus_->setText(enable
-            ? QStringLiteral("Comandos ON copiados; cole no console do MW2")
-            : QStringLiteral("Comandos OFF copiados; cole no console do MW2"));
-        QMessageBox::information(this, QStringLiteral("Force Host - console"),
-            QStringLiteral("Os tres comandos de console foram copiados.\n\n"
-                           "O projeto de referencia também chama internamente "
-                           "DVAR::SetBoolByName(\"requireOpenNat\", true/false); "
-                           "isso nao equivale a um comando 'set' e nao e reproduzido por este assistente externo. "
-                           "O helper e parcial, nao escolhe o host por si so e nao altera memoria do jogo. "
-                           "A compatibilidade dos comandos com esta build ainda precisa ser testada."));
+            ? QStringLiteral("Preset legado ON copiado | experimental, sem validacao Steam x64")
+            : QStringLiteral("Preset legado OFF copiado | experimental, sem validacao Steam x64"));
+        QMessageBox::information(this, QStringLiteral("Force Host - preset legado experimental"),
+            QStringLiteral("O preset de console foi copiado, mas NAO esta validado para o seu iw4mp.exe Steam x64.\\n\\n"
+                           "Os comandos derivam de uma referencia comunitaria antiga e nao reproduzem o mecanismo interno completo de NAT/elegibilidade. "
+                           "Outra referencia x86 usa valor oposto para requireOpenNat e tambem altera natType/doWeSuckAsHost. "
+                           "Este botao apenas copia texto: nao aplica configuracoes, nao altera memoria e nao garante que sua maquina sera escolhida como host. "
+                           "Use somente em teste controlado e restaure os valores originais manualmente."));
     }
 
     void copyIw4xDediGuide() {
