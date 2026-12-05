@@ -57,7 +57,12 @@ jobs:
         shell: pwsh
         run: |
           & "build\MW-Lobby-Admin-Roni.exe" --self-test
-          if ($LASTEXITCODE -ne 0) { throw "MW2 partystate parser self-tests failed" }
+          if ($LASTEXITCODE -ne 0) {
+            if (Test-Path "partystate-self-test-failure.txt") {
+              Get-Content "partystate-self-test-failure.txt"
+            }
+            throw "MW2 partystate parser self-tests failed"
+          }
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
