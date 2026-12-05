@@ -109,3 +109,4 @@ The application now has **Diagnosticar perfil legado**. It is read-only and repo
 - Se a direção do pacote não puder ser determinada porque os dois endpoints não correspondem a um IP local e usam portas peer equivalentes, a lista de jogadores do partystate ainda é processada, mas o endpoint remoto do próprio pacote não é inventado.
 - O parser preserva separadamente o byte `PlayerCount` do cabeçalho e a quantidade de registros decodificados. A interface inclui **Copiar diagnostico dos jogadores**, com tipo do pacote, contagem bruta, registros do pacote, lista combinada após 0x?8/0x?9 e a relação dos jogadores.
 - O self-test agora cobre uma sala sintética de 12 jogadores dividida entre 0x?8 e 0x?9, incluindo a deduplicação do último jogador repetido no início do pacote de continuação.
+- The protocol's 64-byte UTF-8 name bound is retained, but a separate 32-character restriction was removed; a regression now verifies a valid 40-character nickname is not discarded.
