@@ -3650,6 +3650,7 @@ private:
                              .arg(control.pointerReadable
                                  ? QStringLiteral("0x%1").arg(control.pointerValue, 0, 16)
                                  : QStringLiteral("(nao legivel)"));
+            }
             if (allCalls.empty())
                 lines << QStringLiteral("(nenhuma sequencia E8 rel32 encontrada)");
             if (indirectControls.empty())
