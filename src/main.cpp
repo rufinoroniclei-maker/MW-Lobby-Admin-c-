@@ -464,52 +464,102 @@ struct ParsedPlayers {
 };
 
 // API usada pelo captura: devolve mapa IP -> nick (e steam opcional via stats)
+static QString endpointKey(const QString& ip, quint16 port) {
+    return ip + QLatin1Char(':') + QString::number(port);
+}
+
 static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payloadLen) {
     ParsedPlayers result;
     PartySnapshot snap;
     if (!parsePartystatePayload(payload, payloadLen, &snap))
         return result;
 
-    // MW2KT: tipo 8 guarda a primeira metade; tipo 9 completa e remove duplicados.
     static QList<PartyPlayerInfo> pendingPlayers;
     static QString pendingHostIp;
+    static QString pendingHostInternalIp;
     static quint16 pendingHostPort = 0;
+    static quint16 pendingHostInternalPort = 0;
+    static qint64 pendingAtMs = 0;
 
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (snap.packetKind == 0x8) {
         pendingPlayers = snap.players;
         pendingHostIp = snap.hostIp;
+        pendingHostInternalIp = snap.hostInternalIp;
         pendingHostPort = snap.hostPort;
-        return result;
-    }
-    if (snap.packetKind == 0x9) {
-        QSet<quint64> seen;
-        QList<PartyPlayerInfo> combined;
-        for (const PartyPlayerInfo& player : pendingPlayers) {
-            combined.append(player);
-            seen.insert(player.steamId);
-        }
-        for (const PartyPlayerInfo& player : snap.players) {
-            if (!seen.contains(player.steamId)) {
+        pendingHostInternalPort = snap.hostInternalPort;
+        pendingAtMs = now;
+    } else if (snap.packetKind == 0x9) {
+        const bool pendingFresh = !pendingPlayers.isEmpty() &&
+                                  now - pendingAtMs <= 10000;
+        if (pendingFresh) {
+            QSet<quint64> seen;
+            QList<PartyPlayerInfo> combined;
+            for (const PartyPlayerInfo& player : pendingPlayers) {
                 combined.append(player);
-                seen.insert(player.steamId);
+                if (player.steamId)
+                    seen.insert(player.steamId);
             }
+            for (const PartyPlayerInfo& player : snap.players) {
+                if (!player.steamId || !seen.contains(player.steamId)) {
+                    combined.append(player);
+                    if (player.steamId)
+                        seen.insert(player.steamId);
+                }
+            }
+            snap.players = combined;
+            snap.hostIp = pendingHostIp;
+            snap.hostInternalIp = pendingHostInternalIp;
+            snap.hostPort = pendingHostPort;
+            snap.hostInternalPort = pendingHostInternalPort;
         }
-        snap.players = combined;
-        snap.hostIp = pendingHostIp;
-        snap.hostPort = pendingHostPort;
         pendingPlayers.clear();
         pendingHostIp.clear();
+        pendingHostInternalIp.clear();
         pendingHostPort = 0;
+        pendingHostInternalPort = 0;
+        pendingAtMs = 0;
+    } else if (snap.packetKind == 0x4) {
+        pendingPlayers.clear();
+        pendingHostIp.clear();
+        pendingHostInternalIp.clear();
+        pendingHostPort = 0;
+        pendingHostInternalPort = 0;
+        pendingAtMs = 0;
     }
 
     result.hostIp = snap.hostIp;
     result.hostPort = snap.hostPort;
     result.players = snap.players;
-    for (const PartyPlayerInfo& player : snap.players) {
-        if (!player.externalIp.isEmpty() && player.externalIp != QLatin1String("0.0.0.0"))
-            result.byIp[player.externalIp] = player.name;
-        if (!player.internalIp.isEmpty() && player.internalIp != QLatin1String("0.0.0.0"))
-            result.byIp[player.internalIp] = player.name;
+
+    QMap<QString, QString> ipCandidates;
+    for (PartyPlayerInfo& player : result.players) {
+        player.isHost = !result.hostIp.isEmpty() &&
+                        player.externalIp == result.hostIp &&
+                        (result.hostPort == 0 || player.externalPort == result.hostPort);
+
+        const auto addEndpoint = [&](const QString& ip, quint16 port) {
+            if (ip.isEmpty() || ip == QLatin1String("0.0.0.0") || port == 0)
+                return;
+            result.byEndpoint[endpointKey(ip, port)] = player.name;
+        };
+        addEndpoint(player.externalIp, player.externalPort);
+        addEndpoint(player.internalIp, player.internalPort);
+
+        const auto addIpCandidate = [&](const QString& ip) {
+            if (ip.isEmpty() || ip == QLatin1String("0.0.0.0") ||
+                result.ambiguousIps.contains(ip))
+                return;
+            if (ipCandidates.contains(ip) && ipCandidates.value(ip) != player.name) {
+                result.byIp.remove(ip);
+                result.ambiguousIps.insert(ip);
+                return;
+            }
+            ipCandidates[ip] = player.name;
+            result.byIp[ip] = player.name;
+        };
+        addIpCandidate(player.externalIp);
+        addIpCandidate(player.internalIp);
     }
     return result;
 }
@@ -898,8 +948,9 @@ private:
     std::atomic_bool running_{false};
     QSet<QString> blocked_;
     QMap<QString, EndpointStats> stats_;
-    QMap<QString, QString> playerNickByIp_;
+    QMap<QString, QString> playerNickByEndpoint_;
     QString hostIp_;
+    quint16 hostPort_ = 0;
     QStringList memoryNicks_;
 
     std::atomic_bool forceHostRunning_{false};
@@ -1053,24 +1104,29 @@ private:
         if (game_ == GameKind::MW2 && payLen >= 32)
             parsedPlayers = extractPlayersMw2saStyle(packet + payOff, payLen);
         const QMap<QString, QString> ipToNick = parsedPlayers.byIp;
+        const QSet<QString> ambiguousPlayerIps = parsedPlayers.ambiguousIps;
+        const QMap<QString, QString> playerByEndpoint = parsedPlayers.byEndpoint;
         const QList<PartyPlayerInfo> partyPlayers = parsedPlayers.players;
         const QString packetHostIp = parsedPlayers.hostIp;
+        const quint16 packetHostPort = parsedPlayers.hostPort;
 
         const QString time = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
         if (!self)
             return;
 
         // Atualiza o endpoint remoto do pacote
-        QString nick = ipToNick.value(remoteIp);
-        if (nick.isEmpty() && !ipToNick.isEmpty())
-            nick = ipToNick.value(remoteIp); // keep
+        QString nick = playerByEndpoint.value(endpointKey(remoteIp, remotePort));
+        if (nick.isEmpty() && !ambiguousPlayerIps.contains(remoteIp))
+            nick = ipToNick.value(remoteIp);
 
         QMetaObject::invokeMethod(self, [self, remoteIp, remotePort, outgoing, time, nick,
-                                         ipToNick, partyPlayers, packetHostIp] {
+                                         ipToNick, partyPlayers, packetHostIp,
+                                         packetHostPort] {
             if (!self)
                 return;
             if (!packetHostIp.isEmpty()) {
                 self->hostIp_ = packetHostIp;
+                self->hostPort_ = packetHostPort;
                 self->refreshHostColumn();
             }
             // Popula a lista diretamente dos membros do partystate, incluindo
@@ -1085,11 +1141,6 @@ private:
                                     time, player.name);
             }
             self->upsertRow(remoteIp, QString::number(remotePort), outgoing, time, nick);
-            for (auto it = ipToNick.constBegin(); it != ipToNick.constEnd(); ++it) {
-                if (it.key() == remoteIp)
-                    continue;
-                self->applyNickToIp(it.key(), it.value());
-            }
         }, Qt::QueuedConnection);
     }
 
@@ -1099,10 +1150,11 @@ private:
         EndpointStats& st = stats_[key];
         if (outgoing) ++st.packetsOut; else ++st.packetsIn;
         st.lastSeen = time;
+        const QString endpoint = endpointKey(ip, port.toUShort());
         if (!nick.trimmed().isEmpty())
-            playerNickByIp_[ip] = nick.trimmed();
+            playerNickByEndpoint_[endpoint] = nick.trimmed();
         if (st.nick.isEmpty())
-            st.nick = playerNickByIp_.value(ip);
+            st.nick = playerNickByEndpoint_.value(endpoint);
 
         // tenta casar nick de memoria se ainda vazio
         if (st.nick.isEmpty() && !memoryNicks_.isEmpty() && st.packetsIn + st.packetsOut >= 3) {
@@ -1141,7 +1193,9 @@ private:
             st.nick.isEmpty() ? QStringLiteral("—") : st.nick,
             ip, port,
             hostIp_.isEmpty() ? QStringLiteral("—")
-                              : (ip == hostIp_ ? QStringLiteral("SIM") : QStringLiteral("NÃO"))
+                              : (ip == hostIp_ &&
+                                 (hostPort_ == 0 || port.toUShort() == hostPort_)
+                                     ? QStringLiteral("SIM") : QStringLiteral("NÃO"))
         };
         for (int c = 0; c < 4; ++c) {
             if (!table_->item(row, c))
@@ -1155,38 +1209,19 @@ private:
     }
 
     
-    void applyNickToIp(const QString& ip, const QString& nick) {
-        if (ip.isEmpty() || nick.isEmpty())
-            return;
-        playerNickByIp_[ip] = nick;
-        // atualiza todas as linhas com esse IP
-        for (int i = 0; i < table_->rowCount(); ++i) {
-            if (table_->item(i, 1) && table_->item(i, 1)->text() == ip) {
-                if (!table_->item(i, 0))
-                    table_->setItem(i, 0, new QTableWidgetItem());
-                table_->item(i, 0)->setText(nick);
-                const QString port = table_->item(i, 2) ? table_->item(i, 2)->text() : QString();
-                const QString key = ip + QLatin1Char(':') + port;
-                if (stats_.contains(key))
-                    stats_[key].nick = nick;
-            }
-        }
-        // se ainda nao existe linha, registra nick para quando o endpoint aparecer
-        for (auto it = stats_.begin(); it != stats_.end(); ++it) {
-            if (it.key().startsWith(ip + QLatin1Char(':')))
-                it.value().nick = nick;
-        }
-    }
-
-    void refreshHostColumn() {
+    void refreshHostColumn()    void refreshHostColumn() {
         for (int row = 0; row < table_->rowCount(); ++row) {
             if (!table_->item(row, 1))
                 continue;
             const QString ip = table_->item(row, 1)->text();
             if (!table_->item(row, 3))
                 table_->setItem(row, 3, new QTableWidgetItem());
-            table_->item(row, 3)->setText(ip == hostIp_ ? QStringLiteral("SIM")
-                                                        : QStringLiteral("NÃO"));
+            const QString port = table_->item(row, 2)
+                ? table_->item(row, 2)->text() : QString();
+            const bool isHost = ip == hostIp_ &&
+                                (hostPort_ == 0 || port.toUShort() == hostPort_);
+            table_->item(row, 3)->setText(isHost ? QStringLiteral("SIM")
+                                                 : QStringLiteral("NÃO"));
         }
     }
 
