@@ -107,14 +107,6 @@ bool isMw3Port(quint16 p) {
     // 3074 padrao; faixa expandida + portas comuns de peer/VPN vistas no seu CSV (30000+)
     return (p >= 3074 && p <= 3200) || (p >= 30000 && p <= 30150);
 }
-bool isTargetPort(quint16 p, GameKind game) {
-    if (game == GameKind::MW2)
-        return isMw2Port(p) || (p >= 30000 && p <= 30150);
-    if (game == GameKind::MW3)
-        return isMw3Port(p) || (p >= 30000 && p <= 30150);
-    return isMw2Port(p) || isMw3Port(p) || (p >= 30000 && p <= 30150);
-}
-
 bool isPrimaryGamePort(quint16 p, GameKind game) {
     if (game == GameKind::MW2)
         return isMw2Port(p);
@@ -324,102 +316,11 @@ struct PartySnapshot {
     qint64 updatedMs = 0;
 };
 
-static QString readNullAscii(const u_char* p, int len, int& offset, int maxLen = 64) {
-    if (offset < 0 || offset >= len)
-        return {};
-    const int start = offset;
-    while (offset < len && offset - start < maxLen && p[offset] != 0) {
-        if (p[offset] < 0x20 || p[offset] > 0x7E)
-            return {};
-        ++offset;
-    }
-    if (offset >= len)
-        return {};
-    const int n = offset - start;
-    ++offset; // skip null
-    if (n <= 0)
-        return {};
-    return QString::fromLatin1(reinterpret_cast<const char*>(p + start), n);
-}
-
-static QString readNullUtf8Loose(const u_char* p, int len, int& offset, int maxLen = 32) {
-    if (offset < 0 || offset >= len)
-        return {};
-    const int start = offset;
-    while (offset < len && offset - start < maxLen && p[offset] != 0)
-        ++offset;
-    if (offset >= len && start == offset)
-        return {};
-    const int n = offset - start;
-    if (offset < len && p[offset] == 0)
-        ++offset;
-    if (n < 1 || n > maxLen)
-        return {};
-    QString s = QString::fromUtf8(reinterpret_cast<const char*>(p + start), n);
-    if (s.contains(QChar::ReplacementCharacter))
-        s = QString::fromLatin1(reinterpret_cast<const char*>(p + start), n);
-    // strip CoD colors ^0-^9
-    static const QRegularExpression re(QStringLiteral("\\^[0-9]"));
-    s.replace(re, QString());
-    s = s.trimmed();
-    return s;
-}
-
-static bool readU32(const u_char* p, int len, int& off, quint32* out) {
-    if (off + 4 > len) return false;
-    memcpy(out, p + off, 4);
-    off += 4;
-    return true;
-}
-static bool readU64(const u_char* p, int len, int& off, quint64* out) {
-    if (off + 8 > len) return false;
-    memcpy(out, p + off, 8);
-    off += 8;
-    return true;
-}
-static bool readU16(const u_char* p, int len, int& off, quint16* out) {
-    if (off + 2 > len) return false;
-    memcpy(out, p + off, 2);
-    off += 2;
-    return true;
-}
-static bool readByte(const u_char* p, int len, int& off, u_char* out) {
-    if (off >= len) return false;
-    *out = p[off++];
-    return true;
-}
 static QString ipFromBytes(const u_char* b) {
     return QStringLiteral("%1.%2.%3.%4")
         .arg(b[0]).arg(b[1]).arg(b[2]).arg(b[3]);
 }
 
-// MW2sa so aceita nomes "de verdade" (ASCII gamertag)
-static bool mw2saNickOk(const QString& s) {
-    if (s.size() < 2 || s.size() > 18)
-        return false;
-    int letters = 0;
-    for (const QChar& c : s) {
-        const ushort u = c.unicode();
-        if (u < 0x20 || u > 0x7E)
-            return false;
-        if ((u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z'))
-            ++letters;
-        else if ((u >= '0' && u <= '9') || u == '_' || u == '-' || u == '.' || u == ' ')
-            ;
-        else
-            return false;
-    }
-    if (letters < 2)
-        return false;
-    const QString low = s.toLower();
-    if (low.contains(QLatin1String("partystate")) || low == QLatin1String("disconnect") ||
-        low == QLatin1String("server") || low == QLatin1String("host"))
-        return false;
-    return true;
-}
-
-// Parseia um player no layout que o MW2sa interpreta (partystate member):
-// byte id | 3 pad | name\\0 | u32 | steamID u64 | intIP[4] | extIP[4] | intPort u16 | extPort u16 | ...
 static bool parseOnePartyPlayer(const u_char* p, int len, int& off,
                                PartyPlayerInfo* out, bool followUp,
                                bool shortened, const QString& hostIp) {
@@ -604,17 +505,6 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
             result.byIp[player.internalIp] = player.name;
     }
     return result;
-}
-
-// Mantido para compat: lista so de nicks
-QStringList extractNicksFromPayload(const u_char* payload, int payloadLen) {
-    QStringList names;
-    PartySnapshot snap;
-    if (!parsePartystatePayload(payload, payloadLen, &snap))
-        return names;
-    for (const PartyPlayerInfo& pl : snap.players)
-        names.append(pl.name);
-    return names;
 }
 
 // ---- Scan de nomes na memoria do processo (fallback) ----
@@ -918,10 +808,14 @@ public:
         fh->addLayout(r2);
 
         auto* r3 = new QHBoxLayout();
-        forceHostButton_ = new QPushButton(QStringLiteral("Ativar Force Host"));
+        forceHostButton_ = new QPushButton(QStringLiteral("Force Host indisponivel"));
         forceHostButton_->setCheckable(true);
+        forceHostButton_->setEnabled(false);
+        forceValueSpin_->setEnabled(false);
+        usePointerPlus12_->setEnabled(false);
+        offsetEdit_->setReadOnly(true);
         r3->addWidget(forceHostButton_);
-        forceHostStatus_ = new QLabel(QStringLiteral("Inativo"));
+        forceHostStatus_ = new QLabel(QStringLiteral("Bloqueado: perfil de memoria ainda nao validado"));
         r3->addWidget(forceHostStatus_, 1);
         fh->addLayout(r3);
         layout->addWidget(fhBox);
@@ -1388,15 +1282,6 @@ private:
                     ok = table_->item(r, c)->text().contains(term, Qt::CaseInsensitive);
             table_->setRowHidden(r, !ok);
         }
-    }
-
-    uintptr_t parseManualOffset() const {
-        QString s = offsetEdit_->text().trimmed();
-        if (s.startsWith(QLatin1String("0x"), Qt::CaseInsensitive))
-            s = s.mid(2);
-        bool ok = false;
-        const quint64 v = s.toULongLong(&ok, 16);
-        return ok ? static_cast<uintptr_t>(v) : 0;
     }
 
     void runPatternScan() {
