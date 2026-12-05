@@ -1383,7 +1383,7 @@ static bool runPartystateParserSelfTests(QString* failure) {
     // Regression: ALLOC_LARGE uses the next slot as payload, not a
     // second UNWIND_CODE. Payload byte 0x80 would falsely exceed prologSize.
     const QByteArray validUnwind = QByteArray::fromHex(
-        "01150500 1501 8000 0E30 0C40 0A70");
+        "01150500150180000E300C400A70");
     QString unwindIssue;
     QStringList unwindOperations;
     if (!validateX64UnwindCodeSlots(validUnwind, 5, 0x15,
@@ -1391,7 +1391,7 @@ static bool runPartystateParserSelfTests(QString* failure) {
         unwindOperations.size() != 4)
         return failure ? (*failure = QStringLiteral("UNWIND_INFO multi-slot operation regression failed: %1").arg(unwindIssue), false) : false;
     const QByteArray invalidUnwindOrder = QByteArray::fromHex(
-        "010C0200 0A00 0C20");
+        "010C02000A000C20");
     if (validateX64UnwindCodeSlots(invalidUnwindOrder, 2, 0x0C, &unwindIssue))
         return failure ? (*failure = QStringLiteral("UNWIND_INFO invalid primary CodeOffset order was accepted"), false) : false;
 
