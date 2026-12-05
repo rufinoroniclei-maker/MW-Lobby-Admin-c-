@@ -3681,6 +3681,7 @@ private:
 
         QMetaObject::invokeMethod(self, [self, remoteIp, remotePort, nick,
                                          partyPlayers, ambiguousPartyEndpoints,
+                                         ambiguousPlayerIps,
                                          packetHostIp, packetHostInternalIp,
                                          packetHostPort, packetHostInternalPort, packetLobbyId,
                                          partyPacketKind, advertisedPlayerCount,
