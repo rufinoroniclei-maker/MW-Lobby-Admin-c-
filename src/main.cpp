@@ -5167,6 +5167,9 @@ private:
             .arg(passed).arg(failed).arg(warnings);
         report << QStringLiteral("Avisos de campo dependem de jogo aberto, Npcap, interface Realtek selecionada e trafego real.");
         report << QStringLiteral("");
+        report << QStringLiteral("========== DIAGNOSTICO DO PERFIL LEGADO x86 (SOMENTE LEITURA) ==========");
+        report << buildLegacyForceHostDiagnostic(pid);
+        report << QStringLiteral("");
         report << QStringLiteral("========== ANALISE ESTATICA x64 / DVAR / PARTYHOST ==========");
         report << lastForceHostReport_;
         report << QStringLiteral("");
