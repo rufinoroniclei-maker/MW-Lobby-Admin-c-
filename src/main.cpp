@@ -135,9 +135,7 @@ bool isPlausibleNick(const QString& s) {
             ++hexish;
         } else if (c.isSpace()) {
             ++spaces;
-        } else if (c == QLatin1Char('_') || c == QLatin1Char('-') ||
-                   c == QLatin1Char('.') || c == QLatin1Char('['') ||
-                   c == QLatin1Char(']')) {
+        } else if (c == QChar('_') || c == QChar('-') || c == QChar('.') || c == QChar(0x5B) || c == QChar(0x5D)) {
             // ok em gamertag
         } else {
             ++other;
@@ -170,7 +168,7 @@ std::optional<QString> readCString(const u_char* data, int len, int offset, int 
         ++end;
     if (end == offset)
         return std::nullopt; // vazia
-    if (end >= len) // não encontrou null dentro do limite — ainda aceita se parecer texto
+    if (end >= len) // não encontrou null dentro do limite - ainda aceita se parecer texto
         ;
     const int n = end - offset;
     if (n < 1 || n > maxLen)
@@ -246,7 +244,7 @@ QStringList extractNicksFromPayload(const u_char* payload, int payloadLen) {
             auto name = readCString(payload, payloadLen, i + 4, 24);
             if (!name)
                 continue;
-            // após o nome, frequentemente steamID (8 bytes) — se couber, boa sinal
+            // após o nome, frequentemente steamID (8 bytes) - se couber, boa sinal
             const int after = i + 4 + name->toUtf8().size() + 1;
             consider(*name);
             if (found.size() >= 18)
@@ -297,7 +295,7 @@ bool looksLikePartyPayload(const u_char* payload, int payloadLen) {
 }
 
 // ---------------------------------------------------------------------------
-// Processo / memória (Force Host — esqueleto)
+// Processo / memória (Force Host - esqueleto)
 // ---------------------------------------------------------------------------
 
 DWORD findProcessId(const QString& processName) {
@@ -1138,10 +1136,10 @@ private:
         if (pattern.empty()) {
             QMessageBox::warning(
                 this, "Scan",
-                "Pattern inválido ou vazio.\n\n"
-                "Use só bytes hex e ??, por exemplo:\n"
-                "45 33 C0 48 8D 0D ?? ?? ?? ?? 33 D2 E8 ?? ?? ?? ?? 4C 8D 0D\n\n"
-                "Não deixe só o texto cinza do placeholder — o campo precisa ter valor.");
+                "Pattern invalido ou vazio.\n\n"
+                "Use so bytes hex e wildcards ?? , por exemplo:\n"
+                "45 33 C0 48 8D 0D \?\? \?\? \?\? \?\? 33 D2 E8 \?\? \?\? \?\? \?\? 4C 8D 0D\n\n"
+                "O campo precisa ter valor (nao so o placeholder).");
             return;
         }
         forceHostStatus_->setText(
@@ -1195,13 +1193,13 @@ private:
 
         QString msg = QString("Pattern em 0x%1.\n").arg(found, 0, 16);
         if (globalLines.isEmpty()) {
-            msg += "Nenhum mov [rip+disp] próximo — usando endereço do pattern.";
+            msg += "Nenhum mov [rip+disp] próximo - usando endereço do pattern.";
         } else {
             msg += QString("Globais RIP resolvidos (%1):\n").arg(globals.size());
             msg += globalLines.join("\n");
             msg += "\n\nOffset manual = primeiro global. Force Host usa esse alvo.";
         }
-        status_->setText(QString("Scan OK — alvo 0x%1").arg(chosen, 0, 16));
+        status_->setText(QString("Scan OK - alvo 0x%1").arg(chosen, 0, 16));
         QMessageBox::information(this, "Pattern scan", msg);
     }
 
