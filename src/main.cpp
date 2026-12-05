@@ -1167,12 +1167,15 @@ static bool runPartystateParserSelfTests(QString* failure) {
                                               true, false));
     const ParsedPlayers repeated = extractPlayersMw2saStyle(
         reinterpret_cast<const u_char*>(repeatedFollow.constData()), repeatedFollow.size());
-    if (repeated.players.size() != 3 ||
+    if (repeated.players.size() != 4 || repeated.combinedPlayerCount != 4 ||
+        repeated.pendingFollowUpPackets != 2 ||
         repeated.byEndpoint.value(endpointKey(QStringLiteral("203.0.113.7"), 31002)) !=
             QStringLiteral("JogadorÇ") ||
+        repeated.byEndpoint.value(endpointKey(QStringLiteral("198.51.100.9"), 31003)) !=
+            QStringLiteral("ThirdPlayer") ||
         repeated.byEndpoint.value(endpointKey(QStringLiteral("198.51.100.9"), 31004)) !=
             QStringLiteral("FourthPlayer"))
-        return failure ? (*failure = QStringLiteral("Repeated 0x?9 packet did not reuse first-half state"), false) : false;
+        return failure ? (*failure = QStringLiteral("Repeated 0x?9 packets were not accumulated/deduplicated against first half"), false) : false;
 
     QByteArray malformed = makeSyntheticPartystate(0x4, 0x03, lobbyId,
                                                     hostInternal, hostExternal, 28960, 31001);
