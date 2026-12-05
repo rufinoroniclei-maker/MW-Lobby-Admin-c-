@@ -1121,6 +1121,8 @@ private:
         const bool srcLocal = localIPv4_.contains(srcIp);
         const bool dstLocal = localIPv4_.contains(dstIp);
         bool outgoing = false;
+        if (srcLocal && dstLocal)
+            return; // trafego entre enderecos locais nao representa jogador remoto
         if (srcLocal != dstLocal) {
             // Preferir a interface local: a outra ponta e o endpoint remoto.
             outgoing = srcLocal;
@@ -1247,11 +1249,8 @@ private:
         }
         table_->setSortingEnabled(sortOn);
         filterRows();
-        int nicks = 0;
-        for (auto it = stats_.cbegin(); it != stats_.cend(); ++it)
-            if (!it.value().nick.isEmpty()) ++nicks;
-        status_->setText(QStringLiteral("Endpoints: %1 | Nicks rede: %2 | Nicks memoria: %3")
-                             .arg(table_->rowCount()).arg(nicks).arg(memoryNicks_.size()));
+        status_->setText(QStringLiteral("Jogadores identificados: %1 | Endpoints em diagnostico: %2")
+                             .arg(table_->rowCount()).arg(stats_.size()));
     }
 
     
