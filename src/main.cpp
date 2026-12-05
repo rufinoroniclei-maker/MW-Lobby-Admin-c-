@@ -94,6 +94,29 @@ QSet<QString> getLocalIPv4Addresses() {
     return result;
 }
 
+QSet<QString> getAdapterIPv4Addresses(const QString& deviceName) {
+    QSet<QString> result;
+    char errbuf[PCAP_ERRBUF_SIZE]{};
+    pcap_if_t* devices = nullptr;
+    if (pcap_findalldevs(&devices, errbuf) != 0)
+        return result;
+    for (pcap_if_t* device = devices; device; device = device->next) {
+        if (!device->name || QString::fromLocal8Bit(device->name) != deviceName)
+            continue;
+        for (pcap_addr_t* address = device->addresses; address; address = address->next) {
+            if (!address->addr || address->addr->sa_family != AF_INET)
+                continue;
+            const auto* ipv4 = reinterpret_cast<const sockaddr_in*>(address->addr);
+            char text[INET_ADDRSTRLEN]{};
+            if (inet_ntop(AF_INET, &ipv4->sin_addr, text, sizeof(text)))
+                result.insert(QString::fromLatin1(text));
+        }
+        break;
+    }
+    pcap_freealldevs(devices);
+    return result;
+}
+
 QString quoteForNetsh(const QString& s) {
     QString v = s;
     v.remove('"');
@@ -117,13 +140,20 @@ bool isPrimaryGamePort(quint16 p, GameKind game) {
 }
 
 const char* bpfForGame(GameKind game) {
-    // Captura ampla o suficiente para lobby + peers
+    Q_UNUSED(game);
+    // Capture all IPv4 UDP fragments (including non-initial fragments); exact
+    // game/peer ports are filtered in user space after UDP reassembly.
+    return "ip proto 17 or (vlan and ip proto 17) or "
+           "(vlan and vlan and ip proto 17)";
+}
+
+bool isTargetPort(quint16 port, GameKind game) {
     if (game == GameKind::MW2)
-        return "udp and (portrange 28960-29050 or portrange 27014-27016 or portrange 30000-30150)";
+        return isMw2Port(port) || (port >= 30000 && port <= 30150);
     if (game == GameKind::MW3)
-        return "udp and (portrange 3074-3200 or portrange 30000-30150)";
-    return "udp and (portrange 28960-29050 or portrange 3074-3200 or "
-           "portrange 27014-27016 or portrange 30000-30150)";
+        return isMw3Port(port);
+    return isMw2Port(port) || isMw3Port(port) ||
+           (port >= 30000 && port <= 30150);
 }
 
 // ---- Processo ----
@@ -1140,9 +1170,12 @@ private:
             QMessageBox::warning(this, QStringLiteral("Npcap"), QStringLiteral("Sem interface."));
             return;
         }
-        localIPv4_ = getLocalIPv4Addresses();
+        const QString selectedDevice = adapters_->currentData().toString();
+        localIPv4_ = getAdapterIPv4Addresses(selectedDevice);
+        if (localIPv4_.isEmpty())
+            localIPv4_ = getLocalIPv4Addresses();
         fragmentCache_.clear();
-        const QByteArray device = adapters_->currentData().toString().toLocal8Bit();
+        const QByteArray device = selectedDevice.toLocal8Bit();
         char errbuf[PCAP_ERRBUF_SIZE]{};
         captureHandle_ = pcap_open_live(device.constData(), 65536, 1, 1000, errbuf);
         if (!captureHandle_) {
@@ -1371,6 +1404,8 @@ private:
             return;
         const quint16 srcPort = (quint16(udp[0]) << 8) | udp[1];
         const quint16 dstPort = (quint16(udp[2]) << 8) | udp[3];
+        if (!isTargetPort(srcPort, game_) && !isTargetPort(dstPort, game_))
+            return;
 
         const bool srcLocal = localIPv4_.contains(srcIp);
         const bool dstLocal = localIPv4_.contains(dstIp);
