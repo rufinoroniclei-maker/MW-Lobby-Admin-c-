@@ -232,3 +232,14 @@ Force Host automático continua bloqueado. Nenhuma memória do processo é escri
 - Um endpoint externo ambíguo não marca todos os jogadores que o compartilham como host. Uma correspondência interna única ainda pode identificar um membro; sem correspondência única, o host fica sem associação e o relatório explica a ambiguidade.
 - O diagnóstico agora imprime os endpoints externo/interno do host anunciados pelo cabeçalho, a resolução da associação e a marca do jogador identificado.
 - O self-test de colisão agora configura o endpoint externo do host como compartilhado por dois SteamIDs e verifica que somente o membro cujo endpoint interno é único seja marcado como host.
+ 
+## Captura restrita a interfaces Realtek (2026-12-05)
+
+- A lista de interfaces Npcap agora exibe somente adaptadores identificados como Realtek pela descrição do dispositivo ou pela correspondência do GUID Npcap com `GetAdaptersAddresses` do Windows (descrição/nome amigável).
+- A interface mostra explicitamente `Interface (somente Realtek)`; o botão de atualização foi renomeado para `Atualizar Realtek`. Interfaces Intel, Wi-Fi, VPN e adaptadores virtuais não são listados.
+- A inicialização da captura revalida a interface selecionada no inventário atual do Windows/Npcap e bloqueia a abertura se ela não for confirmada como Realtek.
+- O conjunto de IPs locais usado para distinguir direção dos pacotes é obtido somente da interface Realtek selecionada. Foi removido o fallback que misturava IPs de todas as placas de rede, evitando classificar tráfego de outra NIC como local.
+- Se nenhum adaptador Realtek for identificado, a lista fica vazia e o botão de captura permanece desativado; o status informa que é necessário verificar o driver/identificação do dispositivo.
+- Os self-tests verificam identificação sem diferenciar maiúsculas/minúsculas, rejeição de Intel/Wi-Fi/virtual e normalização do GUID `\\Device\\NPF_{...}` para comparação com `AdapterName` do Windows.
+
+Observação sobre a captura mais recente: o pacote `0x?9` anunciado com `PlayerCount=17` continha sete registros válidos, mas não havia primeira metade `0x?8` nem pacote completo `0x?4`; o roster permanece parcial/não confirmado. Quatro SteamIDs diferentes compartilham `216.58.199.78:28960`; a associação por esse endpoint permanece ambígua. A varredura Force Host continua apontando `com_statmon` no destino LEA e não fornece um perfil válido de Force Host.
