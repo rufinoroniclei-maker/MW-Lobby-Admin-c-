@@ -480,6 +480,7 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
     static QString pendingHostInternalIp;
     static quint16 pendingHostPort = 0;
     static quint16 pendingHostInternalPort = 0;
+    static quint64 pendingLobbyId = 0;
     static qint64 pendingAtMs = 0;
 
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -489,6 +490,7 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
         pendingHostInternalIp = snap.hostInternalIp;
         pendingHostPort = snap.hostPort;
         pendingHostInternalPort = snap.hostInternalPort;
+        pendingLobbyId = snap.lobbyId;
         pendingAtMs = now;
     } else if (snap.packetKind == 0x9) {
         const bool pendingFresh = !pendingPlayers.isEmpty() &&
@@ -513,12 +515,14 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
             snap.hostInternalIp = pendingHostInternalIp;
             snap.hostPort = pendingHostPort;
             snap.hostInternalPort = pendingHostInternalPort;
+            snap.lobbyId = pendingLobbyId;
         }
         pendingPlayers.clear();
         pendingHostIp.clear();
         pendingHostInternalIp.clear();
         pendingHostPort = 0;
         pendingHostInternalPort = 0;
+        pendingLobbyId = 0;
         pendingAtMs = 0;
     } else if (snap.packetKind == 0x4) {
         pendingPlayers.clear();
@@ -526,6 +530,7 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
         pendingHostInternalIp.clear();
         pendingHostPort = 0;
         pendingHostInternalPort = 0;
+        pendingLobbyId = 0;
         pendingAtMs = 0;
     }
 
@@ -646,14 +651,14 @@ std::vector<int> parsePattern(const QString& patternText) {
             continue;
         }
         if (t.size() > 2)
-            continue;
+            return {};
         bool ok = false;
         const int v = t.toInt(&ok, 16);
         if (!ok || v < 0 || v > 255)
-            continue;
+            return {};
         out.push_back(v);
     }
-    return out;
+    return out.size() >= 8 ? out : std::vector<int>{};
 }
 
 bool matchPatternAt(const uint8_t* data, size_t len, const std::vector<int>& pattern) {
@@ -713,35 +718,11 @@ uintptr_t scanProcessReadable(DWORD pid, const std::vector<int>& pattern, uintpt
     if (moduleBaseOut)
         *moduleBaseOut = moduleBase;
 
-    if (moduleBase && moduleSize) {
-        if (const uintptr_t hit = scanRegion(h, moduleBase, moduleSize, pattern)) {
-            CloseHandle(h);
-            return hit;
-        }
-    }
-
-    MEMORY_BASIC_INFORMATION mbi{};
-    uintptr_t addr = 0;
-    while (VirtualQueryEx(h, reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi))) {
-        const bool readable =
-            mbi.State == MEM_COMMIT &&
-            (mbi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_EXECUTE_READ |
-                            PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY | PAGE_WRITECOPY)) &&
-            !(mbi.Protect & PAGE_GUARD);
-        if (readable && mbi.RegionSize >= pattern.size()) {
-            if (const uintptr_t hit = scanRegion(h, reinterpret_cast<uintptr_t>(mbi.BaseAddress),
-                                                 mbi.RegionSize, pattern)) {
-                CloseHandle(h);
-                return hit;
-            }
-        }
-        const uintptr_t next = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
-        if (next <= addr)
-            break;
-        addr = next;
-    }
+    uintptr_t hit = 0;
+    if (moduleBase && moduleSize)
+        hit = scanRegion(h, moduleBase, moduleSize, pattern);
     CloseHandle(h);
-    return 0;
+    return hit;
 }
 
 struct Ipv4FragmentAssembly {
@@ -774,7 +755,8 @@ std::vector<ResolvedGlobal> resolveRipGlobalsNear(DWORD pid, uintptr_t hitVa) {
     CloseHandle(h);
     for (size_t i = 0; i + 7 <= got; ++i) {
         if (buf[i] == 0x48 && buf[i + 1] == 0x89 && buf[i + 2] == 0x05) {
-            const int32_t disp = *reinterpret_cast<const int32_t*>(&buf[i + 3]);
+            int32_t disp = 0;
+            memcpy(&disp, buf.data() + i + 3, sizeof(disp));
             const uintptr_t instrVa = start + i;
             out.push_back({instrVa, instrVa + 7 + static_cast<int64_t>(disp)});
         }
