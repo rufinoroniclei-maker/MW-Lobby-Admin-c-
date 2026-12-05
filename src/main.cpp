@@ -706,7 +706,7 @@ static bool runPartystateParserSelfTests(QString* failure) {
     first.append(makeSyntheticPlayer(0, QStringLiteral("HostAlpha"), 1001,
                                      hostInternal, hostExternal, 28960, 31001,
                                      false, true));
-    first.append(makeSyntheticPlayer(1, QStringLiteral("GuestBeta"), 1002,
+    first.append(makeSyntheticPlayer(1, QStringLiteral("JogadorÇ"), 1002,
                                      guestInternal, guestExternal, 28961, 31002,
                                      false, false));
     const ParsedPlayers firstResult = extractPlayersMw2saStyle(
@@ -717,7 +717,7 @@ static bool runPartystateParserSelfTests(QString* failure) {
     if (firstResult.byEndpoint.value(endpointKey(QStringLiteral("203.0.113.7"), 31001)) !=
             QStringLiteral("HostAlpha") ||
         firstResult.byEndpoint.value(endpointKey(QStringLiteral("203.0.113.7"), 31002)) !=
-            QStringLiteral("GuestBeta"))
+            QStringLiteral("JogadorÇ"))
         return failure ? (*failure = QStringLiteral("IP:port association failed for shared NAT IP"), false) : false;
     if (!firstResult.ambiguousIps.contains(QStringLiteral("203.0.113.7")) ||
         firstResult.players[0].isHost == firstResult.players[1].isHost)
@@ -741,7 +741,7 @@ static bool runPartystateParserSelfTests(QString* failure) {
         reinterpret_cast<const u_char*>(repeatedFollow.constData()), repeatedFollow.size());
     if (repeated.players.size() != 3 ||
         repeated.byEndpoint.value(endpointKey(QStringLiteral("203.0.113.7"), 31002)) !=
-            QStringLiteral("GuestBeta") ||
+            QStringLiteral("JogadorÇ") ||
         repeated.byEndpoint.value(endpointKey(QStringLiteral("198.51.100.9"), 31004)) !=
             QStringLiteral("FourthPlayer"))
         return failure ? (*failure = QStringLiteral("Repeated 0x?9 packet did not reuse first-half state"), false) : false;
