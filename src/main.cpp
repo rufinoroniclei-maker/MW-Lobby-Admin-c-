@@ -1551,11 +1551,6 @@ private:
             st.nick = playerNickByEndpoint_.value(endpoint);
         }
 
-        // tenta casar nick de memoria se ainda vazio
-        if (st.nick.isEmpty() && !memoryNicks_.isEmpty() && st.packetsIn + st.packetsOut >= 3) {
-            // nao associa automaticamente aleatorio - so mostra no status
-        }
-
         int row = -1;
         for (int i = 0; i < table_->rowCount(); ++i) {
             if (table_->item(i, 1) && table_->item(i, 2) &&
