@@ -1806,10 +1806,27 @@ private:
         }
         captureLinkType_ = pcap_datalink(captureHandle_);
         bpf_program filter{};
-        if (pcap_compile(captureHandle_, &filter, bpfForGame(game_), 1, PCAP_NETMASK_UNKNOWN) == 0) {
-            pcap_setfilter(captureHandle_, &filter);
-            pcap_freecode(&filter);
+        if (pcap_compile(captureHandle_, &filter, bpfForGame(game_), 1,
+                         PCAP_NETMASK_UNKNOWN) != 0) {
+            const QString error = QString::fromLocal8Bit(pcap_geterr(captureHandle_));
+            pcap_close(captureHandle_);
+            captureHandle_ = nullptr;
+            QMessageBox::critical(this, QStringLiteral("Filtro Npcap"),
+                QStringLiteral("Nao foi possivel compilar o filtro de captura UDP.\\n\\n%1")
+                    .arg(error));
+            return;
         }
+        if (pcap_setfilter(captureHandle_, &filter) != 0) {
+            const QString error = QString::fromLocal8Bit(pcap_geterr(captureHandle_));
+            pcap_freecode(&filter);
+            pcap_close(captureHandle_);
+            captureHandle_ = nullptr;
+            QMessageBox::critical(this, QStringLiteral("Filtro Npcap"),
+                QStringLiteral("Nao foi possivel instalar o filtro de captura UDP.\\n\\n%1")
+                    .arg(error));
+            return;
+        }
+        pcap_freecode(&filter);
         running_ = true;
         startButton_->setEnabled(false);
         stopButton_->setEnabled(true);
