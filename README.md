@@ -110,3 +110,5 @@ The application now has **Diagnosticar perfil legado**. It is read-only and repo
 - O parser preserva separadamente o byte `PlayerCount` do cabeçalho e a quantidade de registros decodificados. A interface inclui **Copiar diagnostico dos jogadores**, com tipo do pacote, contagem bruta, registros do pacote, lista combinada após 0x?8/0x?9 e a relação dos jogadores.
 - O self-test agora cobre uma sala sintética de 12 jogadores dividida entre 0x?8 e 0x?9, incluindo a deduplicação do último jogador repetido no início do pacote de continuação.
 - The protocol's 64-byte UTF-8 name bound is retained, but a separate 32-character restriction was removed; a regression now verifies a valid 40-character nickname is not discarded.
+- Player roster diagnostics distinguish the raw header count, successfully parsed records in the current packet, and the unique combined roster.
+- The 12-player split-packet regression now includes detailed decoded-name/count output on failure so any boundary mismatch is diagnosable from CI.
