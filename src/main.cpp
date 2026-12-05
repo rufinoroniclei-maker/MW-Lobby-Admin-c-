@@ -1742,8 +1742,10 @@ remove unused direction        const QString values[] = {
         QMessageBox::information(this, QStringLiteral("Force Host - console"),
             QStringLiteral("Os comandos foram copiados. Abra o console do MW2 e cole-os.\n\n"
                            "Baseados no projeto MW2 Lobby Tools (Steam v1.2.211). "
-                           "A compatibilidade com seu executavel ainda nao foi confirmada; "
-                           "a mensagem de copia nao significa que voce virou host."));
+                           "A compatibilidade com seu executavel ainda nao foi confirmada. "
+                           "A linha requireOpenNat pode ser bloqueada: o projeto original "
+                           "altera esse DVAR por uma funcao interna. "
+                           "A copia nao significa que voce virou host."));
     }
 
     void runPatternScan() {
