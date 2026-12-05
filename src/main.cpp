@@ -1702,6 +1702,163 @@ std::vector<X64RuntimeFunctionRange> readX64RuntimeFunctionTable(
     return ranges;
 }
 
+
+struct X64UnwindInfoSummary {
+    bool readable = false;
+    bool structurallyValid = false;
+    uint8_t version = 0;
+    uint8_t flags = 0;
+    uint8_t prologSize = 0;
+    uint8_t codeCount = 0;
+    uint8_t frameRegister = 0;
+    uint8_t frameOffset = 0;
+    size_t totalBytes = 0;
+    QString issue;
+};
+
+// Performs bounded sanity checks on the PE UNWIND_INFO header and trailing
+// record size. It does not emulate unwind operations or prove function meaning.
+X64UnwindInfoSummary inspectX64UnwindInfo(
+    DWORD pid, const MainModuleInfo& module, const X64RuntimeFunctionRange& range) {
+    X64UnwindInfoSummary result;
+    if (!pid || !module.base || range.unwindInfoRva >= module.imageSize ||
+        module.base > (std::numeric_limits<uintptr_t>::max)() - range.unwindInfoRva) {
+        result.issue = QStringLiteral("RVA UNWIND_INFO fora dos limites");
+        return result;
+    }
+
+    QByteArray header;
+    const uintptr_t unwindVa = module.base + range.unwindInfoRva;
+    if (!readProcessBytes(pid, unwindVa, 4, &header)) {
+        result.issue = QStringLiteral("cabecalho UNWIND_INFO nao legivel");
+        return result;
+    }
+    result.readable = true;
+    const auto byteAt = [&](qsizetype i) {
+        return static_cast<uint8_t>(header.at(i));
+    };
+    const uint8_t versionAndFlags = byteAt(0);
+    result.version = versionAndFlags & 0x07;
+    result.flags = versionAndFlags >> 3;
+    result.prologSize = byteAt(1);
+    result.codeCount = byteAt(2);
+    result.frameRegister = byteAt(3) & 0x0F;
+    result.frameOffset = byteAt(3) >> 4;
+
+    const size_t functionSize = range.endVa > range.beginVa
+        ? static_cast<size_t>(range.endVa - range.beginVa) : 0;
+    if (result.version != 1 && result.version != 2) {
+        result.issue = QStringLiteral("versao UNWIND_INFO nao suportada");
+        return result;
+    }
+    if ((result.flags & ~0x07) != 0 ||
+        ((result.flags & 0x04) && (result.flags & 0x03))) {
+        result.issue = QStringLiteral("combinacao de flags UNWIND_INFO invalida");
+        return result;
+    }
+    if (result.prologSize > functionSize) {
+        result.issue = QStringLiteral("SizeOfProlog excede o tamanho da faixa .pdata");
+        return result;
+    }
+
+    size_t bytes = 4 + static_cast<size_t>(result.codeCount) * 2;
+    bytes = (bytes + 3) & ~static_cast<size_t>(3);
+    if (result.flags & 0x04) // UNW_FLAG_CHAININFO: trailing RUNTIME_FUNCTION
+        bytes += 3 * sizeof(DWORD);
+    else if (result.flags & 0x03) // EHANDLER / UHANDLER: trailing handler RVA
+        bytes += sizeof(DWORD);
+
+    result.totalBytes = bytes;
+    if (bytes > 4096 || range.unwindInfoRva > module.imageSize ||
+        bytes > module.imageSize - range.unwindInfoRva) {
+        result.issue = QStringLiteral("tamanho do UNWIND_INFO excede os limites da imagem");
+        return result;
+    }
+    QByteArray fullInfo;
+    if (!readProcessBytes(pid, unwindVa, bytes, &fullInfo)) {
+        result.issue = QStringLiteral("registro UNWIND_INFO completo nao legivel");
+        return result;
+    }
+
+    // UNWIND_CODE entries are ordered by descending CodeOffset. Check only
+    // this basic structural property; operation-specific slot semantics are
+    // deliberately left to a real PE unwinder/disassembler.
+    uint8_t previousCodeOffset = 0xFF;
+    for (uint8_t i = 0; i < result.codeCount; ++i) {
+        const uint8_t codeOffset =
+            static_cast<uint8_t>(fullInfo.at(4 + static_cast<qsizetype>(i) * 2));
+        if (codeOffset > result.prologSize || codeOffset > previousCodeOffset) {
+            result.issue = QStringLiteral("UNWIND_CODE com CodeOffset fora de ordem/faixa");
+            return result;
+        }
+        previousCodeOffset = codeOffset;
+    }
+
+    result.structurallyValid = true;
+    result.issue = QStringLiteral("cabecalho e limites basicos coerentes");
+    return result;
+}
+
+struct RipIndirectControlCandidate {
+    uintptr_t instructionVa = 0;
+    uintptr_t slotVa = 0;
+    uintptr_t pointerValue = 0;
+    bool isJump = false;
+    bool pointerReadable = false;
+};
+
+// Finds FF 15 / FF 25 RIP-relative call/jump byte candidates in a bounded
+// function range. This is not complete decoding; hits may occur inside data.
+std::vector<RipIndirectControlCandidate> scanRuntimeFunctionForRipIndirectControl(
+    DWORD pid, const MainModuleInfo& module,
+    const X64RuntimeFunctionRange& range, size_t maxResults = 64) {
+    std::vector<RipIndirectControlCandidate> results;
+    if (!pid || !module.base || range.endVa <= range.beginVa)
+        return results;
+    const size_t functionSize = static_cast<size_t>(range.endVa - range.beginVa);
+    if (functionSize > 64 * 1024)
+        return results;
+    QByteArray bytes;
+    if (!readProcessBytes(pid, range.beginVa, functionSize, &bytes))
+        return results;
+
+    for (qsizetype i = 0; i + 6 <= bytes.size() && results.size() < maxResults; ++i) {
+        const uint8_t b0 = static_cast<uint8_t>(bytes.at(i));
+        const uint8_t b1 = static_cast<uint8_t>(bytes.at(i + 1));
+        if (b0 != 0xFF || (b1 != 0x15 && b1 != 0x25))
+            continue;
+        int32_t displacement = 0;
+        memcpy(&displacement, bytes.constData() + i + 2, sizeof(displacement));
+        const uintptr_t instructionVa = range.beginVa + static_cast<uintptr_t>(i);
+        if (instructionVa > (std::numeric_limits<uintptr_t>::max)() - 6)
+            continue;
+        const uintptr_t nextInstruction = instructionVa + 6;
+        uintptr_t slotVa = 0;
+        if (displacement >= 0) {
+            const uintptr_t positive = static_cast<uintptr_t>(displacement);
+            if (nextInstruction > (std::numeric_limits<uintptr_t>::max)() - positive)
+                continue;
+            slotVa = nextInstruction + positive;
+        } else {
+            const uintptr_t negative =
+                static_cast<uintptr_t>(-static_cast<int64_t>(displacement));
+            if (nextInstruction < negative)
+                continue;
+            slotVa = nextInstruction - negative;
+        }
+        uintptr_t pointerValue = 0;
+        QByteArray pointerBytes;
+        const bool pointerReadable =
+            readProcessBytes(pid, slotVa, sizeof(pointerValue), &pointerBytes);
+        if (pointerReadable)
+            memcpy(&pointerValue, pointerBytes.constData(), sizeof(pointerValue));
+        results.push_back({instructionVa, slotVa, pointerValue,
+                           b1 == 0x25, pointerReadable});
+    }
+    return results;
+}
+
+
 const X64RuntimeFunctionRange* findX64RuntimeFunctionRange(
     const std::vector<X64RuntimeFunctionRange>& ranges, uintptr_t address) {
     const X64RuntimeFunctionRange* match = nullptr;
@@ -1728,7 +1885,7 @@ std::vector<RelativeCallCandidate> scanRuntimeFunctionForDirectCalls(
     std::vector<RelativeCallCandidate> results;
     if (truncated)
         *truncated = false;
-    if (!pid || !range.beginVa || range.endVa <= range.beginVa || !wantedTarget)
+    if (!pid || !range.beginVa || range.endVa <= range.beginVa)
         return results;
 
     constexpr size_t kMaximumFunctionRead = 64 * 1024;
@@ -1763,7 +1920,7 @@ std::vector<RelativeCallCandidate> scanRuntimeFunctionForDirectCalls(
                 continue;
             target = nextInstruction - negative;
         }
-        if (target == wantedTarget)
+        if (!wantedTarget || target == wantedTarget)
             results.push_back({instructionVa, target});
     }
     return results;
@@ -3404,17 +3561,37 @@ private:
             const uintptr_t beginRva = range->beginVa - module.base;
             const uintptr_t endRva = range->endVa - module.base;
             const bool exactEntry = hit == range->beginVa;
-            lines << QStringLiteral("%1: inicio=0x%2 (RVA +0x%3), fim=0x%4 (RVA +0x%5), tamanho=0x%6, unwindRVA=+0x%7, assinatura_no_inicio=%8")
+            const size_t functionSize = static_cast<size_t>(range->endVa - range->beginVa);
+            const size_t signatureSize = label == QStringLiteral("Dvar_FindVar")
+                ? parsePattern(dvarFindVarSignature).size()
+                : parsePattern(partyHostFrameSignature).size();
+            const bool signatureFits = hit >= range->beginVa &&
+                hit <= range->endVa && signatureSize <= range->endVa - hit;
+            lines << QStringLiteral("%1: inicio=0x%2 (RVA +0x%3), fim=0x%4 (RVA +0x%5), tamanho=0x%6, unwindRVA=+0x%7, assinatura_no_inicio=%8, assinatura_completa_na_faixa=%9 (bytes=%10)")
                          .arg(label)
                          .arg(range->beginVa, 0, 16)
                          .arg(beginRva, 0, 16)
                          .arg(range->endVa, 0, 16)
                          .arg(endRva, 0, 16)
-                         .arg(range->endVa - range->beginVa, 0, 16)
+                         .arg(functionSize, 0, 16)
                          .arg(range->unwindInfoRva, 0, 16)
-                         .arg(exactEntry ? QStringLiteral("sim") : QStringLiteral("nao; offset +0x%1").arg(hit - range->beginVa));
+                         .arg(exactEntry ? QStringLiteral("sim") : QStringLiteral("nao; offset +0x%1").arg(hit - range->beginVa))
+                         .arg(signatureFits ? QStringLiteral("sim") : QStringLiteral("NAO"))
+                         .arg(signatureSize);
+            const X64UnwindInfoSummary unwind = inspectX64UnwindInfo(pid, module, *range);
+            lines << QStringLiteral("  UNWIND_INFO: legivel=%1 | estruturalmente_coerente=%2 | version=%3 | flags=0x%4 | prologSize=0x%5 | codeCount=%6 | frameReg=%7 | frameOffset=%8 | bytes=%9 | verificacao=%10")
+                         .arg(unwind.readable ? QStringLiteral("sim") : QStringLiteral("nao"))
+                         .arg(unwind.structurallyValid ? QStringLiteral("sim") : QStringLiteral("NAO"))
+                         .arg(unwind.version)
+                         .arg(unwind.flags, 0, 16)
+                         .arg(unwind.prologSize, 0, 16)
+                         .arg(unwind.codeCount)
+                         .arg(unwind.frameRegister)
+                         .arg(unwind.frameOffset)
+                         .arg(unwind.totalBytes)
+                         .arg(unwind.issue);
             lines << QStringLiteral("  bytes iniciais: %1")
-                         .arg(remoteMemoryPreview(pid, range->beginVa, 64));
+                         .arg(remoteMemoryPreview(pid, range->beginVa, (std::min)(functionSize, static_cast<size_t>(160))));
         };
         if (partyHostFrameHits.size() == 1)
             appendRuntimeRange(QStringLiteral("PartyHost_Frame"), partyHostFrameHits.front(), partyHostRange);
@@ -3433,19 +3610,51 @@ private:
             lines << QStringLiteral("(Dvar_FindVar nao possui endereco unico; chamadas nao foram procuradas)");
         } else {
             bool truncatedCalls = false;
+            const auto allCalls = scanRuntimeFunctionForDirectCalls(
+                pid, *partyHostRange, 0, 64, &truncatedCalls);
             const auto dvarCalls = scanRuntimeFunctionForDirectCalls(
-                pid, *partyHostRange, dvarFindVarHits.front(), 64, &truncatedCalls);
-            lines << QStringLiteral("Sequencias E8 rel32 candidatas ao endereco Dvar_FindVar: %1")
-                         .arg(dvarCalls.size());
-            for (const auto& call : dvarCalls) {
-                const uintptr_t rva = call.instructionVa - module.base;
-                lines << QStringLiteral("  call candidato=0x%1 (RVA +0x%2) -> Dvar_FindVar")
-                             .arg(call.instructionVa, 0, 16).arg(rva, 0, 16);
+                pid, *partyHostRange,
+                dvarFindVarHits.size() == 1 ? dvarFindVarHits.front() : 0,
+                64, nullptr);
+            lines << QStringLiteral("Sequencias E8 rel32 candidatas encontradas: %1")
+                         .arg(allCalls.size());
+            for (const auto& call : allCalls) {
+                const uintptr_t instructionRva = call.instructionVa - module.base;
+                const QString relation = call.targetVa == (dvarFindVarHits.size() == 1 ? dvarFindVarHits.front() : 0)
+                    ? QStringLiteral(" [alvo coincide com assinatura Dvar_FindVar]")
+                    : QString();
+                lines << QStringLiteral("  E8 candidato=0x%1 (RVA +0x%2) -> alvo=0x%3 (RVA +0x%4)%5")
+                             .arg(call.instructionVa, 0, 16).arg(instructionRva, 0, 16)
+                             .arg(call.targetVa, 0, 16)
+                             .arg(call.targetVa >= module.base ? call.targetVa - module.base : 0, 0, 16)
+                             .arg(relation);
             }
             if (truncatedCalls)
                 lines << QStringLiteral("  (faixa maior que 64 KiB; apenas os primeiros 64 KiB foram lidos)");
-            if (dvarCalls.empty())
-                lines << QStringLiteral("  (nenhuma sequencia E8 rel32 correspondente; chamadas indiretas nao sao detectadas)");
+            lines << QStringLiteral("Chamadas diretas candidatas ao endereco Dvar_FindVar: %1")
+                         .arg(dvarCalls.size());
+            const auto indirectControls = scanRuntimeFunctionForRipIndirectControl(
+                pid, module, *partyHostRange, 64);
+            lines << QStringLiteral("Padroes FF 15/FF 25 RIP-relative candidatos: %1")
+                         .arg(indirectControls.size());
+            for (const auto& control : indirectControls) {
+                const uintptr_t instructionRva = control.instructionVa - module.base;
+                const uintptr_t slotRva = control.slotVa >= module.base
+                    ? control.slotVa - module.base : 0;
+                lines << QStringLiteral("  %1 candidato=0x%2 (RVA +0x%3), slot=0x%4 (RVA +0x%5), ponteiro=%6")
+                             .arg(control.isJump ? QStringLiteral("JMP [RIP]") : QStringLiteral("CALL [RIP]"))
+                             .arg(control.instructionVa, 0, 16)
+                             .arg(instructionRva, 0, 16)
+                             .arg(control.slotVa, 0, 16)
+                             .arg(slotRva, 0, 16)
+                             .arg(control.pointerReadable
+                                 ? QStringLiteral("0x%1").arg(control.pointerValue, 0, 16)
+                                 : QStringLiteral("(nao legivel)"));
+            if (allCalls.empty())
+                lines << QStringLiteral("(nenhuma sequencia E8 rel32 encontrada)");
+            if (indirectControls.empty())
+                lines << QStringLiteral("(nenhum padrao FF 15/FF 25 encontrado)");
+            lines << QStringLiteral("Nota: candidatos de bytes, nao disassembly completo; chamadas indiretas via registrador nao sao resolvidas.");
 
             int inFunctionStringRefs = 0;
             for (const RipStringReference& ref : references) {
@@ -3492,8 +3701,9 @@ private:
         lines << QStringLiteral("- Cada linha e um candidato de referencia RIP-relative cujo destino coincide exatamente com uma string encontrada.");
         lines << QStringLiteral("- As assinaturas PartyHost_Frame e Dvar_FindVar foram encontradas em uma referencia comunitaria de IW4 multiplayer x64; uma ocorrencia unica e necessaria, mas ainda nao prova identidade de build nem ABI.");
         lines << QStringLiteral("- Se uma assinatura aparecer zero vezes, ela pode pertencer a outra revisao; se aparecer mais de uma vez, permanece ambigua e nao deve ser usada como endereco.");
-        lines << QStringLiteral("- A tabela PE .pdata/RUNTIME_FUNCTION delimita faixas de funcoes x64; isso confirma limites registrados pelo compilador, nao identidade semantica por si so.");
-        lines << QStringLiteral("- Sequencias E8 rel32 sao candidatas a CALL direta e sao comparadas com o endereco exato de Dvar_FindVar; o scan nao substitui disassembly completo.");
+        lines << QStringLiteral("- A tabela PE .pdata/RUNTIME_FUNCTION delimita faixas de funcoes; o cabecalho UNWIND_INFO e checado quanto a limites e coerencia estrutural basica.");
+        lines << QStringLiteral("- Uma assinatura que ultrapassa o fim da faixa .pdata nao e aceita como identificacao de funcao, mesmo que o padrao seja unico.");
+        lines << QStringLiteral("- E8 rel32 e FF 15/FF 25 sao apenas candidatos de bytes; o scanner nao e um disassembler completo e nao resolve chamadas indiretas via registrador.");
         lines << QStringLiteral("- Referencias RIP duplicadas ou sobrepostas nao devem ser contadas como chamadas independentes.");
         lines << QStringLiteral("- A estrutura dvar_t e SessionDynamicData da fonte comunitaria ainda nao e considerada validada para este hash de executavel.");
         lines << QStringLiteral("- Nomes ausentes podem estar removidos, armazenados por hash ou construidos dinamicamente.");
