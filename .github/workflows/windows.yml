@@ -29,9 +29,6 @@ jobs:
         with:
           arch: x64
 
-      - name: Install Ninja
-        run: choco install ninja -y
-
       - name: Download Npcap SDK
         shell: pwsh
         run: |
