@@ -26,9 +26,10 @@ Offsets absolutos antigos (ex. `133A5A4`) **não funcionam** no `iw4mp.exe` x64.
 2. Confere e decodifica os operandos RIP-relative das instruções `LEA RCX`, `CALL rel32` e `LEA R9` da âncora conhecida.
 3. Mostra os destinos calculados, bytes em memória e prévia ASCII quando legível.
 4. Lista referências `48 89 05` próximas ao Hit, com o VA do global, seu valor de ponteiro e uma prévia da memória apontada.
-5. Copia um relatório completo com SHA-256 do executável, arquitetura, base e RVA dos endereços.
+5. Busca nomes ASCII de DVARs/rotinas (`xblive_hostingprivateparty`, `party_hostmigration`, `requireOpenNat`, `Live_CanHostServer` etc.) no módulo e informa os endereços/RVAs encontrados.
+6. Copia um relatório completo com SHA-256 do executável, arquitetura, base e RVA dos endereços.
 
-**Importante:** `48 89 05` próximo ao Hit é apenas uma heurística e pode produzir falsos positivos. Uma LEA ou uma string chamada `xblive_hostingprivateparty` também não prova que o endereço seja o controle que escolhe o host. Não use os candidatos como endereços de escrita, não aplique `ptr+12` por suposição e não trate um scan bem-sucedido como Force Host ativo. A gravação automática continua bloqueada até confirmar semântica, tipo, layout e build exatos do executável.
+**Importante:** o relatório do executável Steam x64 mostrou que o AOB encontrado aponta para `com_statmon` e uma descrição sobre Streaming SIMD Extensions. Portanto, essa ocorrência é uma âncora de registro/configuração, não evidência de `xblive_hostingprivateparty`. O scanner agora busca os nomes dos DVARs e da função de host diretamente no módulo. `48 89 05` próximo ao Hit continua sendo apenas uma heurística e pode produzir falsos positivos. Uma LEA ou uma string chamada `xblive_hostingprivateparty` também não prova que o endereço seja o controle que escolhe o host. Não use os candidatos como endereços de escrita, não aplique `ptr+12` por suposição e não trate um scan bem-sucedido como Force Host ativo. A gravação automática continua bloqueada até confirmar semântica, tipo, layout e build exatos do executável.
 
 ### O que as referências públicas realmente demonstram
 
