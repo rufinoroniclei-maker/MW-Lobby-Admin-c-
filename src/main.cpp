@@ -4381,10 +4381,20 @@ private:
             QStringLiteral("44 89 44 24 ?? 89 54 24 ?? 57");
         const QString dvarFindVarSignature =
             QStringLiteral("48 89 5C 24 ?? 57 48 83 EC 20 48 89 6C 24");
+        // Croella's g_lobbyData symbol resolves the LEA at match+7 to the
+        // global PartyData* slot. This is used only for bounded read-only
+        // pointer-chain inspection; it is never used as a write target.
+        const QString lobbyDataSignature =
+            QStringLiteral("48 83 EC 28 45 33 C0 48 8D 0D ?? ?? ?? ?? "
+                           "41 8D 50 02 E8 ?? ?? ?? ?? 45 33 C0 "
+                           "48 8D 0D ?? ?? ?? ?? 41 8D 50 02 "
+                           "48 83 C4 28 E9 ?? ?? ?? ??");
         const auto partyHostFrameHits = scanModuleExecutablePatternHits(
             pid, module, parsePattern(partyHostFrameSignature), 16);
         const auto dvarFindVarHits = scanModuleExecutablePatternHits(
             pid, module, parsePattern(dvarFindVarSignature), 16);
+        const auto lobbyDataHits = scanModuleExecutablePatternHits(
+            pid, module, parsePattern(lobbyDataSignature), 16);
         const auto runtimeFunctionRanges = readX64RuntimeFunctionTable(pid, module);
         QApplication::restoreOverrideCursor();
 
@@ -4449,6 +4459,8 @@ private:
                             partyHostFrameSignature, partyHostFrameHits);
         appendSignatureHits(QStringLiteral("Dvar_FindVar"),
                             dvarFindVarSignature, dvarFindVarHits);
+        appendSignatureHits(QStringLiteral("g_lobbyData (referencia Croella)"),
+                            lobbyDataSignature, lobbyDataHits);
 
         lines << QStringLiteral("");
         lines << QStringLiteral("VALIDACAO PE x64 (.pdata / RUNTIME_FUNCTION):");
@@ -4473,9 +4485,7 @@ private:
             const uintptr_t endRva = range->endVa - module.base;
             const bool exactEntry = hit == range->beginVa;
             const size_t functionSize = static_cast<size_t>(range->endVa - range->beginVa);
-            const size_t signatureSize = label == QStringLiteral("Dvar_FindVar")
-                ? parsePattern(dvarFindVarSignature).size()
-                : parsePattern(partyHostFrameSignature).size();
+            const size_t signatureSize = parsePattern(signature).size();
             const bool signatureFits = hit >= range->beginVa &&
                 hit <= range->endVa && signatureSize <= range->endVa - hit;
             lines << QStringLiteral("%1: inicio=0x%2 (RVA +0x%3), fim=0x%4 (RVA +0x%5), tamanho=0x%6, unwindRVA=+0x%7, assinatura_no_inicio=%8, assinatura_completa_na_faixa=%9 (bytes=%10)")
@@ -4518,6 +4528,141 @@ private:
             appendRuntimeRange(QStringLiteral("Dvar_FindVar"), dvarFindVarHits.front(), dvarFindRange);
         else
             lines << QStringLiteral("Dvar_FindVar: faixa nao consultada porque a assinatura nao e unica");
+
+        // The prior report showed a 0x0A .pdata range for a 14-byte
+        // Dvar_FindVar signature. Print the bytes beyond that range and the
+        // immediately adjacent unwind entries so a short thunk/fragment can
+        // be distinguished from a false positive. This remains read-only.
+        lines << QStringLiteral("");
+        lines << QStringLiteral("CONTEXTO ESTENDIDO Dvar_FindVar (.pdata adjacente):");
+        if (dvarFindVarHits.size() == 1) {
+            lines << QStringLiteral("bytes a partir do hit (ate 96 bytes): %1")
+                         .arg(remoteMemoryPreview(pid, dvarFindVarHits.front(), 96));
+            if (dvarFindRange) {
+                auto rangeIt = std::find_if(runtimeFunctionRanges.cbegin(),
+                    runtimeFunctionRanges.cend(),
+                    [&](const X64RuntimeFunctionRange& item) {
+                        return item.beginVa == dvarFindRange->beginVa &&
+                               item.endVa == dvarFindRange->endVa &&
+                               item.unwindInfoRva == dvarFindRange->unwindInfoRva;
+                    });
+                if (rangeIt != runtimeFunctionRanges.cend()) {
+                    const size_t index = static_cast<size_t>(
+                        std::distance(runtimeFunctionRanges.cbegin(), rangeIt));
+                    const auto appendAdjacent = [&](const QString& label,
+                                                     const X64RuntimeFunctionRange& range) {
+                        const size_t length = static_cast<size_t>(range.endVa - range.beginVa);
+                        const X64UnwindInfoSummary info =
+                            inspectX64UnwindInfo(pid, module, range);
+                        lines << QStringLiteral("%1: inicioRVA=+0x%2 fimRVA=+0x%3 tamanho=0x%4 unwindRVA=+0x%5 unwind=%6")
+                                     .arg(label)
+                                     .arg(range.beginVa - module.base, 0, 16)
+                                     .arg(range.endVa - module.base, 0, 16)
+                                     .arg(length, 0, 16)
+                                     .arg(range.unwindInfoRva, 0, 16)
+                                     .arg(info.structurallyValid
+                                         ? QStringLiteral("coerente")
+                                         : QStringLiteral("NAO validado: %1").arg(info.issue));
+                        lines << QStringLiteral("  bytes: %1")
+                                     .arg(remoteMemoryPreview(pid, range.beginVa,
+                                         (std::min)(length, static_cast<size_t>(64))));
+                    };
+                    if (index > 0)
+                        appendAdjacent(QStringLiteral("Faixa .pdata anterior"), runtimeFunctionRanges[index - 1]);
+                    else
+                        lines << QStringLiteral("Faixa .pdata anterior: inexistente na tabela");
+                    if (index + 1 < runtimeFunctionRanges.size())
+                        appendAdjacent(QStringLiteral("Faixa .pdata seguinte"), runtimeFunctionRanges[index + 1]);
+                    else
+                        lines << QStringLiteral("Faixa .pdata seguinte: inexistente na tabela");
+                } else {
+                    lines << QStringLiteral("Nao foi possivel localizar o indice da faixa na tabela .pdata");
+                }
+            }
+        } else {
+            lines << QStringLiteral("Contexto estendido omitido: assinatura Dvar_FindVar nao unica");
+        }
+
+        // Croella's public symbol resolves a global PartyData* slot. Follow
+        // only the first two pointer fields and read the reference-derived
+        // publicSlots candidate as an integer. Never dump XSESSION_INFO,
+        // session keys, or the rest of the session object.
+        lines << QStringLiteral("");
+        lines << QStringLiteral("VALIDACAO READ-ONLY PartyData / SessionData:");
+        if (lobbyDataHits.size() != 1) {
+            lines << QStringLiteral("g_lobbyData: assinatura ausente/ambigua (%1 hits); cadeia nao seguida")
+                         .arg(lobbyDataHits.size());
+        } else {
+            uintptr_t globalPartySlot = 0;
+            const bool resolvedSlot = lobbyDataHits.front() <=
+                    (std::numeric_limits<uintptr_t>::max)() - 7 &&
+                resolveRipRelativeOperand(pid, lobbyDataHits.front() + 7,
+                    QByteArray::fromHex("488D0D"), 7, &globalPartySlot);
+            lines << QStringLiteral("g_lobbyData hit: RVA +0x%1")
+                         .arg(lobbyDataHits.front() - module.base, 0, 16);
+            if (!resolvedSlot) {
+                lines << QStringLiteral("LEA RIP-relative do g_lobbyData nao foi resolvida");
+            } else {
+                lines << QStringLiteral("slot global PartyData*: 0x%1 (RVA %2)")
+                             .arg(globalPartySlot, 0, 16)
+                             .arg(globalPartySlot >= module.base
+                                 ? QStringLiteral("+0x%1").arg(globalPartySlot - module.base, 0, 16)
+                                 : QStringLiteral("fora do modulo"));
+                QByteArray partyPointerBytes;
+                uintptr_t partyPointer = 0;
+                if (!readProcessBytes(pid, globalPartySlot, sizeof(partyPointer),
+                                      &partyPointerBytes)) {
+                    lines << QStringLiteral("ponteiro global nao legivel");
+                } else {
+                    memcpy(&partyPointer, partyPointerBytes.constData(), sizeof(partyPointer));
+                    lines << QStringLiteral("PartyData* atual: 0x%1")
+                                 .arg(partyPointer, 0, 16);
+                    if (!partyPointer) {
+                        lines << QStringLiteral("PartyData* nulo (entre em uma party/lobby e repita o scan)");
+                    } else if (partyPointer > (std::numeric_limits<uintptr_t>::max)() -
+                                               sizeof(uintptr_t)) {
+                        lines << QStringLiteral("PartyData* fora do intervalo de endereco valido");
+                    } else {
+                        QByteArray sessionPointerBytes;
+                        uintptr_t sessionPointer = 0;
+                        if (!readProcessBytes(pid, partyPointer, sizeof(sessionPointer),
+                                              &sessionPointerBytes)) {
+                            lines << QStringLiteral("primeiro campo de PartyData nao legivel");
+                        } else {
+                            memcpy(&sessionPointer, sessionPointerBytes.constData(),
+                                   sizeof(sessionPointer));
+                            lines << QStringLiteral("PartyData.session (primeiro campo segundo Croella): 0x%1")
+                                         .arg(sessionPointer, 0, 16);
+                            if (!sessionPointer) {
+                                lines << QStringLiteral("SessionData* nulo nesta fase do lobby");
+                            } else if (sessionPointer >
+                                       (std::numeric_limits<uintptr_t>::max)() - 0x22C - sizeof(int32_t)) {
+                                lines << QStringLiteral("SessionData* fora do intervalo de endereco valido");
+                            } else {
+                                lines << QStringLiteral("SessionData inicial (16 bytes, sem dados de sessao/chaves): %1")
+                                             .arg(remoteMemoryPreview(pid, sessionPointer, 16));
+                                constexpr uintptr_t kCroellaPublicSlotsOffsetInSessionData = 0x22C;
+                                QByteArray publicSlotsBytes;
+                                if (readProcessBytes(pid,
+                                        sessionPointer + kCroellaPublicSlotsOffsetInSessionData,
+                                        sizeof(int32_t), &publicSlotsBytes)) {
+                                    int32_t publicSlotsCandidate = 0;
+                                    memcpy(&publicSlotsCandidate, publicSlotsBytes.constData(),
+                                           sizeof(publicSlotsCandidate));
+                                    lines << QStringLiteral("publicSlots candidato (SessionData +0x22C, layout publicado Croella): %1 | plausivel_0_a_18=%2")
+                                                 .arg(publicSlotsCandidate)
+                                                 .arg(publicSlotsCandidate >= 0 && publicSlotsCandidate <= 18
+                                                     ? QStringLiteral("sim") : QStringLiteral("nao"));
+                                } else {
+                                    lines << QStringLiteral("publicSlots candidato +0x22C: leitura indisponivel");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        lines << QStringLiteral("Aviso: a cadeia g_lobbyData/PartyData e o offset +0x22C sao probes somente leitura derivados da referencia; plausibilidade numerica nao valida o layout do executavel.");
 
         // Map every RIP-string candidate to its unique PE/.pdata owner. This
         // identifies which bounded code functions reference the lobby DVARs,
@@ -4642,6 +4787,58 @@ private:
                 lines << QStringLiteral("(nenhuma sequencia E8 rel32 encontrada)");
             if (indirectControls.empty())
                 lines << QStringLiteral("(nenhum padrao FF 15/FF 25 encontrado)");
+            lines << QStringLiteral("");
+            lines << QStringLiteral("FUNCOES-ALVO DAS CHAMADAS DE PartyHost_Frame:");
+            QSet<uintptr_t> inspectedCallTargets;
+            int callTargetIndex = 0;
+            for (const auto& call : allCalls) {
+                if (!inspectedCallTargets.contains(call.targetVa)) {
+                    inspectedCallTargets.insert(call.targetVa);
+                    ++callTargetIndex;
+                    const X64RuntimeFunctionRange* targetRange =
+                        findX64RuntimeFunctionRange(runtimeFunctionRanges, call.targetVa);
+                    lines << QStringLiteral("CALL[%1] alvoRVA=+0x%2")
+                                 .arg(callTargetIndex)
+                                 .arg(call.targetVa >= module.base
+                                     ? call.targetVa - module.base : 0, 0, 16);
+                    if (!targetRange) {
+                        lines << QStringLiteral("  sem faixa .pdata unica (nao validado)");
+                        lines << QStringLiteral("  bytes no alvo: %1")
+                                     .arg(remoteMemoryPreview(pid, call.targetVa, 64));
+                        continue;
+                    }
+                    const size_t targetSize = static_cast<size_t>(
+                        targetRange->endVa - targetRange->beginVa);
+                    const X64UnwindInfoSummary targetUnwind =
+                        inspectX64UnwindInfo(pid, module, *targetRange);
+                    lines << QStringLiteral("  funcaoRVA=+0x%1 fimRVA=+0x%2 tamanho=0x%3 unwind=%4")
+                                 .arg(targetRange->beginVa - module.base, 0, 16)
+                                 .arg(targetRange->endVa - module.base, 0, 16)
+                                 .arg(targetSize, 0, 16)
+                                 .arg(targetUnwind.structurallyValid
+                                     ? QStringLiteral("coerente")
+                                     : QStringLiteral("NAO validado: %1").arg(targetUnwind.issue));
+                    lines << QStringLiteral("  bytes: %1")
+                                 .arg(remoteMemoryPreview(pid, targetRange->beginVa,
+                                     (std::min)(targetSize, static_cast<size_t>(96))));
+                    size_t nestedInstructions = 0;
+                    size_t nestedBytes = 0;
+                    const auto nestedCalls = decodeRuntimeFunctionDirectCalls(
+                        pid, *targetRange, 24, &nestedInstructions, &nestedBytes);
+                    lines << QStringLiteral("  decoder: %1 instrucoes, %2/%3 bytes, CALLs=%4")
+                                 .arg(nestedInstructions).arg(nestedBytes).arg(targetSize)
+                                 .arg(nestedCalls.size());
+                    for (const auto& nested : nestedCalls) {
+                        lines << QStringLiteral("    CALL instrRVA=+0x%1 -> alvoRVA=%2")
+                                     .arg(nested.instructionVa - module.base, 0, 16)
+                                     .arg(nested.targetVa >= module.base
+                                         ? QStringLiteral("+0x%1").arg(nested.targetVa - module.base, 0, 16)
+                                         : QStringLiteral("(externo)"));
+                    }
+                }
+            }
+            if (allCalls.empty())
+                lines << QStringLiteral("(PartyHost_Frame nao apresentou CALLs diretos decodificaveis)");
             lines << QStringLiteral("Nota: decoder conservador; para no primeiro opcode nao suportado. CALLs listados foram encontrados em limites decodificados, nao por busca cega do byte E8.");
 
             int inFunctionStringRefs = 0;
