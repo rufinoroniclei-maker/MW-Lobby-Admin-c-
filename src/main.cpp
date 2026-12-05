@@ -383,6 +383,8 @@ struct PartySnapshot {
 };
 
 static QString ipFromBytes(const u_char* b) {
+    if (!b || (b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0))
+        return {};
     return QStringLiteral("%1.%2.%3.%4")
         .arg(int(b[0])).arg(int(b[1])).arg(int(b[2])).arg(int(b[3]));
 }
@@ -1558,6 +1560,7 @@ private:
             // o proprio host quando ele e o jogador local desta maquina.
             for (const PartyPlayerInfo& player : partyPlayers) {
                 const bool hasExternalEndpoint =
+                    !player.externalIp.isEmpty() &&
                     player.externalIp != QLatin1String("0.0.0.0") &&
                     player.externalPort != 0;
                 const QString playerIp = hasExternalEndpoint
