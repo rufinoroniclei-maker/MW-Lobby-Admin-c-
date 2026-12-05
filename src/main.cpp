@@ -3961,6 +3961,11 @@ private:
         lines << QStringLiteral("- As assinaturas PartyHost_Frame e Dvar_FindVar foram encontradas em uma referencia comunitaria de IW4 multiplayer x64; uma ocorrencia unica e necessaria, mas ainda nao prova identidade de build nem ABI.");
         lines << QStringLiteral("- Se uma assinatura aparecer zero vezes, ela pode pertencer a outra revisao; se aparecer mais de uma vez, permanece ambigua e nao deve ser usada como endereco.");
         lines << QStringLiteral("- A tabela PE .pdata/RUNTIME_FUNCTION delimita faixas de funcoes; o cabecalho UNWIND_INFO e checado quanto a limites e coerencia estrutural basica.");
+        lines << QStringLiteral("- A referencia Croella/all-source implementa o Force Host x64 dentro de PartyHost_Frame e registra seu proprio DVAR force_host; por isso force_host nao precisa existir como string no iw4mp.exe.");
+        lines << QStringLiteral("- Logica publicada pela referencia (apenas documental, nao executada aqui): ON usa publicSlots=party_maxplayers, party_connectTimeout=0, party_matchedPlayerCount=party_maxplayers, party_searchPauseTime=0x7FFFFFFF e party_maxTeamDiff=18; OFF restaura 1000, 4, 2000 e 1, respectivamente.");
+        lines << QStringLiteral("- O scanner agora decodifica sequencialmente um subconjunto conservador de instrucoes x64 antes de contar CALL rel32. Ele para no primeiro opcode nao suportado; nao e um disassembler completo.");
+        lines << QStringLiteral("- O teste de regressao usa os bytes reais reportados de PartyHost_Frame e verifica que o byte E8 dentro de 45 8B E8 nao seja confundido com uma instrucao CALL.");
+        lines << QStringLiteral("- Mesmo com a assinatura PartyHost_Frame e UNWIND_INFO coerentes, a identidade semantica, ABI, Dvar_FindVar e layouts de PartyData/SessionDynamicData ainda precisam de validacao independente para o hash exato do usuario.");
         lines << QStringLiteral("- Uma assinatura que ultrapassa o fim da faixa .pdata nao e aceita como identificacao de funcao, mesmo que o padrao seja unico.");
         lines << QStringLiteral("- E8 rel32 e FF 15/FF 25 sao apenas candidatos de bytes; o scanner nao e um disassembler completo e nao resolve chamadas indiretas via registrador.");
         lines << QStringLiteral("- Referencias RIP duplicadas ou sobrepostas nao devem ser contadas como chamadas independentes.");
