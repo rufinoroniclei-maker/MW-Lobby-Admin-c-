@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <tlhelp32.h>
 #include <psapi.h>
+#include <iphlpapi.h>
 #include <pcap.h>
 
 #include <QApplication>
@@ -64,6 +65,34 @@ QString ipv4String(const u_char* p) {
     return QString::fromLatin1(buf);
 }
 
+QSet<QString> getLocalIPv4Addresses() {
+    QSet<QString> result;
+    ULONG bytes = 0;
+    const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
+                        GAA_FLAG_SKIP_DNS_SERVER;
+    if (GetAdaptersAddresses(AF_INET, flags, nullptr, nullptr, &bytes) != ERROR_BUFFER_OVERFLOW ||
+        bytes == 0)
+        return result;
+
+    std::vector<unsigned char> storage(bytes);
+    auto* adapters = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(storage.data());
+    if (GetAdaptersAddresses(AF_INET, flags, nullptr, adapters, &bytes) != NO_ERROR)
+        return result;
+
+    for (auto* adapter = adapters; adapter; adapter = adapter->Next) {
+        for (auto* address = adapter->FirstUnicastAddress; address; address = address->Next) {
+            if (!address->Address.lpSockaddr ||
+                address->Address.lpSockaddr->sa_family != AF_INET)
+                continue;
+            const auto* ipv4 = reinterpret_cast<const sockaddr_in*>(address->Address.lpSockaddr);
+            char text[INET_ADDRSTRLEN]{};
+            if (inet_ntop(AF_INET, &ipv4->sin_addr, text, sizeof(text)))
+                result.insert(QString::fromLatin1(text));
+        }
+    }
+    return result;
+}
+
 QString quoteForNetsh(const QString& s) {
     QString v = s;
     v.remove('"');
@@ -82,9 +111,16 @@ bool isTargetPort(quint16 p, GameKind game) {
     if (game == GameKind::MW2)
         return isMw2Port(p) || (p >= 30000 && p <= 30150);
     if (game == GameKind::MW3)
-        return isMw3Port(p);
-    // auto: aceita ambos
-    return isMw2Port(p) || isMw3Port(p);
+        return isMw3Port(p) || (p >= 30000 && p <= 30150);
+    return isMw2Port(p) || isMw3Port(p) || (p >= 30000 && p <= 30150);
+}
+
+bool isPrimaryGamePort(quint16 p, GameKind game) {
+    if (game == GameKind::MW2)
+        return isMw2Port(p);
+    if (game == GameKind::MW3)
+        return p >= 3074 && p <= 3200;
+    return isMw2Port(p) || (p >= 3074 && p <= 3200);
 }
 
 const char* bpfForGame(GameKind game) {
@@ -954,6 +990,7 @@ private:
     QTableWidget* table_{};
 
     pcap_t* captureHandle_{};
+    QSet<QString> localIPv4_;
     std::thread captureThread_;
     std::atomic_bool running_{false};
     QSet<QString> blocked_;
@@ -1009,6 +1046,7 @@ private:
             QMessageBox::warning(this, QStringLiteral("Npcap"), QStringLiteral("Sem interface."));
             return;
         }
+        localIPv4_ = getLocalIPv4Addresses();
         const QByteArray device = adapters_->currentData().toString().toLocal8Bit();
         char errbuf[PCAP_ERRBUF_SIZE]{};
         captureHandle_ = pcap_open_live(device.constData(), 65536, 1, 1000, errbuf);
@@ -1075,16 +1113,29 @@ private:
         const u_char* udp = ip + ihl;
         const quint16 srcPort = (quint16(udp[0]) << 8) | udp[1];
         const quint16 dstPort = (quint16(udp[2]) << 8) | udp[3];
-        const bool srcGame = isTargetPort(srcPort, game_);
-        const bool dstGame = isTargetPort(dstPort, game_);
-        if (srcGame == dstGame)
-            return;
-
         const QString srcIp = ipv4String(ip + 12);
         const QString dstIp = ipv4String(ip + 16);
-        const QString remoteIp = srcGame ? dstIp : srcIp;
-        const quint16 remotePort = srcGame ? dstPort : srcPort;
-        const bool outgoing = srcGame;
+
+        const bool srcLocal = localIPv4_.contains(srcIp);
+        const bool dstLocal = localIPv4_.contains(dstIp);
+        bool outgoing = false;
+        if (srcLocal != dstLocal) {
+            // Preferir a interface local: a outra ponta e o endpoint remoto.
+            outgoing = srcLocal;
+        } else {
+            // Fallback para interfaces em que o IP local nao foi enumerado.
+            // Portas 30000+ podem ser portas peer, nao identificam sozinhas o host.
+            const bool srcPrimary = isPrimaryGamePort(srcPort, game_);
+            const bool dstPrimary = isPrimaryGamePort(dstPort, game_);
+            if (srcPrimary == dstPrimary)
+                return;
+            outgoing = srcPrimary;
+        }
+
+        const QString remoteIp = outgoing ? dstIp : srcIp;
+        const quint16 remotePort = outgoing ? dstPort : srcPort;
+        if (localIPv4_.contains(remoteIp) || remoteIp == QLatin1String("255.255.255.255"))
+            return;
 
         const int payOff = 14 + ihl + 8;
         const quint16 ipTotalLength = (quint16(ip[2]) << 8) | ip[3];
