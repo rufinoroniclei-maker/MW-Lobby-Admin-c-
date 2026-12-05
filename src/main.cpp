@@ -36,6 +36,7 @@
 #include <QCheckBox>
 #include <QRegularExpression>
 #include <QTimer>
+#include <QCryptographicHash>
 
 #include <atomic>
 #include <thread>
@@ -162,17 +163,44 @@ GameKind detectGame(QString* processNameOut = nullptr) {
     return GameKind::Unknown;
 }
 
-bool isProcess64Bit(DWORD pid) {
+std::optional<bool> processIs64Bit(DWORD pid) {
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!h)
-        return true;
+        return std::nullopt;
     BOOL wow64 = FALSE;
-    if (IsWow64Process(h, &wow64)) {
-        CloseHandle(h);
-        return !wow64;
-    }
+    const BOOL ok = IsWow64Process(h, &wow64);
     CloseHandle(h);
-    return true;
+    if (!ok)
+        return std::nullopt;
+    return !wow64;
+}
+
+QString processImagePath(DWORD pid) {
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h)
+        return {};
+    std::vector<wchar_t> path(32768);
+    DWORD length = static_cast<DWORD>(path.size());
+    const BOOL ok = QueryFullProcessImageNameW(h, 0, path.data(), &length);
+    CloseHandle(h);
+    return ok ? QString::fromWCharArray(path.data(), int(length)) : QString();
+}
+
+QString processSha256(DWORD pid) {
+    const QString path = processImagePath(pid);
+    if (path.isEmpty())
+        return {};
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    while (!file.atEnd()) {
+        const QByteArray chunk = file.read(1024 * 1024);
+        if (chunk.isEmpty() && file.error() != QFileDevice::NoError)
+            return {};
+        hash.addData(chunk);
+    }
+    return QString::fromLatin1(hash.result().toHex());
 }
 
 bool writeProcessUInt32(DWORD pid, uintptr_t address, quint32 value) {
@@ -1496,7 +1524,15 @@ private:
             QMessageBox::warning(this, QStringLiteral("Scan"), QStringLiteral("Processo nao encontrado."));
             return;
         }
-        const bool is64 = isProcess64Bit(pid);
+        const auto bitness = processIs64Bit(pid);
+        if (!bitness) {
+            QMessageBox::warning(this, QStringLiteral("Scan"),
+                                 QStringLiteral("Nao foi possivel determinar a arquitetura do processo."));
+            return;
+        }
+        const bool is64 = *bitness;
+        const QString imagePath = processImagePath(pid);
+        const QString imageHash = processSha256(pid);
         const std::vector<int> pattern = parsePattern(patternEdit_->text());
         if (pattern.empty()) {
             QMessageBox::warning(this, QStringLiteral("Scan"),
@@ -1532,11 +1568,14 @@ private:
         // Nao promover candidato RIP a endereco gravavel.
         resolvedAddress_ = 0;
         forceHostStatus_->setText(
-            QStringLiteral("PID %1 | %2-bit | candidato 0x%3 (nao validado)")
-                .arg(pid).arg(is64 ? 64 : 32).arg(chosen, 0, 16));
+            QStringLiteral("PID %1 | %2-bit | candidato 0x%3 (nao validado) | SHA256 %4")
+                .arg(pid).arg(is64 ? 64 : 32).arg(chosen, 0, 16)
+                .arg(imageHash.isEmpty() ? QStringLiteral("indisponivel") : imageHash));
         QMessageBox::information(
             this, QStringLiteral("Scan OK"),
-            QStringLiteral("Hit 0x%1\nAlvo 0x%2\n%3")
+            QStringLiteral("Executavel: %1\nSHA256: %2\nHit: 0x%3\nCandidato: 0x%4\n%5")
+                .arg(imagePath)
+                .arg(imageHash.isEmpty() ? QStringLiteral("indisponivel") : imageHash)
                 .arg(found, 0, 16).arg(chosen, 0, 16)
                 .arg(lines.isEmpty() ? QStringLiteral("(sem global RIP)") : lines.join(QLatin1Char('\n'))));
     }
@@ -1549,7 +1588,13 @@ private:
             QMessageBox::warning(this, QStringLiteral("Force Host"), QStringLiteral("Processo nao encontrado."));
             return;
         }
-        const bool is64 = isProcess64Bit(pid);
+        const auto bitness = processIs64Bit(pid);
+        if (!bitness) {
+            forceHostButton_->setChecked(false);
+            forceHostStatus_->setText(QStringLiteral("Bloqueado: arquitetura do processo desconhecida"));
+            return;
+        }
+        const bool is64 = *bitness;
         uintptr_t target = resolvedAddress_.load();
         // O candidato do AOB nao e um perfil validado de memoria.
         if (!resolvedAddress_.load()) {
