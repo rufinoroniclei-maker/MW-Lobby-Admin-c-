@@ -1307,6 +1307,113 @@ std::vector<ResolvedGlobal> resolveRipGlobalsNear(DWORD pid, uintptr_t hitVa) {
     return out;
 }
 
+
+bool readProcessBytes(DWORD pid, uintptr_t address, size_t length, QByteArray* out) {
+    if (!pid || !address || !length || !out ||
+        address > (std::numeric_limits<uintptr_t>::max)() - length)
+        return false;
+    HANDLE process = OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, FALSE, pid);
+    if (!process)
+        return false;
+    QByteArray bytes(static_cast<qsizetype>(length), '\0');
+    SIZE_T received = 0;
+    const BOOL ok = ReadProcessMemory(process, reinterpret_cast<LPCVOID>(address),
+                                      bytes.data(), length, &received);
+    CloseHandle(process);
+    if (!ok || received != length)
+        return false;
+    *out = std::move(bytes);
+    return true;
+}
+
+bool resolveRipRelativeOperand(DWORD pid, uintptr_t instructionVa,
+                               const QByteArray& opcode, int instructionLength,
+                               uintptr_t* target) {
+    if (!target || opcode.isEmpty() || instructionLength < opcode.size() + 4)
+        return false;
+    QByteArray instruction;
+    if (!readProcessBytes(pid, instructionVa, static_cast<size_t>(instructionLength),
+                          &instruction) ||
+        !instruction.startsWith(opcode))
+        return false;
+
+    int32_t displacement = 0;
+    memcpy(&displacement, instruction.constData() + opcode.size(), sizeof(displacement));
+    if (instructionVa > (std::numeric_limits<uintptr_t>::max)() -
+                        static_cast<uintptr_t>(instructionLength))
+        return false;
+    const uintptr_t nextInstruction = instructionVa + static_cast<uintptr_t>(instructionLength);
+    if (displacement >= 0) {
+        const uintptr_t positive = static_cast<uintptr_t>(displacement);
+        if (nextInstruction > (std::numeric_limits<uintptr_t>::max)() - positive)
+            return false;
+        *target = nextInstruction + positive;
+    } else {
+        const uintptr_t negative = static_cast<uintptr_t>(-static_cast<int64_t>(displacement));
+        if (nextInstruction < negative)
+            return false;
+        *target = nextInstruction - negative;
+    }
+    return *target != 0;
+}
+
+QString remoteMemoryPreview(DWORD pid, uintptr_t address, size_t maxBytes = 40) {
+    if (!pid || !address || maxBytes == 0)
+        return QStringLiteral("(endereco invalido)");
+    HANDLE process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
+    if (!process)
+        return QStringLiteral("(OpenProcess falhou: %1)").arg(GetLastError());
+
+    MEMORY_BASIC_INFORMATION info{};
+    const SIZE_T queried = VirtualQueryEx(process, reinterpret_cast<LPCVOID>(address),
+                                          &info, sizeof(info));
+    if (queried != sizeof(info) || info.State != MEM_COMMIT ||
+        (info.Protect & PAGE_GUARD) || (info.Protect & 0xFF) == PAGE_NOACCESS) {
+        CloseHandle(process);
+        return QStringLiteral("(regiao nao comprometida/legivel)");
+    }
+    const DWORD protection = info.Protect & 0xFF;
+    const bool readable = protection == PAGE_READONLY || protection == PAGE_READWRITE ||
+        protection == PAGE_WRITECOPY || protection == PAGE_EXECUTE_READ ||
+        protection == PAGE_EXECUTE_READWRITE || protection == PAGE_EXECUTE_WRITECOPY;
+    const uintptr_t regionStart = reinterpret_cast<uintptr_t>(info.BaseAddress);
+    if (!readable || regionStart > (std::numeric_limits<uintptr_t>::max)() - info.RegionSize) {
+        CloseHandle(process);
+        return QStringLiteral("(protecao nao legivel: %1)").arg(memoryProtectionName(info.Protect));
+    }
+    const uintptr_t regionEnd = regionStart + info.RegionSize;
+    if (address < regionStart || address >= regionEnd) {
+        CloseHandle(process);
+        return QStringLiteral("(endereco fora da regiao consultada)");
+    }
+
+    const size_t available = static_cast<size_t>(regionEnd - address);
+    const size_t request = (std::min)(maxBytes, available);
+    QByteArray bytes(static_cast<qsizetype>(request), '\0');
+    SIZE_T received = 0;
+    const BOOL ok = ReadProcessMemory(process, reinterpret_cast<LPCVOID>(address),
+                                      bytes.data(), request, &received);
+    CloseHandle(process);
+    if (!ok || received == 0)
+        return QStringLiteral("(leitura indisponivel: %1 bytes)").arg(received);
+    bytes.resize(static_cast<qsizetype>(received));
+
+    QStringList hex;
+    QString ascii;
+    hex.reserve(bytes.size());
+    ascii.reserve(bytes.size());
+    for (const char raw : bytes) {
+        const unsigned char ch = static_cast<unsigned char>(raw);
+        hex << QStringLiteral("%1").arg(ch, 2, 16, QLatin1Char('0')).toUpper();
+        ascii += (ch >= 0x20 && ch <= 0x7E) ? QLatin1Char(ch) : QLatin1Char('.');
+    }
+    return QStringLiteral("protecao=%1 | %2 bytes | hex=%3 | ascii=\"%4\"")
+        .arg(memoryProtectionName(info.Protect))
+        .arg(received)
+        .arg(hex.join(QLatin1Char(' ')))
+        .arg(ascii);
+}
+
 QString defaultAobFor(GameKind g) {
     Q_UNUSED(g);
     // Mesmo AOB de xblive_hostingprivateparty (funciona como ancora nos dois bins analisados)
@@ -2141,6 +2248,7 @@ private:
                                  QStringLiteral("Nao foi possivel determinar a arquitetura do processo."));
             return;
         }
+
         const bool is64 = *bitness;
         const QString imagePath = processImagePath(pid);
         const QString imageHash = processSha256(pid);
@@ -2150,52 +2258,141 @@ private:
                                  QStringLiteral("Pattern vazio/invalido. Use bytes hex e ??."));
             return;
         }
-        forceHostStatus_->setText(QStringLiteral("Escaneando..."));
+
+        forceHostStatus_->setText(QStringLiteral("Escaneando (somente leitura)..."));
         QApplication::setOverrideCursor(Qt::WaitCursor);
         QApplication::processEvents();
-        uintptr_t modBase = 0;
-        const uintptr_t found = scanProcessReadable(pid, pattern, &modBase);
+        uintptr_t moduleBase = 0;
+        const uintptr_t found = scanProcessReadable(pid, pattern, &moduleBase);
         QApplication::restoreOverrideCursor();
         if (!found) {
             forceHostStatus_->setText(QStringLiteral("Pattern nao encontrado"));
             QMessageBox::warning(this, QStringLiteral("Scan"),
-                                 QStringLiteral("AOB nao encontrado. Base=0x%1").arg(modBase, 0, 16));
+                                 QStringLiteral("AOB nao encontrado. Base=0x%1").arg(moduleBase, 0, 16));
             return;
         }
+
+        MainModuleInfo module;
+        const bool haveModule = getMainModuleInfo(pid, &module);
         const auto globals = resolveRipGlobalsNear(pid, found);
-        uintptr_t chosen = found;
         QStringList lines;
-        if (!globals.empty()) {
-            chosen = globals.front().globalVa;
-            for (const auto& g : globals) {
+        lines << QStringLiteral("MW2 FORCE HOST - SCAN AVANCADO SOMENTE LEITURA");
+        lines << QStringLiteral("PID: %1").arg(pid);
+        lines << QStringLiteral("Executavel: %1").arg(imagePath);
+        lines << QStringLiteral("SHA256 do arquivo: %1")
+                     .arg(imageHash.isEmpty() ? QStringLiteral("(indisponivel)") : imageHash);
+        lines << QStringLiteral("Arquitetura: %1-bit").arg(is64 ? 64 : 32);
+        if (haveModule) {
+            lines << QStringLiteral("Base do modulo: 0x%1").arg(module.base, 0, 16);
+            lines << QStringLiteral("Tamanho da imagem: 0x%1").arg(module.imageSize, 0, 16);
+        }
+        lines << QStringLiteral("Pattern: %1").arg(patternEdit_->text().trimmed());
+        lines << QStringLiteral("Hit: 0x%1").arg(found, 0, 16);
+        if (haveModule && found >= module.base)
+            lines << QStringLiteral("Hit RVA: +0x%1").arg(found - module.base, 0, 16);
+
+        // AOB padrao: xor r8d,r8d; lea rcx,[rip+disp32]; xor edx,edx;
+        // call rel32; lea r9,[rip+disp32]. Decodifica apenas apos validar opcodes.
+        lines << QStringLiteral("");
+        lines << QStringLiteral("DESTINOS RIP-RELATIVOS DA ANCORA (opcodes conferidos):");
+        auto appendDecodedTarget = [&](const QString& label, uintptr_t instructionVa,
+                                       const QByteArray& opcode, int instructionLength) {
+            uintptr_t target = 0;
+            if (!resolveRipRelativeOperand(pid, instructionVa, opcode,
+                                           instructionLength, &target)) {
+                lines << QStringLiteral("%1: instrucao nao corresponde ao opcode esperado")
+                             .arg(label);
+                return;
+            }
+            QString relative;
+            if (haveModule && target >= module.base)
+                relative = QStringLiteral(" (RVA +0x%1)").arg(target - module.base, 0, 16);
+            lines << QStringLiteral("%1: instr=0x%2 -> destino=0x%3%4")
+                         .arg(label)
+                         .arg(instructionVa, 0, 16)
+                         .arg(target, 0, 16)
+                         .arg(relative);
+            lines << QStringLiteral("  leitura: %1").arg(remoteMemoryPreview(pid, target, 40));
+        };
+
+        appendDecodedTarget(QStringLiteral("LEA RCX [RIP+disp32]"), found + 3,
+                            QByteArray::fromHex("488D0D"), 7);
+        appendDecodedTarget(QStringLiteral("CALL rel32"), found + 12,
+                            QByteArray::fromHex("E8"), 5);
+        appendDecodedTarget(QStringLiteral("LEA R9 [RIP+disp32]"), found + 17,
+                            QByteArray::fromHex("4C8D0D"), 7);
+
+        lines << QStringLiteral("");
+        lines << QStringLiteral("REFERENCIAS RIP-RELATIVAS 48 89 05 PROXIMAS AO HIT:");
+        if (globals.empty()) {
+            lines << QStringLiteral("(nenhuma referencia encontrada na janela analisada)");
+        } else {
+            int index = 0;
+            for (const auto& global : globals) {
+                if (index >= 16) {
+                    lines << QStringLiteral("(demais referencias omitidas)");
+                    break;
+                }
+                QString instructionRva;
+                QString globalRva;
+                if (haveModule && global.instructionVa >= module.base)
+                    instructionRva = QStringLiteral(" RVA +0x%1")
+                                         .arg(global.instructionVa - module.base, 0, 16);
+                if (haveModule && global.globalVa >= module.base)
+                    globalRva = QStringLiteral(" RVA +0x%1")
+                                    .arg(global.globalVa - module.base, 0, 16);
+                lines << QStringLiteral("[%1] instrucao=0x%2%3 -> global=0x%4%5")
+                             .arg(index + 1)
+                             .arg(global.instructionVa, 0, 16)
+                             .arg(instructionRva)
+                             .arg(global.globalVa, 0, 16)
+                             .arg(globalRva);
+
                 uintptr_t pointed = 0;
-                QString extra;
                 bool pointerRead = false;
                 if (is64) {
-                    pointerRead = readProcessPointer(pid, g.globalVa, &pointed);
+                    pointerRead = readProcessPointer(pid, global.globalVa, &pointed);
                 } else {
                     quint32 pointer32 = 0;
-                    pointerRead = readProcessUInt32(pid, g.globalVa, &pointer32);
+                    pointerRead = readProcessUInt32(pid, global.globalVa, &pointer32);
                     pointed = pointer32;
                 }
-                if (pointerRead && pointed)
-                    extra = QStringLiteral(" -> *0x%1").arg(pointed, 0, 16);
-                lines << QStringLiteral("0x%1%2").arg(g.globalVa, 0, 16).arg(extra);
+                if (pointerRead && pointed) {
+                    lines << QStringLiteral("    valor do global: 0x%1").arg(pointed, 0, 16);
+                    lines << QStringLiteral("    destino: %1")
+                                 .arg(remoteMemoryPreview(pid, pointed, 48));
+                } else {
+                    lines << QStringLiteral("    valor do global: leitura indisponivel ou nula");
+                }
+                lines << QStringLiteral("    bytes do global: %1")
+                             .arg(remoteMemoryPreview(pid, global.globalVa, is64 ? 8 : 4));
+                ++index;
             }
-            offsetEdit_->setText(QString::number(chosen, 16));
+            offsetEdit_->setText(QString::number(globals.front().globalVa, 16));
         }
-        // Nao promover candidato RIP a endereco gravavel.
+
+        lines << QStringLiteral("");
+        lines << QStringLiteral("INTERPRETACAO:");
+        lines << QStringLiteral("- LEA/CALL mostram destinos usados pela rotina ancorada; nao provam que sejam o mecanismo de selecao do host.");
+        lines << QStringLiteral("- Enderecos 48 89 05 sao referencias a globais encontradas por padrao de bytes; podem incluir falsos positivos.");
+        lines << QStringLiteral("- Um ponteiro legivel ou uma regiao gravavel nao confirma o significado semantico do campo.");
+        lines << QStringLiteral("RESULTADO: SOMENTE LEITURA - Force Host automatico permanece bloqueado.");
+        lines << QStringLiteral("Nenhuma memoria do jogo foi modificada.");
+
+        lastForceHostReport_ = lines.join(QLatin1Char('\n'));
+        QApplication::clipboard()->setText(lastForceHostReport_);
+        copyDiagnosticButton_->setEnabled(true);
         forceHostStatus_->setText(
-            QStringLiteral("PID %1 | %2-bit | candidato 0x%3 (nao validado) | SHA256 %4")
-                .arg(pid).arg(is64 ? 64 : 32).arg(chosen, 0, 16)
+            QStringLiteral("Scan de leitura concluido | candidato nao validado | SHA256 %1")
                 .arg(imageHash.isEmpty() ? QStringLiteral("indisponivel") : imageHash));
-        QMessageBox::information(
-            this, QStringLiteral("Scan OK"),
-            QStringLiteral("Executavel: %1\nSHA256: %2\nHit: 0x%3\nCandidato: 0x%4\n%5")
-                .arg(imagePath)
-                .arg(imageHash.isEmpty() ? QStringLiteral("indisponivel") : imageHash)
-                .arg(found, 0, 16).arg(chosen, 0, 16)
-                .arg(lines.isEmpty() ? QStringLiteral("(sem global RIP)") : lines.join(QLatin1Char('\n'))));
+
+        QMessageBox box(this);
+        box.setIcon(QMessageBox::Information);
+        box.setWindowTitle(QStringLiteral("Scan avancado - somente leitura"));
+        box.setText(QStringLiteral("Relatorio completo copiado para a area de transferencia.\n"
+                                   "Nenhuma memoria foi alterada. O Force Host automatico continua bloqueado."));
+        box.setDetailedText(lastForceHostReport_);
+        box.exec();
     }
 
     void startForceHost() {
