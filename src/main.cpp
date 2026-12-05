@@ -1289,6 +1289,78 @@ std::vector<X64DecodedInstruction> decodeX64InstructionStream(
     return result;
 }
 
+bool validateX64UnwindCodeSlots(const QByteArray& info, uint8_t codeCount,
+                               uint8_t prologSize, QString* issue,
+                               QStringList* decoded = nullptr) {
+    if (decoded) decoded->clear();
+    if (info.size() < 4 + static_cast<qsizetype>(codeCount) * 2) {
+        if (issue) *issue = QStringLiteral("UNWIND_CODE array truncada");
+        return false;
+    }
+    int slot = 0;
+    int previousCodeOffset = 0xFF;
+    while (slot < codeCount) {
+        const qsizetype entry = 4 + static_cast<qsizetype>(slot) * 2;
+        const uint8_t codeOffset = static_cast<uint8_t>(info.at(entry));
+        const uint8_t opAndInfo = static_cast<uint8_t>(info.at(entry + 1));
+        const uint8_t unwindOp = opAndInfo & 0x0F;
+        const uint8_t opInfo = opAndInfo >> 4;
+        if (codeOffset > prologSize || codeOffset > previousCodeOffset) {
+            if (issue) *issue = QStringLiteral("UNWIND_CODE primario com CodeOffset fora de ordem/faixa");
+            return false;
+        }
+        previousCodeOffset = codeOffset;
+        int extraSlots = 0;
+        QString operation;
+        switch (unwindOp) {
+        case 0: operation = QStringLiteral("PUSH_NONVOL"); break;
+        case 1:
+            operation = QStringLiteral("ALLOC_LARGE");
+            if (opInfo == 0) extraSlots = 1;
+            else if (opInfo == 1) extraSlots = 2;
+            else {
+                if (issue) *issue = QStringLiteral("UWOP_ALLOC_LARGE com OpInfo invalido");
+                return false;
+            }
+            break;
+        case 2: operation = QStringLiteral("ALLOC_SMALL"); break;
+        case 3:
+            operation = QStringLiteral("SET_FPREG");
+            if (opInfo != 0) {
+                if (issue) *issue = QStringLiteral("UWOP_SET_FPREG exige OpInfo zero");
+                return false;
+            }
+            break;
+        case 4: operation = QStringLiteral("SAVE_NONVOL"); extraSlots = 1; break;
+        case 5: operation = QStringLiteral("SAVE_NONVOL_FAR"); extraSlots = 2; break;
+        case 8: operation = QStringLiteral("SAVE_XMM128"); extraSlots = 1; break;
+        case 9: operation = QStringLiteral("SAVE_XMM128_FAR"); extraSlots = 2; break;
+        case 10:
+            operation = QStringLiteral("PUSH_MACHFRAME");
+            if (opInfo > 1) {
+                if (issue) *issue = QStringLiteral("UWOP_PUSH_MACHFRAME com OpInfo invalido");
+                return false;
+            }
+            break;
+        default:
+            if (issue) *issue = QStringLiteral("UNWIND_OP %1 nao suportado nesta validacao conservadora").arg(unwindOp);
+            return false;
+        }
+        if (slot + extraSlots >= codeCount) {
+            if (issue) *issue = QStringLiteral("UNWIND_OP %1 excede CountOfCodes").arg(operation);
+            return false;
+        }
+        if (decoded) {
+            decoded->append(QStringLiteral("slot %1: CodeOffset=0x%2 op=%3 OpInfo=%4 slots=%5")
+                .arg(slot).arg(codeOffset, 0, 16).arg(operation).arg(opInfo)
+                .arg(extraSlots + 1));
+        }
+        slot += extraSlots + 1;
+    }
+    if (issue) *issue = QStringLiteral("UNWIND_CODE primarios ordenados; slots auxiliares contabilizados");
+    return true;
+}
+
 static bool runPartystateParserSelfTests(QString* failure) {
     // Regression from the user's exact x64 PartyHost_Frame bytes: the E8 byte
     // inside "45 8B E8" is a MOV operand byte, not a CALL instruction.
@@ -1307,6 +1379,21 @@ static bool runPartystateParserSelfTests(QString* failure) {
     }
     if (decodedPartyHost.size() != 19 || decodedCalls != 3 || falseE8WasDecodedAsCall)
         return failure ? (*failure = QStringLiteral("x64 decoder failed PartyHost_Frame boundary regression"), false) : false;
+
+    // Regression: ALLOC_LARGE uses the next slot as payload, not a
+    // second UNWIND_CODE. Payload byte 0x80 would falsely exceed prologSize.
+    const QByteArray validUnwind = QByteArray::fromHex(
+        "01150500 1501 8000 0E30 0C40 0A70");
+    QString unwindIssue;
+    QStringList unwindOperations;
+    if (!validateX64UnwindCodeSlots(validUnwind, 5, 0x15,
+                                    &unwindIssue, &unwindOperations) ||
+        unwindOperations.size() != 4)
+        return failure ? (*failure = QStringLiteral("UNWIND_INFO multi-slot operation regression failed: %1").arg(unwindIssue), false) : false;
+    const QByteArray invalidUnwindOrder = QByteArray::fromHex(
+        "010C0200 0A00 0C20");
+    if (validateX64UnwindCodeSlots(invalidUnwindOrder, 2, 0x0C, &unwindIssue))
+        return failure ? (*failure = QStringLiteral("UNWIND_INFO invalid primary CodeOffset order was accepted"), false) : false;
 
     const QByteArray hostInternal = QByteArray::fromHex("C0A8000A");
     const QByteArray hostExternal = QByteArray::fromHex("CB007107"); // 203.0.113.7
@@ -1871,6 +1958,8 @@ struct X64UnwindInfoSummary {
     uint8_t frameOffset = 0;
     size_t totalBytes = 0;
     QString issue;
+    QByteArray rawBytes;
+    QStringList decodedOperations;
 };
 
 // Performs bounded sanity checks on the PE UNWIND_INFO header and trailing
@@ -1937,22 +2026,13 @@ X64UnwindInfoSummary inspectX64UnwindInfo(
         return result;
     }
 
-    // UNWIND_CODE entries are ordered by descending CodeOffset. Check only
-    // this basic structural property; operation-specific slot semantics are
-    // deliberately left to a real PE unwinder/disassembler.
-    uint8_t previousCodeOffset = 0xFF;
-    for (uint8_t i = 0; i < result.codeCount; ++i) {
-        const uint8_t codeOffset =
-            static_cast<uint8_t>(fullInfo.at(4 + static_cast<qsizetype>(i) * 2));
-        if (codeOffset > result.prologSize || codeOffset > previousCodeOffset) {
-            result.issue = QStringLiteral("UNWIND_CODE com CodeOffset fora de ordem/faixa");
-            return result;
-        }
-        previousCodeOffset = codeOffset;
-    }
+    result.rawBytes = fullInfo;
+    if (!validateX64UnwindCodeSlots(fullInfo, result.codeCount,
+                                    result.prologSize, &result.issue,
+                                    &result.decodedOperations))
+        return result;
 
     result.structurallyValid = true;
-    result.issue = QStringLiteral("cabecalho e limites basicos coerentes");
     return result;
 }
 
@@ -2493,8 +2573,20 @@ std::vector<RipStringReference> scanModuleForRipStringReferences(
                         QByteArray instructionBytes(
                             reinterpret_cast<const char*>(buffer.data() + i),
                             static_cast<qsizetype>(instructionLength));
-                        results.push_back({label.value(), instructionVa, target,
-                                           std::move(instructionBytes)});
+                        const uintptr_t instructionEnd = instructionVa + instructionLength;
+                        const bool duplicatePrefixView = std::any_of(
+                            results.cbegin(), results.cend(),
+                            [&](const RipStringReference& existing) {
+                                const uintptr_t existingEnd =
+                                    existing.instructionVa + static_cast<uintptr_t>(existing.instructionBytes.size());
+                                return existing.targetVa == target &&
+                                       existing.instructionVa < instructionVa &&
+                                       existingEnd == instructionEnd;
+                            });
+                        if (!duplicatePrefixView) {
+                            results.push_back({label.value(), instructionVa, target,
+                                               std::move(instructionBytes)});
+                        }
                     }
                 }
                 offset += primary;
@@ -3654,7 +3746,38 @@ private:
             QStringLiteral("party_maxplayers"),
             QStringLiteral("party_matchedPlayerCount"),
             QStringLiteral("party_searchPauseTime"),
-            QStringLiteral("party_maxTeamDiff")
+            QStringLiteral("party_maxTeamDiff"),
+            // Candidate names collected from public MW2 PC command/DVAR
+            // inventories. Presence and effect must be confirmed per build.
+            QStringLiteral("party_connectToOthers"),
+            QStringLiteral("party_currentSearchTier"),
+            QStringLiteral("party_defaultSearchTier"),
+            QStringLiteral("party_maxSearchTier"),
+            QStringLiteral("party_maxPrivatePartyPlayers"),
+            QStringLiteral("party_minLobbyTime"),
+            QStringLiteral("party_msPerTier"),
+            QStringLiteral("party_searchRandomDelay"),
+            QStringLiteral("party_searchResultsLifetime"),
+            QStringLiteral("party_searchResultsMin"),
+            QStringLiteral("party_autoteams"),
+            QStringLiteral("party_gametype"),
+            QStringLiteral("party_mapname"),
+            QStringLiteral("party_pregameStartTimerLength"),
+            QStringLiteral("party_gameStartTimerLength"),
+            QStringLiteral("party_teambased"),
+            QStringLiteral("partymigrate_broadcast_interval"),
+            QStringLiteral("partymigrate_cpuBonusPing"),
+            QStringLiteral("partymigrate_cpuBonusThreshold"),
+            QStringLiteral("partymigrate_pingtest_retry"),
+            QStringLiteral("partymigrate_pingtest_timeout"),
+            QStringLiteral("partymigrate_selectiontime"),
+            QStringLiteral("partymigrate_timeout"),
+            QStringLiteral("partymigrate_timeoutmax"),
+            QStringLiteral("badhost_endGameIfISuck"),
+            QStringLiteral("onlinegame"),
+            QStringLiteral("onlinegameandhost"),
+            QStringLiteral("onlineunrankedgameandhost"),
+            QStringLiteral("sv_maxclients")
         };
 
         forceHostStatus_->setText(QStringLiteral("Buscando referências x64 no código (somente leitura)..."));
@@ -3662,7 +3785,7 @@ private:
         QApplication::processEvents();
         const auto stringHits = scanModuleForAsciiStrings(pid, module, names, 32);
         const auto references = scanModuleForRipStringReferences(
-            pid, module, stringHits, 128);
+            pid, module, stringHits, 512);
 
         // Signatures published by the community IW4 MP x64 controller source.
         // They are candidates only until match counts and the target build are checked.
@@ -3778,6 +3901,12 @@ private:
                          .arg(unwind.frameOffset)
                          .arg(unwind.totalBytes)
                          .arg(unwind.issue);
+            if (!unwind.rawBytes.isEmpty()) {
+                lines << QStringLiteral("  UNWIND_INFO bruto: %1")
+                             .arg(QString::fromLatin1(unwind.rawBytes.toHex(' ').toUpper()));
+                for (const QString& operation : unwind.decodedOperations)
+                    lines << QStringLiteral("    %1").arg(operation);
+            }
             lines << QStringLiteral("  bytes iniciais: %1")
                          .arg(remoteMemoryPreview(pid, range->beginVa, (std::min)(functionSize, static_cast<size_t>(160))));
         };
