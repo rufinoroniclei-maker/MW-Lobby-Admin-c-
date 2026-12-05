@@ -2272,7 +2272,7 @@ private:
                 }
                 report << QStringLiteral("");
                 report << QStringLiteral("Observacao: PlayerCount e o byte bruto do cabecalho; compare com a lista combinada, especialmente no pacote 0x?9.");
-                self->lastPartyDiagnosticReport_ = report.join(QLatin1Char('\\n'));
+                self->lastPartyDiagnosticReport_ = report.join(QLatin1Char('\n'));
                 self->copyPartyDiagnosticButton_->setEnabled(true);
                 self->status_->setText(
                     QStringLiteral("Jogadores identificados: %1 | partystate 0x%2: cabecalho=%3, pacote=%4, combinados=%5%6")
