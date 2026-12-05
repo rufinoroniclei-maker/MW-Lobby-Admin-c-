@@ -96,3 +96,9 @@ The application now has **Diagnosticar perfil legado**. It is read-only and repo
 - Test packet fragmentation/reassembly and multiple network adapters.
 - Implement and test MW3 parsing independently.
 - Validate a version-specific Force Host profile before re-enabling memory writes.
+
+### Captura Npcap: ciclo de vida e filtro
+
+- Se `pcap_next_ex` encerrar a captura com erro inesperado, a aplicação agenda a recuperação da interface na thread Qt, junta a thread de captura e fecha o handle sem deixar o botão preso em “Capturando...”.
+- Se o filtro BPF UDP não puder ser compilado ou instalado, a inicialização é interrompida e o erro de `pcap_geterr` é exibido. A aplicação não continua silenciosamente com a captura sem o filtro previsto.
+- O encerramento manual continua separado da recuperação por erro, evitando uma segunda rotina de parada.
