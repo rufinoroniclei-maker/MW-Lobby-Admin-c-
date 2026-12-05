@@ -743,7 +743,9 @@ static bool parseOnePartyPlayer(const u_char* p, int len, int& off,
     static const QRegularExpression colorCodes(QStringLiteral("\\^[0-9]"));
     name.replace(colorCodes, QString());
     name = name.trimmed();
-    if (name.isEmpty() || name.size() > 32)
+    // The wire field is bounded to 64 UTF-8 bytes above. Do not impose
+    // an extra 32-character UI heuristic that can reject valid long names.
+    if (name.isEmpty())
         return false;
     for (const QChar& ch : name) {
         if (ch.isNull() || ch.category() == QChar::Other_Control)
@@ -1175,6 +1177,21 @@ static bool runPartystateParserSelfTests(QString* failure) {
         allTwelve.packetDecodedPlayerCount != 3 ||
         !allTwelve.byEndpoint.contains(endpointKey(QStringLiteral("198.51.100.31"), 31025)))
         return failure ? (*failure = QStringLiteral("12-player regression: 0x?9 overlap merge failed to produce all 12 unique players"), false) : false;
+
+    // A valid name may exceed 32 characters while remaining inside the
+    // protocol's bounded 64-byte name field.
+    extractPlayersMw2saStyle(nullptr, 0, true);
+    const QString longNick(40, QLatin1Char('L'));
+    QByteArray longNamePacket = makeSyntheticPartystate(
+        0x4, 0x04, lobbyId + 3, hostInternal, hostExternal, 28960, 31001, 1);
+    longNamePacket.append(makeSyntheticPlayer(0, longNick, 4001,
+                                              hostInternal, hostExternal,
+                                              28960, 31001, false, true));
+    const ParsedPlayers longNameResult = extractPlayersMw2saStyle(
+        reinterpret_cast<const u_char*>(longNamePacket.constData()), longNamePacket.size());
+    if (longNameResult.players.size() != 1 ||
+        longNameResult.players.first().name != longNick)
+        return failure ? (*failure = QStringLiteral("Long UTF-8 nickname regression failed"), false) : false;
 
     if (failure)
         failure->clear();
