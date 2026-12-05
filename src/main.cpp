@@ -4486,7 +4486,9 @@ private:
             const uintptr_t endRva = range->endVa - module.base;
             const bool exactEntry = hit == range->beginVa;
             const size_t functionSize = static_cast<size_t>(range->endVa - range->beginVa);
-            const size_t signatureSize = parsePattern(signature).size();
+            const size_t signatureSize = label == QStringLiteral("Dvar_FindVar")
+                ? parsePattern(dvarFindVarSignature).size()
+                : parsePattern(partyHostFrameSignature).size();
             const bool signatureFits = hit >= range->beginVa &&
                 hit <= range->endVa && signatureSize <= range->endVa - hit;
             lines << QStringLiteral("%1: inicio=0x%2 (RVA +0x%3), fim=0x%4 (RVA +0x%5), tamanho=0x%6, unwindRVA=+0x%7, assinatura_no_inicio=%8, assinatura_completa_na_faixa=%9 (bytes=%10)")
