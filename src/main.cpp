@@ -1312,21 +1312,24 @@ private:
         if (ihl < 20 || header->caplen < unsigned(ipOffset + ihl + 8))
             return;
         const quint16 ipTotalLength = (quint16(ip[2]) << 8) | ip[3];
-        if (ipTotalLength < ihl + 8)
+        if (ipTotalLength < ihl)
             return;
         const int fragmentPayloadLength = int(ipTotalLength) - ihl;
         const int ipPayloadOffset = ipOffset + ihl;
-        const int capturedFragmentLength = (std::min)(
-            fragmentPayloadLength, int(header->caplen) - ipPayloadOffset);
-        if (capturedFragmentLength <= 0)
-            return;
-
         const QString srcIp = ipv4String(ip + 12);
         const QString dstIp = ipv4String(ip + 16);
         const quint16 fragmentField = (quint16(ip[6]) << 8) | ip[7];
         const int fragmentOffset = int(fragmentField & 0x1FFF) * 8;
         const bool moreFragments = (fragmentField & 0x2000) != 0;
         const bool fragmented = moreFragments || fragmentOffset != 0;
+        if (fragmentPayloadLength <= 0 ||
+            (!fragmented && fragmentPayloadLength < 8) ||
+            (fragmented && fragmentOffset == 0 && fragmentPayloadLength < 8))
+            return;
+        const int capturedFragmentLength = (std::min)(
+            fragmentPayloadLength, int(header->caplen) - ipPayloadOffset);
+        if (capturedFragmentLength <= 0)
+            return;
 
         QByteArray reassembledDatagram;
         const u_char* udp = nullptr;
