@@ -9,6 +9,25 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTOUIC ON)
 set(CMAKE_AUTORCC ON)
 
+# Capstone is pinned to a verified stable release commit. Only x86 decoding is
+# compiled; the library is linked statically into the diagnostic application.
+include(FetchContent)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(BUILD_STATIC_LIBS ON CACHE BOOL "" FORCE)
+set(BUILD_STATIC_RUNTIME OFF CACHE BOOL "" FORCE)
+set(CAPSTONE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(CAPSTONE_BUILD_CSTOOL OFF CACHE BOOL "" FORCE)
+set(CAPSTONE_BUILD_CSTEST OFF CACHE BOOL "" FORCE)
+set(CAPSTONE_INSTALL OFF CACHE BOOL "" FORCE)
+set(CAPSTONE_ARCHITECTURE_DEFAULT OFF CACHE BOOL "" FORCE)
+set(CAPSTONE_X86_SUPPORT ON CACHE BOOL "" FORCE)
+FetchContent_Declare(capstone
+    GIT_REPOSITORY https://github.com/capstone-engine/capstone.git
+    GIT_TAG 022575848782a4801fd150fdbc927effcbca0864
+    GIT_SHALLOW FALSE
+)
+FetchContent_MakeAvailable(capstone)
+
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
 find_path(NPCAP_INCLUDE_DIR NAMES pcap.h REQUIRED)
 find_library(NPCAP_LIBRARY NAMES wpcap REQUIRED)
@@ -16,6 +35,8 @@ find_library(PACKET_LIBRARY NAMES Packet REQUIRED)
 
 qt_add_executable(MW-Lobby-Admin-Roni
     src/main.cpp
+    src/x64_disassembler.cpp
+    src/x64_disassembler.h
 )
 
 target_include_directories(MW-Lobby-Admin-Roni PRIVATE
@@ -29,6 +50,7 @@ target_link_libraries(MW-Lobby-Admin-Roni PRIVATE
     ws2_32
     iphlpapi
     advapi32
+    capstone_static
 )
 
 if(MSVC)
