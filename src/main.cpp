@@ -699,7 +699,9 @@ struct PartySnapshot {
     QString hostInternalIp;
     quint16 hostPort = 0;
     quint16 hostInternalPort = 0;
-    int playerCount = 0;
+    int playerCount = 0; // PlayerCount byte from the packet header
+    int parsedPlayerCount = 0;
+    bool stoppedOnInvalidPlayer = false;
     quint8 packetKind = 0;
     quint64 lobbyId = 0;
     QList<PartyPlayerInfo> players;
@@ -830,6 +832,7 @@ static bool parsePartystatePayload(const u_char* payload, int payloadLen,
         if (!parseOnePartyPlayer(payload, payloadLen, pos, &player,
                                  followUp, shortened, snap->hostIp)) {
             pos = before;
+            snap->stoppedOnInvalidPlayer = true;
             break;
         }
         players.append(player);
@@ -839,12 +842,17 @@ static bool parsePartystatePayload(const u_char* payload, int payloadLen,
         return false;
 
     snap->players = players;
-    snap->playerCount = players.size();
+    snap->parsedPlayerCount = players.size();
     snap->updatedMs = QDateTime::currentMSecsSinceEpoch();
     return true;
 }
 
 struct ParsedPlayers {
+    quint8 packetKind = 0;
+    int advertisedPlayerCount = 0;
+    int packetDecodedPlayerCount = 0;
+    int combinedPlayerCount = 0;
+    bool stoppedOnInvalidPlayer = false;
     QMap<QString, QString> byIp;
     QSet<QString> ambiguousIps;
     QMap<QString, QString> byEndpoint;
@@ -940,12 +948,18 @@ static ParsedPlayers extractPlayersMw2saStyle(const u_char* payload, int payload
         pendingAtMs = 0;
     }
 
+    result.packetKind = snap.packetKind;
+    result.advertisedPlayerCount = snap.playerCount;
+    result.packetDecodedPlayerCount = snap.parsedPlayerCount;
+    result.combinedPlayerCount = snap.players.size();
+    result.stoppedOnInvalidPlayer = snap.stoppedOnInvalidPlayer;
     result.hostIp = snap.hostIp;
     result.hostInternalIp = snap.hostInternalIp;
     result.hostPort = snap.hostPort;
     result.hostInternalPort = snap.hostInternalPort;
     result.lobbyId = snap.lobbyId;
     result.players = snap.players;
+    result.combinedPlayerCount = result.players.size();
 
     QMap<QString, QString> ipCandidates;
     for (PartyPlayerInfo& player : result.players) {
@@ -1013,7 +1027,8 @@ static QByteArray makeSyntheticPlayer(quint8 playerId, const QString& name,
 static QByteArray makeSyntheticPartystate(quint8 packetKind, quint8 validation,
                                           quint64 lobbyId, const QByteArray& hostInternalIp,
                                           const QByteArray& hostExternalIp,
-                                          quint16 hostInternalPort, quint16 hostExternalPort) {
+                                          quint16 hostInternalPort, quint16 hostExternalPort,
+                                          quint8 advertisedPlayerCount = 3) {
     QByteArray packet(packetKind == 0x9 ? 22 : 130, '\0');
     for (int i = 0; i < 4; ++i)
         packet[i] = static_cast<char>(-1);
@@ -1021,7 +1036,7 @@ static QByteArray makeSyntheticPartystate(quint8 packetKind, quint8 validation,
     memcpy(packet.data() + 5, "partystate", 10);
     packet[15] = '\0';
     packet[20] = char(packetKind == 0x9 ? 0x19 : (packetKind == 0x8 ? 0x18 : 0x14));
-    packet[21] = char(3);
+    packet[21] = char(advertisedPlayerCount);
     if (packetKind != 0x9) {
         packet[43] = char(18);
         packet[46] = char(validation);
