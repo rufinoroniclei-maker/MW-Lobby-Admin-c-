@@ -694,6 +694,29 @@ ProcessEcosystemResult buildProcessEcosystemDiagnostic(DWORD targetGamePid) {
 
     QSet<DWORD> selectedPids;
     QSet<DWORD> steamTreePids;
+    QSet<DWORD> gameTreePids;
+    QSet<DWORD> gameAncestorPids;
+    if (targetGamePid)
+        gameTreePids.insert(targetGamePid);
+    DWORD gameParentPid = processByPid.value(targetGamePid).parentPid;
+    for (int depth = 0; depth < 6 && gameParentPid != 0; ++depth) {
+        if (!processByPid.contains(gameParentPid))
+            break;
+        gameAncestorPids.insert(gameParentPid);
+        gameParentPid = processByPid.value(gameParentPid).parentPid;
+    }
+    for (int depth = 0; depth < 8; ++depth) {
+        bool changed = false;
+        for (const auto& process : allProcesses) {
+            if (!gameTreePids.contains(process.pid) &&
+                gameTreePids.contains(process.parentPid)) {
+                gameTreePids.insert(process.pid);
+                changed = true;
+            }
+        }
+        if (!changed)
+            break;
+    }
     DWORD steamPid = 0;
     for (const auto& process : allProcesses) {
         if (process.name.compare(QStringLiteral("steam.exe"), Qt::CaseInsensitive) == 0) {
@@ -720,7 +743,9 @@ ProcessEcosystemResult buildProcessEcosystemDiagnostic(DWORD targetGamePid) {
 
     for (const auto& process : allProcesses) {
         if (!processDiagnosticRole(process.name).isEmpty() ||
-            steamTreePids.contains(process.pid))
+            steamTreePids.contains(process.pid) ||
+            gameTreePids.contains(process.pid) ||
+            gameAncestorPids.contains(process.pid))
             selectedPids.insert(process.pid);
     }
     if (targetGamePid)
@@ -764,10 +789,14 @@ ProcessEcosystemResult buildProcessEcosystemDiagnostic(DWORD targetGamePid) {
                 ? QStringLiteral("(processo saiu durante a coleta)") : process.name;
             const QString role = processDiagnosticRole(name);
             const bool steamChild = steamTreePids.contains(pid) && pid != steamPid;
+            const bool gameChild = gameTreePids.contains(pid) && pid != targetGamePid;
+            const bool gameAncestor = gameAncestorPids.contains(pid);
             const bool networkOwner = networkOwnerPids.contains(pid);
             QStringList labels;
             if (!role.isEmpty()) labels << role;
             if (steamChild) labels << QStringLiteral("descendente da arvore Steam");
+            if (gameChild) labels << QStringLiteral("descendente do processo do jogo");
+            if (gameAncestor) labels << QStringLiteral("ancestral na cadeia de inicializacao do jogo");
             if (networkOwner) labels << QStringLiteral("dono de porta relacionada a jogo/Steam");
             if (labels.isEmpty()) labels << QStringLiteral("processo associado por PID de rede");
             const QString path = processImagePath(pid);
