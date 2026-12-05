@@ -3577,8 +3577,11 @@ private:
         // Atualiza o endpoint remoto do pacote
         QString nick;
         if (endpointDirectionKnown) {
-            nick = playerByEndpoint.value(endpointKey(remoteIp, remotePort));
-            if (nick.isEmpty() && !ambiguousPlayerIps.contains(remoteIp))
+            const QString observedEndpoint = endpointKey(remoteIp, remotePort);
+            nick = playerByEndpoint.value(observedEndpoint);
+            if (nick.isEmpty() &&
+                !ambiguousPartyEndpoints.contains(observedEndpoint) &&
+                !ambiguousPlayerIps.contains(remoteIp))
                 nick = ipToNick.value(remoteIp);
         }
 
