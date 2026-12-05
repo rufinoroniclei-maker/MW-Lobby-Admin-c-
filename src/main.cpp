@@ -1150,7 +1150,164 @@ static QByteArray makeSyntheticPartystate(quint8 packetKind, quint8 validation,
     return packet;
 }
 
+struct X64DecodedInstruction {
+    size_t offset = 0;
+    size_t length = 0;
+    bool isDirectCall = false;
+    bool isDirectBranch = false;
+    uintptr_t targetVa = 0;
+};
+
+// Conservative x64 length decoder for common integer/control-flow instructions.
+// Unknown encodings stop the walk; byte-pattern hits are never promoted to
+// instruction boundaries unless this decoder reaches them sequentially.
+bool decodeCommonX64Instruction(const QByteArray& code, size_t offset,
+                                X64DecodedInstruction* decoded,
+                                uintptr_t baseVa = 0) {
+    if (!decoded || offset >= static_cast<size_t>(code.size()))
+        return false;
+    size_t p = offset;
+    bool rexW = false;
+    bool addressOverride = false;
+    for (int prefixes = 0; prefixes < 8 && p < static_cast<size_t>(code.size()); ++prefixes) {
+        const uint8_t b = static_cast<uint8_t>(code.at(static_cast<qsizetype>(p)));
+        if (b >= 0x40 && b <= 0x4F) { rexW = (b & 0x08) != 0; ++p; continue; }
+        if (b == 0x66 || b == 0xF2 || b == 0xF3) { ++p; continue; }
+        if (b == 0x67) { addressOverride = true; ++p; continue; }
+        break;
+    }
+    if (p >= static_cast<size_t>(code.size()))
+        return false;
+    const uint8_t op = static_cast<uint8_t>(code.at(static_cast<qsizetype>(p++)));
+    auto available = [&](size_t n) { return p <= static_cast<size_t>(code.size()) &&
+                                            n <= static_cast<size_t>(code.size()) - p; };
+    auto readRelative = [&](size_t n, bool call, bool branch) {
+        if (!available(n)) return false;
+        int64_t displacement = 0;
+        if (n == 1) displacement = static_cast<int8_t>(code.at(static_cast<qsizetype>(p)));
+        else {
+            int32_t d = 0;
+            memcpy(&d, code.constData() + p, sizeof(d));
+            displacement = d;
+        }
+        p += n;
+        decoded->isDirectCall = call;
+        decoded->isDirectBranch = branch;
+        if (baseVa && baseVa <= (std::numeric_limits<uintptr_t>::max)() - p) {
+            const uintptr_t next = baseVa + p;
+            if (displacement >= 0) {
+                const uintptr_t d = static_cast<uintptr_t>(displacement);
+                if (next <= (std::numeric_limits<uintptr_t>::max)() - d)
+                    decoded->targetVa = next + d;
+            } else {
+                const uintptr_t d = static_cast<uintptr_t>(-displacement);
+                if (next >= d) decoded->targetVa = next - d;
+            }
+        }
+        return true;
+    };
+    if ((op >= 0x50 && op <= 0x5F) || op == 0x90 || op == 0xC3 ||
+        op == 0xCC || op == 0xC9 || op == 0x9C || op == 0x9D) {
+        // Single-byte register, NOP, RET, INT3, LEAVE, PUSHF/POPF.
+    } else if (op == 0x68) {
+        if (!available(4)) return false; p += 4;
+    } else if (op == 0x6A) {
+        if (!available(1)) return false; p += 1;
+    } else if (op >= 0xB8 && op <= 0xBF) {
+        const size_t imm = rexW ? 8 : 4;
+        if (!available(imm)) return false; p += imm;
+    } else if (op == 0xE8 || op == 0xE9) {
+        if (!readRelative(4, op == 0xE8, op == 0xE9)) return false;
+    } else if (op == 0xEB || (op >= 0x70 && op <= 0x7F)) {
+        if (!readRelative(1, false, true)) return false;
+    } else if (op == 0x0F) {
+        if (!available(1)) return false;
+        const uint8_t op2 = static_cast<uint8_t>(code.at(static_cast<qsizetype>(p++)));
+        if (op2 >= 0x80 && op2 <= 0x8F) {
+            if (!readRelative(4, false, true)) return false;
+        } else if (op2 == 0x1F || op2 == 0xB6 || op2 == 0xB7 ||
+                   op2 == 0xBE || op2 == 0xBF || op2 == 0xAF) {
+            if (!available(1)) return false;
+            const uint8_t modrm = static_cast<uint8_t>(code.at(static_cast<qsizetype>(p++)));
+            const uint8_t mod = modrm >> 6, rm = modrm & 7;
+            if (mod != 3 && rm == 4 && !addressOverride) {
+                if (!available(1)) return false;
+                const uint8_t sib = static_cast<uint8_t>(code.at(static_cast<qsizetype>(p++)));
+                if (mod == 0 && (sib & 7) == 5) { if (!available(4)) return false; p += 4; }
+            }
+            if (mod == 0 && rm == 5 && !addressOverride) { if (!available(4)) return false; p += 4; }
+            else if (mod == 1) { if (!available(1)) return false; p += 1; }
+            else if (mod == 2) { if (!available(4)) return false; p += 4; }
+        } else return false;
+    } else {
+        const bool hasModRm = op == 0x89 || op == 0x8B || op == 0x8D ||
+            op == 0x39 || op == 0x3B || op == 0x84 || op == 0x85 ||
+            op == 0x31 || op == 0x33 || op == 0x01 || op == 0x03 ||
+            op == 0x29 || op == 0x2B || op == 0xFF || op == 0xC7 ||
+            op == 0x83 || op == 0x81 || op == 0x80 || op == 0xF7 ||
+            op == 0x88 || op == 0x8A || op == 0x63 || op == 0x69 ||
+            op == 0x6B || op == 0xD1 || op == 0xD3 || op == 0xC1 ||
+            op == 0xC6;
+        if (!hasModRm || !available(1)) return false;
+        const uint8_t modrm = static_cast<uint8_t>(code.at(static_cast<qsizetype>(p++)));
+        const uint8_t mod = modrm >> 6, rm = modrm & 7, group = (modrm >> 3) & 7;
+        if (mod != 3 && rm == 4 && !addressOverride) {
+            if (!available(1)) return false;
+            const uint8_t sib = static_cast<uint8_t>(code.at(static_cast<qsizetype>(p++)));
+            if (mod == 0 && (sib & 7) == 5) { if (!available(4)) return false; p += 4; }
+        }
+        if (mod == 0 && rm == 5 && !addressOverride) { if (!available(4)) return false; p += 4; }
+        else if (mod == 1) { if (!available(1)) return false; p += 1; }
+        else if (mod == 2) { if (!available(4)) return false; p += 4; }
+        size_t imm = 0;
+        if (op == 0xC7 || op == 0x81 || op == 0x69) imm = 4;
+        else if (op == 0x83 || op == 0x80 || op == 0x6B ||
+                 op == 0xC1 || op == 0xC6) imm = 1;
+        else if (op == 0xF7 && group == 0) imm = 4;
+        if (!available(imm)) return false;
+        p += imm;
+    }
+    if (p <= offset || p - offset > 15)
+        return false;
+    decoded->offset = offset;
+    decoded->length = p - offset;
+    return true;
+}
+
+std::vector<X64DecodedInstruction> decodeX64InstructionStream(
+    const QByteArray& code, uintptr_t baseVa = 0, size_t maxInstructions = 4096) {
+    std::vector<X64DecodedInstruction> result;
+    size_t offset = 0;
+    while (offset < static_cast<size_t>(code.size()) &&
+           result.size() < maxInstructions) {
+        X64DecodedInstruction instruction;
+        if (!decodeCommonX64Instruction(code, offset, &instruction, baseVa))
+            break;
+        result.push_back(instruction);
+        offset += instruction.length;
+    }
+    return result;
+}
+
 static bool runPartystateParserSelfTests(QString* failure) {
+    // Regression from the user's exact x64 PartyHost_Frame bytes: the E8 byte
+    // inside "45 8B E8" is a MOV operand byte, not a CALL instruction.
+    const QByteArray partyHostBytes = QByteArray::fromHex(
+        "44894424188954241057415441554881ECA0000000458BE8448BE2488BF9"
+        "E89DCB120084C00F8535080000E8A0CB120084C00F8428080000"
+        "E803C81200483987001800000F851608000083BF7018000000");
+    const auto decodedPartyHost = decodeX64InstructionStream(partyHostBytes, 0x100000);
+    int decodedCalls = 0;
+    bool falseE8WasDecodedAsCall = false;
+    for (const auto& instruction : decodedPartyHost) {
+        if (instruction.isDirectCall) {
+            ++decodedCalls;
+            if (instruction.offset == 0x17) falseE8WasDecodedAsCall = true;
+        }
+    }
+    if (decodedPartyHost.size() != 19 || decodedCalls != 3 || falseE8WasDecodedAsCall)
+        return failure ? (*failure = QStringLiteral("x64 decoder failed PartyHost_Frame boundary regression"), false) : false;
+
     const QByteArray hostInternal = QByteArray::fromHex("C0A8000A");
     const QByteArray hostExternal = QByteArray::fromHex("CB007107"); // 203.0.113.7
     const QByteArray guestInternal = QByteArray::fromHex("C0A8000B");
@@ -1923,6 +2080,37 @@ std::vector<RelativeCallCandidate> scanRuntimeFunctionForDirectCalls(
         if (!wantedTarget || target == wantedTarget)
             results.push_back({instructionVa, target});
     }
+    return results;
+}
+
+// Walk instructions sequentially and report only E8 instructions reached at a
+// decoded boundary. If an unsupported opcode appears, decoding stops safely.
+std::vector<RelativeCallCandidate> decodeRuntimeFunctionDirectCalls(
+    DWORD pid, const X64RuntimeFunctionRange& range, size_t maxResults = 64,
+    size_t* decodedInstructionCount = nullptr, size_t* decodedByteCount = nullptr) {
+    std::vector<RelativeCallCandidate> results;
+    if (decodedInstructionCount) *decodedInstructionCount = 0;
+    if (decodedByteCount) *decodedByteCount = 0;
+    if (!pid || !range.beginVa || range.endVa <= range.beginVa)
+        return results;
+    const size_t functionSize = static_cast<size_t>(range.endVa - range.beginVa);
+    if (functionSize > 64 * 1024)
+        return results;
+    QByteArray bytes;
+    if (!readProcessBytes(pid, range.beginVa, functionSize, &bytes))
+        return results;
+    const auto decoded = decodeX64InstructionStream(bytes, range.beginVa);
+    size_t consumed = 0;
+    for (const auto& instruction : decoded) {
+        consumed = instruction.offset + instruction.length;
+        if (!instruction.isDirectCall)
+            continue;
+        if (results.size() >= maxResults)
+            break;
+        results.push_back({range.beginVa + instruction.offset, instruction.targetVa});
+    }
+    if (decodedInstructionCount) *decodedInstructionCount = decoded.size();
+    if (decodedByteCount) *decodedByteCount = consumed;
     return results;
 }
 
@@ -3675,14 +3863,20 @@ private:
         } else if (dvarFindVarHits.size() != 1) {
             lines << QStringLiteral("(Dvar_FindVar nao possui endereco unico; chamadas nao foram procuradas)");
         } else {
-            bool truncatedCalls = false;
-            const auto allCalls = scanRuntimeFunctionForDirectCalls(
-                pid, *partyHostRange, 0, 64, &truncatedCalls);
-            const auto dvarCalls = scanRuntimeFunctionForDirectCalls(
-                pid, *partyHostRange,
-                dvarFindVarHits.size() == 1 ? dvarFindVarHits.front() : 0,
-                64, nullptr);
-            lines << QStringLiteral("Sequencias E8 rel32 candidatas encontradas: %1")
+            size_t decodedInstructionCount = 0;
+            size_t decodedByteCount = 0;
+            const auto allCalls = decodeRuntimeFunctionDirectCalls(
+                pid, *partyHostRange, 64, &decodedInstructionCount, &decodedByteCount);
+            std::vector<RelativeCallCandidate> dvarCalls;
+            if (dvarFindVarHits.size() == 1) {
+                for (const auto& call : allCalls)
+                    if (call.targetVa == dvarFindVarHits.front())
+                        dvarCalls.push_back(call);
+            }
+            lines << QStringLiteral("Instrucoes x64 decodificadas sequencialmente: %1 | bytes consumidos: %2 de %3")
+                         .arg(decodedInstructionCount).arg(decodedByteCount)
+                         .arg(partyHostRange->endVa - partyHostRange->beginVa);
+            lines << QStringLiteral("CALL rel32 confirmados por limite de instrucao: %1")
                          .arg(allCalls.size());
             for (const auto& call : allCalls) {
                 const uintptr_t instructionRva = call.instructionVa - module.base;
@@ -3695,8 +3889,6 @@ private:
                              .arg(call.targetVa >= module.base ? call.targetVa - module.base : 0, 0, 16)
                              .arg(relation);
             }
-            if (truncatedCalls)
-                lines << QStringLiteral("  (faixa maior que 64 KiB; apenas os primeiros 64 KiB foram lidos)");
             lines << QStringLiteral("Chamadas diretas candidatas ao endereco Dvar_FindVar: %1")
                          .arg(dvarCalls.size());
             const auto indirectControls = scanRuntimeFunctionForRipIndirectControl(
@@ -3721,7 +3913,7 @@ private:
                 lines << QStringLiteral("(nenhuma sequencia E8 rel32 encontrada)");
             if (indirectControls.empty())
                 lines << QStringLiteral("(nenhum padrao FF 15/FF 25 encontrado)");
-            lines << QStringLiteral("Nota: candidatos de bytes, nao disassembly completo; chamadas indiretas via registrador nao sao resolvidas.");
+            lines << QStringLiteral("Nota: decoder conservador; para no primeiro opcode nao suportado. CALLs listados foram encontrados em limites decodificados, nao por busca cega do byte E8.");
 
             int inFunctionStringRefs = 0;
             for (const RipStringReference& ref : references) {
