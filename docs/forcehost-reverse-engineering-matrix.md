@@ -305,3 +305,8 @@ O relatório anterior identificava uma referência fora da rotina de registro pa
 ### Reclassificação semântica de party_IAmSelected
 
 A descrição pública histórica de `party_IAmSelected` é estado do jogador selecionado em party feeders/UI, não o vencedor da eleição do host. A função associada ao slot `+0x261FD0` deve, portanto, ser investigada inicialmente como caminho de interface/seleção de jogador. Não é mais uma prioridade de host election sem evidência adicional.
+
+
+### Fluxo de controle de PartyHost_Frame
+
+O corpo observado de `PartyHost_Frame` (`+0x10FE70..+0x10FEC1`) contém três CALLs diretos e branches condicionais que convergem para o destino `+0x1106D0`. Esse destino fica fora da faixa .pdata de `PartyHost_Frame`, portanto deve ser tratado como outro bloco/função até a tabela .pdata do executável confirmar sua identidade. O scanner 2.3.0 adiciona `+0x1106D0` às sondas de corpo completo para inspecionar sua faixa, UNWIND_INFO, branches e CALLs. Isso é um passo de call-graph; ainda não prova que o destino seja eleição inicial do host.
