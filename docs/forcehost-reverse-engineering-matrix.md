@@ -143,3 +143,49 @@ O scanner do Lobby Admin foi ampliado para:
 5. identificar no relatório a versão do scanner, o formato, o commit de origem e o SHA-256 do executável do scanner.
 
 A saída continua sendo triagem estática somente leitura. Uma referência direta ou indireta a uma string não prova leitura do valor do DVAR nem participação na eleição do host. O Force Host para a build Steam x64 permanece sem alvo confirmado até validar função, ABI, estrutura e fluxo de chamadas no hash exato.
+
+
+## 9. Resultado do relatório automático 2026-12-06 — scanner 2.0.0
+
+Relatório analisado: `MW LOBBY ADMIN - RELATORIO AUTOMATI.txt`, produzido em 2026-12-06 às 15:56:51 (hora local do relatório).
+
+### Proveniência e identidade
+
+- Scanner: `2.0.0 (Capstone + ponteiros indiretos)`, formato 2, commit fonte `82ce0beedd37`.
+- SHA-256 do executável do scanner: `782f0d2d36f185b227fcace61480d63140f87586f4b405ee62b2c5e4dd0476ce`.
+- Processo alvo: PID 18588, `iw4mp.exe`, SHA-256 esperado confirmado: `926f8a47959f2b24420898d07f599883e0866050d42d5289f94eef546a4a3492`.
+- Base do módulo nesta execução: `0x7ff6a8680000`; imagem `0x952c000`.
+- Perfil legado x86 corretamente recusado, sem escrita.
+
+### Roster / tráfego
+
+- Captura Npcap aparece ativa; interface selecionada é Realtek Gaming GbE Family Controller.
+- Último `partystate` tem aproximadamente 123,8 segundos de idade.
+- O relatório contém apenas dois pacotes `0x?9` acumulados, sem a primeira metade `0x?8` nem pacote completo `0x?4`; 4 jogadores decodificados de um roster parcial, com `PlayerCount=14`.
+- Nenhum IP interno dos quatro jogadores coincide com o IPv4 Realtek local `192.168.0.207`.
+- Dois SteamIDs distintos compartilham o endpoint público `216.58.199.78:28960`; o aplicativo corretamente mantém o grupo ambíguo em vez de atribuir o endpoint a um único nickname.
+- Na janela de 132 s, há 936 bytes enviados pelo PC para esse endpoint, 378 bytes para outro e 45 bytes para outro; o relatório não observou bytes recebidos desses peers. Portanto, não há candidato bidirecional único, e o ranking não identifica host.
+- As 49 entradas de sockets Windows são um snapshot; muitas são portas UDP locais vinculadas a `0.0.0.0`, não peers remotos confirmados.
+
+### Novas evidências estáticas do executável x64
+
+- Capstone encontrou 55 referências RIP-relativas diretas a nomes de strings/DVARs; 12 funções .pdata únicas foram associadas; não foi encontrada referência RIP indireta de uma etapa de ponteiro nativo.
+- A rotina de registro/inicialização em RVA `+0x10a740` contém 31 referências diretas a DVARs de party, matchmaking e migração. Entre elas estão `party_IAmSelected`, `party_connectTimeout`, `party_minplayers`, `party_maxplayers`, `party_maxTeamDiff`, `bandwidthtest_enable` e os `partymigrate_*`. Isso comprova a associação dos nomes com o caminho de registro/inicialização, não o uso posterior dos valores na eleição de host.
+- A rotina em RVA `+0x292600` contém referências diretas a `xblive_privatematch`, `xblive_hostingprivateparty` e `requireOpenNat`. O código prepara `RCX` com o nome de cada DVAR e chama o helper interno em RVA `+0x1b4840`; para `requireOpenNat`, a instrução imediatamente antes da chamada é `mov dl, 1`; para `xblive_hostingprivateparty` e `xblive_privatematch`, o caminho observado prepara `EDX=0`. Isso sugere parâmetros booleanos de registro/default, mas a assinatura e a ABI do helper ainda não estão identificadas. Não tratar isso como prova de valor atual ou de efeito na eleição.
+- A string `party_hostmigration` foi encontrada, mas não aparece na lista de referências diretas emitidas pelo código executável neste relatório. `party_host`, `Live_CanHostServer` e `CanHostServer` não foram encontrados como strings pesquisadas.
+- `Dvar_FindVar` não foi validado: o hit bruto cruza o limite de uma faixa .pdata e foi corretamente rejeitado como assinatura de função.
+- A assinatura de `PartyHost_Frame` é única e coincide com entrada .pdata em RVA `+0x10fe70`; Capstone decodificou 81/81 bytes, 3 CALLs diretos e nenhum operando RIP-relative a string pesquisada dentro da própria rotina. Ela chama `+0x23ca30`, `+0x23ca40` e `+0x23c6b0`.
+- A rotina compara `qword ptr [RDI+0x1800]` com `RAX` e testa `dword ptr [RDI+0x1870]` após as chamadas auxiliares. Os papéis dos campos e a estrutura apontada por RDI ainda não estão identificados para este hash x64. Não copiar layout x86 para interpretar esses offsets.
+- A cadeia de estrutura comunitária `g_lobbyData` foi rejeitada em tempo de leitura: o primeiro campo observado aponta para a string somente leitura `gameSession`, e não para um objeto SessionData gravável. O probe não leu `publicSlots` nem escreveu memória.
+
+### Interpretação operacional
+
+- O marcador do scanner resolve a ambiguidade dos relatórios anteriores: este relatório foi produzido pelo scanner 2.0.0 esperado.
+- O resultado de zero referências indiretas é um resultado limitado da técnica implementada; não exclui ponteiros não alinhados, tabelas de RVA, ponteiros codificados, lookup por hash ou acesso por registrador.
+- A mensagem de teste anterior `[FALHOU] Force Host automatico bloqueado` não representava falha do produto: era apenas a constatação de que a automação de escrita permanecia desativada. O gerador de relatório foi ajustado para exibir isso como `[INFO]`, fora da contagem de falhas.
+- O scanner agora imprime uma tabela por DVAR com contagens de strings, XREF RIP direto e XREF indireto, evitando que uma seção “sem XREF” fique vazia e ambígua.
+- O relatório acrescenta a observação explícita dos acessos a `RDI+0x1800` e `RDI+0x1870`, com ressalva de que os papéis e o layout x64 continuam pendentes.
+
+### Próxima tarefa estática recomendada
+
+Em vez de procurar apenas referências às strings, seguir o retorno dos helpers de registro: cada chamada de registro retorna um ponteiro em RAX, que a rotina `+0x10a740` grava em slots globais RIP-relative. A próxima etapa deve mapear esses slots e procurar referências de código a eles, em particular para `party_IAmSelected`, `requireOpenNat`, `bandwidthtest_enable` e os parâmetros `partymigrate_*`. Isso oferece uma ligação melhor entre “DVAR registrado” e “DVAR efetivamente consultado”, sem modificar o processo. A identidade/ABI dos helpers ainda deve ser provada antes de qualquer uso para hook ou escrita.
