@@ -4301,15 +4301,29 @@ bool applyMw2SteamNatMigrationPattern(
 
     X64RuntimeFunctionRange natPunchFunction;
     QByteArray natPunchFunctionCode;
-    QString natPunchRangeError;
-    const bool hasNatPunchPdata = findUniqueRuntimeRangeForPatch(
-        pid, module, runtimeRanges, natPunchAddress, natPunchSite.length,
-        &natPunchFunction, &natPunchFunctionCode, &natPunchRangeError);
-    if (hasNatPunchPdata && natPunchFunction.beginVa != natPunchAddress) {
-        CloseHandle(process);
-        if (error) *error = QStringLiteral(
-            "NET_IsNatPunchReady nao coincide com o inicio de sua funcao .pdata.");
-        return false;
+    const auto natPunchPdataIt = std::find_if(
+        runtimeRanges.begin(), runtimeRanges.end(),
+        [&](const X64RuntimeFunctionRange& range) {
+            return range.beginVa <= natPunchAddress && natPunchAddress < range.endVa;
+        });
+    const bool hasNatPunchPdata = natPunchPdataIt != runtimeRanges.end();
+    if (hasNatPunchPdata) {
+        QString natPunchRangeError;
+        if (!findUniqueRuntimeRangeForPatch(
+                pid, module, runtimeRanges, natPunchAddress, natPunchSite.length,
+                &natPunchFunction, &natPunchFunctionCode, &natPunchRangeError)) {
+            CloseHandle(process);
+            if (error) *error = QStringLiteral(
+                "NET_IsNatPunchReady tem entrada .pdata, mas a faixa/UNWIND_INFO falhou: %1")
+                .arg(natPunchRangeError);
+            return false;
+        }
+        if (natPunchFunction.beginVa != natPunchAddress) {
+            CloseHandle(process);
+            if (error) *error = QStringLiteral(
+                "NET_IsNatPunchReady nao coincide com o inicio de sua funcao .pdata.");
+            return false;
+        }
     }
 
     QByteArray natPunchCurrent;
@@ -4634,6 +4648,13 @@ bool runMw2SteamNatMigrationProfileSelfTests(QString* failure) {
         mw2steamprofile::kMigrationPatches[2].originalInstruction !=
             mw2steamprofile::OriginalInstruction::ShortConditionalJump) {
         return fail(QStringLiteral("guardas de pre-imagem dos tres patches inconsistentes"));
+    }
+    if (mw2steamprofile::kNatPunchReadyPatch.preferredVa != 0x1401B2500 ||
+        mw2steamprofile::kNatPunchReadyPatch.length != 3 ||
+        mw2steamprofile::kNatPunchReadyPatch.replacement[0] != 0xB0 ||
+        mw2steamprofile::kNatPunchReadyPatch.replacement[1] != 0x01 ||
+        mw2steamprofile::kNatPunchReadyPatch.replacement[2] != 0xC3) {
+        return fail(QStringLiteral("NET_IsNatPunchReady nao corresponde ao stub x64 MOV AL,1; RET"));
     }
     constexpr std::uintptr_t aslrBase = 0x00007FF6A8680000ULL;
     if (!isExpectedMw2SteamImageBase(mw2steamprofile::kPreferredImageBase, aslrBase) ||
