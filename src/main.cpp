@@ -37,6 +37,11 @@
 #include <QCheckBox>
 #include <QRegularExpression>
 #include <QTimer>
+#include <QElapsedTimer>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QDir>
 #include <QCryptographicHash>
 #include <QClipboard>
 #include "x64_disassembler.h"
@@ -3711,6 +3716,26 @@ public:
         fh->addLayout(r3);
         layout->addWidget(fhBox);
 
+        // Monitor de coleta observacional: registra amostras sem escrever na memoria do jogo.
+        auto* monitorBox = new QGroupBox(QStringLiteral("MONITOR DE COLETA EM TEMPO REAL (somente leitura)"));
+        auto* monitorLayout = new QVBoxLayout(monitorBox);
+        auto* monitorControls = new QHBoxLayout();
+        monitorStartButton_ = new QPushButton(QStringLiteral("Iniciar coleta"));
+        monitorStopButton_ = new QPushButton(QStringLiteral("Parar coleta"));
+        monitorStopButton_->setEnabled(false);
+        monitorElapsedLabel_ = new QLabel(QStringLiteral("Tempo: 00:00 / 02:00"));
+        monitorElapsedLabel_->setMinimumWidth(190);
+        monitorStateLabel_ = new QLabel(QStringLiteral("Aguardando inicio"));
+        monitorControls->addWidget(monitorStartButton_);
+        monitorControls->addWidget(monitorStopButton_);
+        monitorControls->addWidget(monitorElapsedLabel_);
+        monitorControls->addWidget(monitorStateLabel_, 1);
+        monitorLayout->addLayout(monitorControls);
+        monitorDetailsLabel_ = new QLabel(QStringLiteral("Registros: 0 | Endpoints: 0 | Jogadores: 0 | Partystate: aguardando"));
+        monitorDetailsLabel_->setWordWrap(true);
+        monitorLayout->addWidget(monitorDetailsLabel_);
+        layout->addWidget(monitorBox);
+
         search_ = new QLineEdit();
         search_->setPlaceholderText(QStringLiteral("Filtrar..."));
         layout->addWidget(search_);
@@ -3758,6 +3783,8 @@ public:
             QApplication::clipboard()->setText(lastPartyDiagnosticReport_);
             status_->setText(QStringLiteral("Diagnostico partystate copiado para a area de transferencia."));
         });
+        connect(monitorStartButton_, &QPushButton::clicked, this, [this] { startTelemetryCollection(); });
+        connect(monitorStopButton_, &QPushButton::clicked, this, [this] { stopTelemetryCollection(); });
         connect(search_, &QLineEdit::textChanged, this, [this] { filterRows(); });
         connect(generateReportButton_, &QPushButton::clicked, this,
                 [this] { generateCompleteDiagnosticReport(); });
@@ -3778,9 +3805,14 @@ public:
         connect(gameMonitorTimer_, &QTimer::timeout, this,
                 [this] { monitorGameProcess(); });
         gameMonitorTimer_->start(1500);
+
+        telemetryTimer_ = new QTimer(this);
+        telemetryTimer_->setInterval(250);
+        connect(telemetryTimer_, &QTimer::timeout, this, [this] { updateTelemetryCollection(); });
     }
 
     ~MainWindow() override {
+        stopTelemetryCollection();
         stopForceHost();
         stopCapture(false);
     }
@@ -3803,6 +3835,13 @@ private:
     QSpinBox* forceValueSpin_{};
     QCheckBox* usePointerPlus12_{};
     QLabel *status_{}, *forceHostStatus_{};
+    QPushButton *monitorStartButton_{}, *monitorStopButton_{};
+    QLabel *monitorElapsedLabel_{}, *monitorStateLabel_{}, *monitorDetailsLabel_{};
+    QTimer* telemetryTimer_{};
+    QElapsedTimer telemetryElapsed_;
+    QFile telemetryLogFile_;
+    qint64 telemetryLastWrittenSecond_ = -1;
+    quint64 telemetryRecordCount_ = 0;
     QTableWidget* table_{};
 
     pcap_t* captureHandle_{};
@@ -6353,6 +6392,132 @@ private:
                                    "Nenhuma memoria foi alterada. O Force Host automatico continua bloqueado."));
         box.setDetailedText(lastForceHostReport_);
         box.exec();
+    }
+
+    void startTelemetryCollection() {
+        if (telemetryElapsed_.isValid() && telemetryTimer_ && telemetryTimer_->isActive())
+            return;
+
+        const QString directory = QDir::current().filePath(QStringLiteral("diagnostics"));
+        if (!QDir().mkpath(directory)) {
+            QMessageBox::warning(this, QStringLiteral("Monitor"), QStringLiteral("Nao foi possivel criar a pasta diagnostics."));
+            return;
+        }
+        const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
+        const QString path = QDir(directory).filePath(QStringLiteral("mw2-monitor-%1.jsonl").arg(stamp));
+        telemetryLogFile_.setFileName(path);
+        if (!telemetryLogFile_.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+            QMessageBox::warning(this, QStringLiteral("Monitor"),
+                                 QStringLiteral("Nao foi possivel criar o arquivo de coleta: %1").arg(path));
+            return;
+        }
+
+        telemetryElapsed_.start();
+        telemetryLastWrittenSecond_ = -1;
+        telemetryRecordCount_ = 0;
+        if (telemetryTimer_)
+            telemetryTimer_->start();
+        monitorStartButton_->setEnabled(false);
+        monitorStopButton_->setEnabled(true);
+        monitorStateLabel_->setText(QStringLiteral("Coletando | arquivo: %1").arg(QFileInfo(path).fileName()));
+        updateTelemetryCollection();
+    }
+
+    void stopTelemetryCollection() {
+        if (telemetryTimer_)
+            telemetryTimer_->stop();
+        if (telemetryLogFile_.isOpen()) {
+            telemetryLogFile_.flush();
+            telemetryLogFile_.close();
+        }
+        if (monitorStartButton_)
+            monitorStartButton_->setEnabled(true);
+        if (monitorStopButton_)
+            monitorStopButton_->setEnabled(false);
+        if (monitorStateLabel_ && telemetryElapsed_.isValid())
+            monitorStateLabel_->setText(QStringLiteral("Coleta interrompida/concluida | %1 registros")
+                                            .arg(telemetryRecordCount_));
+    }
+
+    void updateTelemetryCollection() {
+        if (!telemetryElapsed_.isValid() || !telemetryTimer_ || !telemetryTimer_->isActive())
+            return;
+
+        const qint64 elapsedMs = telemetryElapsed_.elapsed();
+        const qint64 elapsedSeconds = elapsedMs / 1000;
+        const qint64 remainingSeconds = (std::max)(qint64(0), qint64(120) - elapsedSeconds);
+        const QString elapsedText = QStringLiteral("%1:%2")
+            .arg(elapsedSeconds / 60, 2, 10, QLatin1Char('0'))
+            .arg(elapsedSeconds % 60, 2, 10, QLatin1Char('0'));
+        const QString remainingText = QStringLiteral("%1:%2")
+            .arg(remainingSeconds / 60, 2, 10, QLatin1Char('0'))
+            .arg(remainingSeconds % 60, 2, 10, QLatin1Char('0'));
+        if (monitorElapsedLabel_)
+            monitorElapsedLabel_->setText(QStringLiteral("Tempo: %1 | referencia: %2").arg(elapsedText, remainingText));
+
+        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+        const qint64 partystateAge = lastPartystateAtMs_ > 0
+            ? (std::max)(qint64(0), nowMs - lastPartystateAtMs_) : -1;
+        const bool processFound = findProcessId(processNameEdit_ ? processNameEdit_->text() : QStringLiteral("iw4mp.exe")) != 0;
+        const bool rosterAvailable = !lastPartyPlayers_.isEmpty();
+        const bool networkAvailable = !stats_.isEmpty();
+        const bool partystateRecent = partystateAge >= 0 && partystateAge <= 10000;
+        const bool minimumWindowElapsed = elapsedMs >= 120000;
+        const bool dataReady = minimumWindowElapsed && processFound && networkAvailable &&
+                               rosterAvailable && partystateRecent;
+
+        if (monitorDetailsLabel_) {
+            monitorDetailsLabel_->setText(
+                QStringLiteral("Registros: %1 | Endpoints: %2 | Jogadores: %3 | Partystate: %4")
+                    .arg(telemetryRecordCount_).arg(stats_.size()).arg(lastPartyPlayers_.size())
+                    .arg(partystateAge < 0 ? QStringLiteral("nao observado")
+                         : QStringLiteral("%1 ms atras").arg(partystateAge)));
+        }
+        if (monitorStateLabel_) {
+            if (dataReady)
+                monitorStateLabel_->setText(QStringLiteral("Amostra minima atingida; dados recentes disponiveis"));
+            else if (minimumWindowElapsed)
+                monitorStateLabel_->setText(QStringLiteral("Coleta continua: aguardando processo/rede/roster/partystate valido"));
+            else
+                monitorStateLabel_->setText(QStringLiteral("Coletando; janela inicial de 120 s"));
+        }
+
+        // Persistencia em intervalos de 1 s; UI atualizada a cada 250 ms.
+        if (elapsedSeconds == telemetryLastWrittenSecond_ || !telemetryLogFile_.isOpen())
+            return;
+        telemetryLastWrittenSecond_ = elapsedSeconds;
+
+        QJsonObject record;
+        record.insert(QStringLiteral("timestamp_utc"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
+        record.insert(QStringLiteral("elapsed_ms"), elapsedMs);
+        record.insert(QStringLiteral("process_name"), processNameEdit_ ? processNameEdit_->text() : QStringLiteral("iw4mp.exe"));
+        record.insert(QStringLiteral("process_found"), processFound);
+        record.insert(QStringLiteral("capture_running"), running_.load());
+        record.insert(QStringLiteral("endpoint_count"), stats_.size());
+        record.insert(QStringLiteral("player_count"), lastPartyPlayers_.size());
+        record.insert(QStringLiteral("partystate_age_ms"), partystateAge);
+        record.insert(QStringLiteral("sample_window_elapsed"), minimumWindowElapsed);
+        record.insert(QStringLiteral("sample_ready"), dataReady);
+
+        QJsonArray endpoints;
+        for (auto it = stats_.cbegin(); it != stats_.cend(); ++it) {
+            QJsonObject endpoint;
+            endpoint.insert(QStringLiteral("endpoint"), it.key());
+            endpoint.insert(QStringLiteral("packets_sent"), static_cast<qint64>(it.value().packetsSent));
+            endpoint.insert(QStringLiteral("packets_received"), static_cast<qint64>(it.value().packetsReceived));
+            endpoint.insert(QStringLiteral("bytes_sent"), static_cast<qint64>(it.value().bytesSent));
+            endpoint.insert(QStringLiteral("bytes_received"), static_cast<qint64>(it.value().bytesReceived));
+            endpoints.append(endpoint);
+        }
+        record.insert(QStringLiteral("udp_endpoints"), endpoints);
+
+        const QByteArray line = QJsonDocument(record).toJson(QJsonDocument::Compact) + '\n';
+        if (telemetryLogFile_.write(line) == line.size()) {
+            telemetryLogFile_.flush();
+            ++telemetryRecordCount_;
+        } else if (monitorStateLabel_) {
+            monitorStateLabel_->setText(QStringLiteral("Erro ao gravar o arquivo de coleta"));
+        }
     }
 
     void startForceHost() {
