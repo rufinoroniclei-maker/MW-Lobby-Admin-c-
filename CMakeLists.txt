@@ -35,6 +35,8 @@ FetchContent_Declare(minhook
     GIT_SHALLOW FALSE
 )
 FetchContent_MakeAvailable(minhook)
+configure_file("${minhook_SOURCE_DIR}/LICENSE.txt"
+               "${CMAKE_BINARY_DIR}/MINHOOK-LICENSE.txt" COPYONLY)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
 find_path(NPCAP_INCLUDE_DIR NAMES pcap.h REQUIRED)
