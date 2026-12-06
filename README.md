@@ -27,6 +27,8 @@ Os valores originais dos quatro DVARs e de `publicSlots` são capturados antes d
 
 ## Perfil IW4x x64 — NAT aberto e migração desativada
 
+Inicie pelo `iw4x-launcher.exe` ou diretamente por `iw4x.exe`. O IW4x usa um executável próprio que carrega `iw4x.dll`; abrir apenas `iw4mp.exe` inicia o MW2 Steam original e não ativa o IW4x. O monitor procura `iw4x.exe` e só habilita o perfil quando confirma `iw4x.dll` carregada nesse mesmo PID.
+
 O perfil separado de IW4x segue as operações documentadas em `Party.cpp` no commit `c14650687f8f215db422d9d06fc89be2533fab4b`:
 
 - Abre o NAT com o valor `1` em `0x140426830`.
@@ -34,7 +36,7 @@ O perfil separado de IW4x segue as operações documentadas em `Party.cpp` no co
 - Neutraliza a chamada de cinco bytes em `0x140109A69` (`PartyMigrate_Frame`).
 - Troca o branch em `0x14010688D` para `JMP curto` (`PartyClient_HostTimedOut`).
 
-A ação exige o SHA-256 perfilado do executável, processo x64, módulo `iw4x.dll`, PE x64 com base preferida `0x140000000`, regiões pertencentes à imagem principal e faixas de função/unwind válidas em `.pdata`. Antes de escrever, os bytes originais precisam corresponder a instruções compatíveis (Jcc curto e CALL relativo de cinco bytes). Se o IW4x já tiver aplicado todos os patches, o aplicativo apenas informa; não reescreve nem assume propriedade deles.
+A ação exige o processo `iw4x.exe` (não o `iw4mp.exe` Steam), arquitetura x64 confirmada e `iw4x.dll` carregada nesse mesmo processo. Em seguida valida o PE x64 com base preferida `0x140000000`, regiões pertencentes à imagem principal e faixas de função/unwind válidas em `.pdata`. Antes de escrever, os bytes originais precisam corresponder a instruções compatíveis (Jcc curto e CALL relativo de cinco bytes). Se o IW4x já tiver aplicado todos os patches, o aplicativo apenas informa; não reescreve nem assume propriedade deles. Essa validação estrutural e de instruções não é uma assinatura criptográfica da distribuição: builds que não correspondam ao layout/bytes esperados são recusadas.
 
 As escritas feitas pelo MW Lobby Admin são temporárias e reversíveis: os bytes originais ficam guardados em memória e só são restaurados se o conteúdo remoto ainda corresponder ao patch aplicado por este programa. Alterações externas são preservadas. **O perfil abre o NAT e desativa migrações; não força nem garante que o matchmaking escolha este computador como host inicial.**
 
