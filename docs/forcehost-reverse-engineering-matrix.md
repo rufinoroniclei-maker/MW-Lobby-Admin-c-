@@ -457,3 +457,116 @@ O arquivo `MW2 Force Host.zip` incluído no repositório de terceiros contém `F
 - SHA-256 do executável extraído: `6f98d6a857c3d54bc182b25bd5bf8c2d6f5c80e01be2aae25a8340757443acae`.
 
 Isso confirma no binário distribuído a arquitetura x86 já indicada pelo projeto .NET. A rotina com endereço `0x01333D24` não é um caminho x64 oculto: ela pertence a um utilitário PE32 e não pode ser reutilizada como endereço literal no processo Steam x64.
+
+
+## 18. IW4x x64 funcional — referência principal e correspondência no alvo Steam
+
+### 18.1 Port x64 confirmado
+
+O commit oficial `iw4x/iw4x-client@9c71fabef3bba056863d8b9ac38f10224908ea1b`
+(24/11/2026, **Add x64 support**) alterou a compilação para `x64`/`x86_64`.
+O código atual define `BASEGAME_NAME = "iw4mp_steam.exe"`, usa ImageBase preferida
+`0x140000000` e contém endereços x64 de 64 bits em `Party.cpp` e `Network.cpp`.
+A referência passa a ser tratada como uma implementação x64 funcional, não como
+uma receita x86 especulativa.
+
+Fontes:
+- https://github.com/iw4x/iw4x-client/commit/9c71fabef3bba056863d8b9ac38f10224908ea1
+- https://github.com/iw4x/iw4x-client/blob/main/src/Components/Modules/Party.cpp
+- https://github.com/iw4x/iw4x-client/blob/main/src/Components/Modules/Network.cpp
+- https://github.com/iw4x/iw4x-client/blob/main/src/DllMain.cpp
+- https://github.com/iw4x/iw4x-client/blob/main/src/STDInclude.hpp
+
+### 18.2 Correspondência direta já observada no iw4mp.exe do usuário
+
+O relatório do executável Steam, SHA-256
+`926f8a47959f2b24420898d07f599883e0866050d42d5289f94eef546a4a3492`,
+contém uma correspondência de bytes relevante para a receita x64:
+
+- Função consumidora .pdata: RVA `+0x10EBBD` até `+0x10ED71`.
+- Em RVA `+0x10EC64`, Capstone decodifica `0F 84 CD 00 00 00`
+  (`je +0xCD`).
+- O código IW4x x64 escreve `0xEB` no endereço preferido `0x14010EC66`,
+  que corresponde ao RVA `+0x10EC66`.
+- Portanto, `+0x10EC66` **não é o início de uma instrução**. É o primeiro byte
+  do deslocamento rel32 da instrução Jcc que começa em `+0x10EC64`.
+  O pré-byte observado é `CD`; a referência troca-o por `EB`. Isso altera
+  o destino do branch de `+0x10ED37` para `+0x10ED55`.
+
+A validação antiga do nosso perfil classificava incorretamente `+0x10EC66`
+como início de um salto condicional curto. Foi substituída por uma validação
+Capstone da instrução completa de seis bytes, do endereço de instrução
+`+0x10EC64`, da posição exata do byte a alterar e do pré-byte
+`0F 84 CD 00 00 00`.
+
+### 18.3 Receita principal do Party.cpp x64
+
+| Endereço preferido | Ação do IW4x | Função/propósito no comentário-fonte |
+|---|---|---|
+| `0x140426830` | DWORD = 1 | NAT aberto |
+| `0x14010EC66` | byte = `EB` | Alterar o byte baixo do deslocamento rel32 do Jcc |
+| `0x140109A69` | 5 bytes NOP | `PartyMigrate_Frame` |
+| `0x14010688D` | byte = `EB` | `PartyClient_HostTimedOut` |
+
+A neutralização da migração não força a eleição inicial deste computador.
+Ela também significa que, se o host atual cair, a sessão pode terminar em vez
+de migrar para outro jogador. O perfil Steam principal guarda os bytes originais
+e só restaura uma alteração quando os bytes atuais ainda correspondem aos
+bytes escritos por este aplicativo.
+
+### 18.4 Outros pontos x64 descobertos em Party.cpp
+
+A fonte atual do IW4x inclui ainda pontos relacionados a timeout/entrada de lobby:
+
+| RVA | Ação na fonte x64 | Comentário |
+|---|---|---|
+| `+0x110214` | byte = `EB` | Timeout de membros; no x64 o caminho está inline em `PartyHost_Frame` |
+| `+0x107310` | 5 bytes NOP | chamada de `Steam_JoinLobby` que provoca migração |
+| `+0x10731F` | byte = `EB` | branch associado à entrada no lobby Steam |
+
+Esses três pontos foram adicionados ao scanner de diagnóstico .pdata/Capstone
+como **somente leitura**. Ainda não fazem parte do conjunto de escritas da
+opção principal; a próxima saída do scanner deverá confirmar seus bytes,
+funções proprietárias e UNWIND_INFO antes de qualquer promoção ao perfil.
+
+A fonte `Network.cpp` contém ainda ajustes do contexto IWNet do IW4x, como
+`NET_IsNatPunchReady` retornar true, estado de login/IP detection e desativação
+de UPnP. Eles não foram incorporados automaticamente ao perfil Steam: são
+uma camada de compatibilidade de rede mais ampla, distinta do DWORD NAT e dos
+três pontos de migração em `Party.cpp`.
+
+### 18.5 Prioridade de elegibilidade — Live_CanHostServer
+
+O repositório Scoudcorp/Ultimate contém um detour Win32/x86:
+`CanHostServerFunction = bool (*)(int numplayers)`, endereço antigo
+`0x5C7430`, e o hook devolve `true`. O projeto está configurado como
+`Win32`; esses endereço e ABI não podem ser copiados como endereço x64.
+
+Essa linha fica como **PRIORIDADE 1** de engenharia reversa: localizar a
+equivalência x64 da decisão de elegibilidade, possivelmente com nome diferente
+ou inline. O inventário de strings do iw4mp.exe não encontrou literalmente
+`Live_CanHostServer` nem `CanHostServer`; isso não prova inexistência da
+lógica, mas impede um hook por nome/endereço adivinhado.
+
+O perfil NAT aberto + bloqueio de migração fica como **PRIORIDADE 2** e já
+possui um pré-byte de branch diretamente confirmado no relatório Steam.
+As duas prioridades são complementares, mas não equivalentes: elegibilidade
+positiva permite hospedar; NAT aberto melhora a condição de conectividade;
+bloqueio de migração conserva o host escolhido, mas nenhum destes sozinho
+garante a eleição inicial.
+
+### 18.6 Proteções de runtime e ASLR
+
+- O hash do arquivo continua exigindo correspondência exata com o SHA-256 acima.
+- `SizeOfImage` esperado: `0x952C000`.
+- A ImageBase do cabeçalho PE é validada contra a base preferida
+  `0x140000000` ou, se refletida pelo loader/fixture, contra a base viva
+  reportada por `MODULEINFO`.
+- Todos os endereços de runtime são calculados como
+  `module.base + RVA`; VA preferida não é reutilizada como VA do processo.
+- Cada patch precisa pertencer a uma única função .pdata, ter UNWIND_INFO
+  estruturalmente válido e passar na validação específica da instrução/pré-byte.
+- O perfil pergunta confirmação explícita antes de escrever; o cancelamento
+  não altera memória.
+- Os pontos extras `+0x110214`, `+0x107310` e `+0x10731F` permanecem
+  somente leitura até a confirmação correspondente no scanner.
