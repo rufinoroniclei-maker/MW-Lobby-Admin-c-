@@ -47,6 +47,7 @@
 #include <QClipboard>
 #include "x64_disassembler.h"
 #include "mw2_forcehost_profile.h"
+#include "iw4x_nat_migration_profile.h"
 #include <QSignalBlocker>
 
 #include <atomic>
@@ -3846,6 +3847,546 @@ bool runResearchGuardSelfTests(QString* failure) {
     return true;
 }
 
+
+struct Iw4xSavedPatch {
+    uintptr_t address = 0;
+    QByteArray original;
+    QByteArray replacement;
+    QString label;
+};
+
+bool isCommittedRemoteImageRange(HANDLE process, uintptr_t moduleBase,
+                                 uintptr_t address, size_t length,
+                                 bool requireExecutable, QString* error) {
+    if (!process || !moduleBase || !address || !length ||
+        address > (std::numeric_limits<uintptr_t>::max)() - length) {
+        if (error) *error = QStringLiteral("Endereco ou tamanho remoto invalido.");
+        return false;
+    }
+
+    MEMORY_BASIC_INFORMATION info{};
+    if (VirtualQueryEx(process, reinterpret_cast<LPCVOID>(address),
+                       &info, sizeof(info)) != sizeof(info)) {
+        if (error) *error = QStringLiteral("VirtualQueryEx falhou em 0x%1.")
+            .arg(static_cast<qulonglong>(address), 0, 16);
+        return false;
+    }
+
+    const uintptr_t regionBase = reinterpret_cast<uintptr_t>(info.BaseAddress);
+    if (regionBase > (std::numeric_limits<uintptr_t>::max)() - info.RegionSize) {
+        if (error) *error = QStringLiteral("Regiao remota com limites invalidos.");
+        return false;
+    }
+    const uintptr_t regionEnd = regionBase + info.RegionSize;
+    const uintptr_t requestedEnd = address + length;
+    if (info.State != MEM_COMMIT ||
+        info.AllocationBase != reinterpret_cast<LPCVOID>(moduleBase) ||
+        (info.Protect & PAGE_GUARD) != 0 ||
+        (info.Protect & 0xFF) == PAGE_NOACCESS ||
+        address < regionBase || requestedEnd > regionEnd) {
+        if (error) *error = QStringLiteral(
+            "O alvo 0x%1 nao pertence a uma regiao comprometida da imagem principal.")
+            .arg(static_cast<qulonglong>(address), 0, 16);
+        return false;
+    }
+
+    const DWORD protection = info.Protect & 0xFF;
+    const bool readable =
+        protection == PAGE_READONLY || protection == PAGE_READWRITE ||
+        protection == PAGE_WRITECOPY || protection == PAGE_EXECUTE_READ ||
+        protection == PAGE_EXECUTE_READWRITE || protection == PAGE_EXECUTE_WRITECOPY;
+    const bool executable =
+        protection == PAGE_EXECUTE || protection == PAGE_EXECUTE_READ ||
+        protection == PAGE_EXECUTE_READWRITE || protection == PAGE_EXECUTE_WRITECOPY;
+    if (!readable || (requireExecutable && !executable)) {
+        if (error) *error = QStringLiteral(
+            "Protecao da pagina remota incompativel no endereco 0x%1.")
+            .arg(static_cast<qulonglong>(address), 0, 16);
+        return false;
+    }
+    return true;
+}
+
+bool readRemoteBytes(HANDLE process, uintptr_t address, size_t length, QByteArray* out) {
+    if (!process || !address || !length || !out ||
+        length > static_cast<size_t>((std::numeric_limits<qsizetype>::max)()))
+        return false;
+    QByteArray bytes(static_cast<qsizetype>(length), '\\0');
+    SIZE_T received = 0;
+    if (!ReadProcessMemory(process, reinterpret_cast<LPCVOID>(address),
+                           bytes.data(), length, &received) || received != length)
+        return false;
+    *out = std::move(bytes);
+    return true;
+}
+
+bool writeRemoteBytes(HANDLE process, uintptr_t address, const QByteArray& bytes,
+                      QString* error) {
+    if (!process || !address || bytes.isEmpty()) {
+        if (error) *error = QStringLiteral("Escrita remota com argumentos invalidos.");
+        return false;
+    }
+
+    DWORD oldProtection = 0;
+    if (!VirtualProtectEx(process, reinterpret_cast<LPVOID>(address),
+                          static_cast<SIZE_T>(bytes.size()),
+                          PAGE_EXECUTE_READWRITE, &oldProtection)) {
+        if (error) *error = QStringLiteral("VirtualProtectEx falhou (erro %1).").arg(GetLastError());
+        return false;
+    }
+
+    SIZE_T written = 0;
+    const BOOL writeOk = WriteProcessMemory(
+        process, reinterpret_cast<LPVOID>(address),
+        bytes.constData(), static_cast<SIZE_T>(bytes.size()), &written);
+    const BOOL flushOk = writeOk && written == static_cast<SIZE_T>(bytes.size())
+        ? FlushInstructionCache(process, reinterpret_cast<LPCVOID>(address),
+                                static_cast<SIZE_T>(bytes.size()))
+        : FALSE;
+    DWORD ignored = 0;
+    const BOOL protectOk = VirtualProtectEx(
+        process, reinterpret_cast<LPVOID>(address),
+        static_cast<SIZE_T>(bytes.size()), oldProtection, &ignored);
+
+    if (!writeOk || written != static_cast<SIZE_T>(bytes.size()) ||
+        !flushOk || !protectOk) {
+        if (error) *error = QStringLiteral(
+            "A escrita remota nao foi concluida integralmente (write=%1, bytes=%2/%3, flush=%4, restoreProtect=%5, erro=%6).")
+            .arg(writeOk ? 1 : 0)
+            .arg(static_cast<qulonglong>(written))
+            .arg(bytes.size())
+            .arg(flushOk ? 1 : 0)
+            .arg(protectOk ? 1 : 0)
+            .arg(GetLastError());
+        return false;
+    }
+    return true;
+}
+
+bool verifyIw4xPreferredImageBase(DWORD pid, const MainModuleInfo& module,
+                                 QString* error) {
+    QByteArray dosBytes;
+    if (!readProcessBytes(pid, module.base, sizeof(IMAGE_DOS_HEADER), &dosBytes)) {
+        if (error) *error = QStringLiteral("Cabecalho DOS da imagem principal nao legivel.");
+        return false;
+    }
+    IMAGE_DOS_HEADER dos{};
+    memcpy(&dos, dosBytes.constData(), sizeof(dos));
+    if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew <= 0 ||
+        static_cast<size_t>(dos.e_lfanew) > 1024 * 1024) {
+        if (error) *error = QStringLiteral("Cabecalho DOS/PE invalido.");
+        return false;
+    }
+
+    QByteArray ntBytes;
+    if (!readProcessBytes(pid, module.base + static_cast<uintptr_t>(dos.e_lfanew),
+                          sizeof(IMAGE_NT_HEADERS64), &ntBytes)) {
+        if (error) *error = QStringLiteral("Cabecalho PE x64 nao legivel.");
+        return false;
+    }
+    IMAGE_NT_HEADERS64 nt{};
+    memcpy(&nt, ntBytes.constData(), sizeof(nt));
+    if (nt.Signature != IMAGE_NT_SIGNATURE ||
+        nt.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+        nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
+        nt.OptionalHeader.ImageBase != iw4xprofile::kPreferredImageBase ||
+        nt.OptionalHeader.SizeOfImage != module.imageSize) {
+        if (error) *error = QStringLiteral(
+            "O PE nao corresponde ao perfil x64: imagem-base preferida/tamanho/arquitetura diferentes.");
+        return false;
+    }
+    return true;
+}
+
+bool findUniqueRuntimeRangeForPatch(
+    DWORD pid, const MainModuleInfo& module,
+    const std::vector<X64RuntimeFunctionRange>& ranges,
+    uintptr_t address, size_t length,
+    X64RuntimeFunctionRange* out, QByteArray* functionCode,
+    QString* error) {
+    if (!out || !functionCode || !length ||
+        address > (std::numeric_limits<uintptr_t>::max)() - length) {
+        if (error) *error = QStringLiteral("Argumentos invalidos na validacao .pdata.");
+        return false;
+    }
+
+    const uintptr_t endAddress = address + length;
+    const X64RuntimeFunctionRange* found = nullptr;
+    for (const auto& range : ranges) {
+        if (range.beginVa <= address && range.endVa >= endAddress) {
+            if (found) {
+                if (error) *error = QStringLiteral("O alvo pertence a faixas .pdata sobrepostas.");
+                return false;
+            }
+            found = &range;
+        }
+    }
+    if (!found) {
+        if (error) *error = QStringLiteral(
+            "O alvo 0x%1 nao esta dentro de uma funcao valida de .pdata.")
+            .arg(static_cast<qulonglong>(address), 0, 16);
+        return false;
+    }
+
+    const size_t functionSize = static_cast<size_t>(found->endVa - found->beginVa);
+    if (functionSize == 0 || functionSize > 64 * 1024) {
+        if (error) *error = QStringLiteral("Tamanho da funcao .pdata fora do limite seguro.");
+        return false;
+    }
+    const auto unwind = inspectX64UnwindInfo(pid, module, *found);
+    if (!unwind.readable || !unwind.structurallyValid) {
+        if (error) *error = QStringLiteral("UNWIND_INFO nao passou na validacao: %1").arg(unwind.issue);
+        return false;
+    }
+    if (!readProcessBytes(pid, found->beginVa, functionSize, functionCode)) {
+        if (error) *error = QStringLiteral("Nao foi possivel ler a funcao completa de .pdata.");
+        return false;
+    }
+    *out = *found;
+    return true;
+}
+
+bool applyIw4xNatMigrationPattern(
+    DWORD pid, std::vector<Iw4xSavedPatch>* ownedPatches,
+    uintptr_t* outModuleBase, QString* outSummary, QString* error) {
+    if (ownedPatches) ownedPatches->clear();
+    if (outModuleBase) *outModuleBase = 0;
+    if (!pid || !ownedPatches || !outModuleBase || !outSummary) {
+        if (error) *error = QStringLiteral("PID ou saidas do perfil IW4x invalidos.");
+        return false;
+    }
+
+    const auto is64 = processIs64Bit(pid);
+    if (!is64 || !*is64) {
+        if (error) *error = QStringLiteral("O processo nao foi confirmado como x64.");
+        return false;
+    }
+
+    const QString observedHash = processSha256(pid);
+    const QString expectedHash = QString::fromLatin1(iw4xprofile::kTargetExeSha256);
+    if (observedHash.compare(expectedHash, Qt::CaseInsensitive) != 0) {
+        if (error) *error = QStringLiteral(
+            "SHA-256 do iw4mp.exe nao reconhecido. Detectado: %1 | esperado: %2.")
+            .arg(observedHash.isEmpty() ? QStringLiteral("(indisponivel)") : observedHash,
+                 expectedHash);
+        return false;
+    }
+
+    if (!remoteModuleBase(pid, QString::fromLatin1(iw4xprofile::kRequiredModuleName))) {
+        if (error) *error = QStringLiteral(
+            "iw4x.dll nao esta carregada. O perfil IW4x nao sera aplicado ao MW2 Steam puro.");
+        return false;
+    }
+
+    MainModuleInfo module;
+    if (!getMainModuleInfo(pid, &module) ||
+        !verifyIw4xPreferredImageBase(pid, module, error)) {
+        if (error && error->isEmpty())
+            *error = QStringLiteral("Nao foi possivel validar a imagem principal x64.");
+        return false;
+    }
+
+    const uintptr_t natRva =
+        iw4xprofile::kOpenNatPreferredVa - iw4xprofile::kPreferredImageBase;
+    if (natRva > module.imageSize || sizeof(std::int32_t) > module.imageSize - natRva ||
+        module.base > (std::numeric_limits<uintptr_t>::max)() - natRva) {
+        if (error) *error = QStringLiteral("RVA do ajuste de NAT fora da imagem principal.");
+        return false;
+    }
+    const uintptr_t natAddress = module.base + natRva;
+
+    HANDLE process = OpenProcess(
+        PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_VM_WRITE |
+            PROCESS_VM_OPERATION,
+        FALSE, pid);
+    if (!process) {
+        if (error) *error = QStringLiteral("OpenProcess para o perfil IW4x falhou (erro %1).")
+            .arg(GetLastError());
+        return false;
+    }
+
+    struct PendingPatch {
+        uintptr_t address = 0;
+        QByteArray original;
+        QByteArray replacement;
+        QString label;
+    };
+    std::vector<PendingPatch> pending;
+    pending.reserve(1 + iw4xprofile::kMigrationPatchCount);
+
+    QString regionError;
+    if (!isCommittedRemoteImageRange(process, module.base, natAddress,
+                                     sizeof(std::int32_t), false, &regionError)) {
+        CloseHandle(process);
+        if (error) *error = QStringLiteral("A regiao do ajuste NAT foi recusada: %1").arg(regionError);
+        return false;
+    }
+
+    QByteArray natOriginal;
+    if (!readRemoteBytes(process, natAddress, sizeof(std::int32_t), &natOriginal)) {
+        CloseHandle(process);
+        if (error) *error = QStringLiteral("Nao foi possivel ler o valor atual do NAT.");
+        return false;
+    }
+    std::int32_t natValue = 0;
+    memcpy(&natValue, natOriginal.constData(), sizeof(natValue));
+    QByteArray natReplacement(static_cast<qsizetype>(sizeof(std::int32_t)), '\\0');
+    const std::int32_t openNat = iw4xprofile::kOpenNatValue;
+    memcpy(natReplacement.data(), &openNat, sizeof(openNat));
+    if (natValue == iw4xprofile::kOpenNatValue) {
+        // IW4x already applied this part. Do not claim ownership or restore it.
+    } else if (natValue == 0) {
+        pending.push_back({natAddress, natOriginal, natReplacement,
+                           QStringLiteral("NAT aberto (0x%1)").arg(natRva, 0, 16)});
+    } else {
+        CloseHandle(process);
+        if (error) *error = QStringLiteral(
+            "Valor atual do NAT (%1) nao e um estado conhecido (0/1); nenhuma alteracao foi feita.")
+            .arg(natValue);
+        return false;
+    }
+
+    const auto runtimeRanges = readX64RuntimeFunctionTable(pid, module);
+    if (runtimeRanges.empty()) {
+        CloseHandle(process);
+        if (error) *error = QStringLiteral("Diretorio PE .pdata ausente ou ilegivel.");
+        return false;
+    }
+
+    std::size_t alreadyApplied = natValue == iw4xprofile::kOpenNatValue ? 1 : 0;
+    for (std::size_t i = 0; i < iw4xprofile::kMigrationPatchCount; ++i) {
+        const auto& site = iw4xprofile::kMigrationPatches[i];
+        const uintptr_t rva = site.preferredVa - iw4xprofile::kPreferredImageBase;
+        if (rva > module.imageSize || site.length > module.imageSize - rva ||
+            module.base > (std::numeric_limits<uintptr_t>::max)() - rva) {
+            CloseHandle(process);
+            if (error) *error = QStringLiteral("RVA do patch %1 fora da imagem.").arg(
+                QString::fromLatin1(site.name));
+            return false;
+        }
+        const uintptr_t address = module.base + rva;
+        if (!isCommittedRemoteImageRange(process, module.base, address,
+                                         site.length, true, &regionError)) {
+            CloseHandle(process);
+            if (error) *error = QStringLiteral("Regiao do patch %1 recusada: %2")
+                .arg(QString::fromLatin1(site.name), regionError);
+            return false;
+        }
+
+        X64RuntimeFunctionRange functionRange;
+        QByteArray functionCode;
+        if (!findUniqueRuntimeRangeForPatch(
+                pid, module, runtimeRanges, address, site.length,
+                &functionRange, &functionCode, error)) {
+            CloseHandle(process);
+            return false;
+        }
+
+        QByteArray current;
+        if (!readRemoteBytes(process, address, site.length, &current)) {
+            CloseHandle(process);
+            if (error) *error = QStringLiteral("Nao foi possivel ler o patch %1.")
+                .arg(QString::fromLatin1(site.name));
+            return false;
+        }
+
+        const QByteArray desired(
+            reinterpret_cast<const char*>(site.replacement), site.length);
+        if (current == desired) {
+            ++alreadyApplied;
+            continue;
+        }
+
+        const bool expectedOriginal =
+            site.originalInstruction == iw4xprofile::OriginalInstruction::ShortConditionalJump
+                ? x64IsShortConditionalJumpAt(functionCode, functionRange.beginVa, address)
+                : x64IsDirectRelativeCall5At(functionCode, functionRange.beginVa, address);
+        if (!expectedOriginal) {
+            CloseHandle(process);
+            if (error) *error = QStringLiteral(
+                "Bytes/instrucao do patch %1 nao correspondem ao pre-patch oficial; nenhuma escrita foi feita.")
+                .arg(QString::fromLatin1(site.name));
+            return false;
+        }
+
+        pending.push_back({address, current, desired, QString::fromLatin1(site.name)});
+    }
+
+    std::vector<Iw4xSavedPatch> applied;
+    applied.reserve(pending.size());
+    for (const auto& item : pending) {
+        QString writeError;
+        if (!writeRemoteBytes(process, item.address, item.replacement, &writeError)) {
+            bool rollbackOk = true;
+            QString rollbackError;
+            for (auto it = applied.rbegin(); it != applied.rend(); ++it) {
+                QString oneError;
+                if (!writeRemoteBytes(process, it->address, it->original, &oneError)) {
+                    rollbackOk = false;
+                    rollbackError += QStringLiteral("%1: %2; ")
+                        .arg(it->label, oneError);
+                }
+            }
+            CloseHandle(process);
+            if (error) *error = QStringLiteral(
+                "Falha aplicando %1: %2. Rollback automatico: %3%4")
+                .arg(item.label, writeError,
+                     rollbackOk ? QStringLiteral("concluido") : QStringLiteral("FALHOU"),
+                     rollbackError.isEmpty() ? QString() :
+                         QStringLiteral(" | ") + rollbackError);
+            return false;
+        }
+        applied.push_back({item.address, item.original, item.replacement, item.label});
+    }
+
+    CloseHandle(process);
+    *ownedPatches = std::move(applied);
+    *outModuleBase = module.base;
+    const std::size_t changedCount = ownedPatches->size();
+    const std::size_t total = 1 + iw4xprofile::kMigrationPatchCount;
+    *outSummary = QStringLiteral(
+        "Perfil IW4x verificado: %1/%2 pontos ja estavam no estado desejado; %3 alterados por este aplicativo.")
+        .arg(static_cast<qulonglong>(alreadyApplied))
+        .arg(static_cast<qulonglong>(total))
+        .arg(static_cast<qulonglong>(changedCount));
+    if (error) error->clear();
+    return true;
+}
+
+bool restoreIw4xNatMigrationPattern(
+    DWORD pid, uintptr_t expectedModuleBase,
+    std::vector<Iw4xSavedPatch>* ownedPatches, QString* summary, QString* error) {
+    if (!ownedPatches || !summary) {
+        if (error) *error = QStringLiteral("Estado de restauracao IW4x invalido.");
+        return false;
+    }
+    if (ownedPatches->empty()) {
+        *summary = QStringLiteral(
+            "Nenhuma escrita propria para restaurar. Patches ja existentes do IW4x foram mantidos.");
+        if (error) error->clear();
+        return true;
+    }
+
+    HANDLE process = OpenProcess(
+        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_QUERY_INFORMATION |
+            PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION,
+        FALSE, pid);
+    if (!process) {
+        if (GetLastError() == ERROR_INVALID_PARAMETER) {
+            ownedPatches->clear(); // The target process no longer exists.
+            *summary = QStringLiteral("O processo IW4x terminou; nao ha memoria ativa para restaurar.");
+            if (error) error->clear();
+            return true;
+        }
+        if (error) *error = QStringLiteral("Nao foi possivel reabrir o processo IW4x para restauracao (erro %1).")
+            .arg(GetLastError());
+        return false;
+    }
+
+    DWORD exitCode = 0;
+    if (!GetExitCodeProcess(process, &exitCode) || exitCode != STILL_ACTIVE) {
+        CloseHandle(process);
+        ownedPatches->clear();
+        *summary = QStringLiteral("O processo IW4x terminou; memoria liberada pelo Windows.");
+        if (error) error->clear();
+        return true;
+    }
+
+    const QString observedHash = processSha256(pid);
+    if (observedHash.compare(
+            QString::fromLatin1(iw4xprofile::kTargetExeSha256),
+            Qt::CaseInsensitive) != 0) {
+        CloseHandle(process);
+        if (error) *error = QStringLiteral(
+            "O PID nao corresponde mais ao executavel perfilado; restauracao recusada para evitar escrever em outro processo.");
+        return false;
+    }
+
+    MainModuleInfo module;
+    if (!getMainModuleInfo(pid, &module) || module.base != expectedModuleBase) {
+        CloseHandle(process);
+        if (error) *error = QStringLiteral(
+            "A imagem principal mudou desde a aplicacao; restauracao remota recusada.");
+        return false;
+    }
+
+    QStringList restored;
+    QStringList conflicts;
+    for (auto it = ownedPatches->rbegin(); it != ownedPatches->rend(); ++it) {
+        QByteArray current;
+        if (!readRemoteBytes(process, it->address,
+                             static_cast<size_t>(it->replacement.size()), &current)) {
+            conflicts.append(it->label + QStringLiteral(": leitura falhou"));
+            continue;
+        }
+        if (current == it->original) {
+            restored.append(it->label + QStringLiteral(" (ja restaurado)"));
+            continue;
+        }
+        if (current != it->replacement) {
+            conflicts.append(it->label + QStringLiteral(": bytes mudaram externamente; preservados"));
+            continue;
+        }
+        QString writeError;
+        if (!writeRemoteBytes(process, it->address, it->original, &writeError)) {
+            conflicts.append(it->label + QStringLiteral(": ") + writeError);
+            continue;
+        }
+        restored.append(it->label);
+    }
+    CloseHandle(process);
+
+    if (!conflicts.isEmpty()) {
+        *summary = QStringLiteral("Restauracao parcial: %1 item(ns) restaurados; %2 conflito(s).")
+            .arg(static_cast<qulonglong>(restored.size()))
+            .arg(static_cast<qulonglong>(conflicts.size()));
+        if (error) *error = conflicts.join(QStringLiteral("; "));
+        return false;
+    }
+
+    ownedPatches->clear();
+    *summary = QStringLiteral("Restauracao concluida: %1 item(ns); patches originais do IW4x preservados.")
+        .arg(static_cast<qulonglong>(restored.size()));
+    if (error) error->clear();
+    return true;
+}
+
+bool runIw4xNatMigrationProfileSelfTests(QString* failure) {
+    const auto fail = [failure](const QString& message) {
+        if (failure)
+            *failure = QStringLiteral("IW4x NAT/migration self-test: ") + message;
+        return false;
+    };
+    if (std::strlen(iw4xprofile::kTargetExeSha256) != 64 ||
+        iw4xprofile::kPreferredImageBase != 0x140000000 ||
+        iw4xprofile::kOpenNatPreferredVa != 0x140426830 ||
+        iw4xprofile::kOpenNatValue != 1 ||
+        iw4xprofile::kMigrationPatchCount != 3) {
+        return fail(QStringLiteral("perfil fixo x64 incompleto ou alterado"));
+    }
+    if (iw4xprofile::kMigrationPatches[0].preferredVa != 0x14010EC66 ||
+        iw4xprofile::kMigrationPatches[1].preferredVa != 0x140109A69 ||
+        iw4xprofile::kMigrationPatches[2].preferredVa != 0x14010688D ||
+        iw4xprofile::kMigrationPatches[0].replacement[0] != 0xEB ||
+        iw4xprofile::kMigrationPatches[1].length != 5 ||
+        iw4xprofile::kMigrationPatches[1].replacement[0] != 0x90 ||
+        iw4xprofile::kMigrationPatches[1].replacement[4] != 0x90 ||
+        iw4xprofile::kMigrationPatches[2].replacement[0] != 0xEB) {
+        return fail(QStringLiteral("enderecos/bytes de migracao nao correspondem ao Party.cpp oficial"));
+    }
+    if (iw4xprofile::kMigrationPatches[0].originalInstruction !=
+            iw4xprofile::OriginalInstruction::ShortConditionalJump ||
+        iw4xprofile::kMigrationPatches[1].originalInstruction !=
+            iw4xprofile::OriginalInstruction::DirectRelativeCall5 ||
+        iw4xprofile::kMigrationPatches[2].originalInstruction !=
+            iw4xprofile::OriginalInstruction::ShortConditionalJump) {
+        return fail(QStringLiteral("guardas de pre-imagem dos tres patches inconsistentes"));
+    }
+    if (failure) failure->clear();
+    return true;
+}
+
+
 }  // namespace
 
 class MainWindow final : public QMainWindow {
@@ -3945,6 +4486,28 @@ public:
         fh->addLayout(r3);
         layout->addWidget(fhBox);
 
+        // Perfil IW4x independente: NAT aberto + neutralizacao dos tres pontos de migracao.
+        auto* iw4xBox = new QGroupBox(QStringLiteral(
+            "IW4x x64 — NAT aberto + sem migracao (nao garante host inicial)"));
+        auto* iw4xLayout = new QVBoxLayout(iw4xBox);
+        auto* iw4xRow = new QHBoxLayout();
+        iw4xPatternButton_ = new QPushButton(QStringLiteral("Aplicar padrao IW4x"));
+        iw4xPatternButton_->setCheckable(true);
+        iw4xPatternButton_->setEnabled(false);
+        iw4xPatternButton_->setMinimumHeight(38);
+        iw4xRow->addWidget(iw4xPatternButton_);
+        iw4xPatternStatus_ = new QLabel(QStringLiteral(
+            "Aguardando iw4mp.exe x64 com iw4x.dll carregada."));
+        iw4xPatternStatus_->setWordWrap(true);
+        iw4xRow->addWidget(iw4xPatternStatus_, 1);
+        iw4xLayout->addLayout(iw4xRow);
+        auto* iw4xNote = new QLabel(QStringLiteral(
+            "O perfil abre o NAT e neutraliza os tres pontos de migracao identificados no Party.cpp x64. "
+            "Ele nao controla a eleicao inicial do matchmaking e nao promete que este computador sera escolhido como host."));
+        iw4xNote->setWordWrap(true);
+        iw4xLayout->addWidget(iw4xNote);
+        layout->addWidget(iw4xBox);
+
         // Monitor de coleta observacional: registra amostras sem escrever na memoria do jogo.
         auto* monitorBox = new QGroupBox(QStringLiteral("MONITOR DE COLETA EM TEMPO REAL (somente leitura)"));
         auto* monitorLayout = new QVBoxLayout(monitorBox);
@@ -4020,6 +4583,9 @@ public:
         connect(forceHostButton_, &QPushButton::toggled, this, [this](bool on) {
             if (on) startForceHost(); else stopForceHost();
         });
+        connect(iw4xPatternButton_, &QPushButton::toggled, this, [this](bool on) {
+            if (on) startIw4xNatMigrationPattern(); else stopIw4xNatMigrationPattern();
+        });
 
         loadAdapters();
         monitorGameProcess();
@@ -4039,6 +4605,7 @@ public:
     ~MainWindow() override {
         stopTelemetryCollection();
         stopForceHost();
+        stopIw4xNatMigrationPattern();
         stopCapture(false);
     }
 
@@ -4053,6 +4620,11 @@ private:
     QPushButton *blockButton_{}, *unblockButton_{}, *exportButton_{};
     QPushButton *copyPartyDiagnosticButton_{};
     QPushButton *forceHostButton_{}, *scanButton_{}, *forceHostXrefButton_{};
+    QPushButton* iw4xPatternButton_{};
+    QLabel* iw4xPatternStatus_{};
+    DWORD iw4xPatternProcessId_ = 0;
+    uintptr_t iw4xPatternModuleBase_ = 0;
+    std::vector<Iw4xSavedPatch> iw4xOwnedPatches_;
     QPushButton *legacyDiagnosticButton_{};
     QPushButton *iw4xDediGuideButton_{}, *generateReportButton_{};
     QLineEdit *search_{}, *processNameEdit_{}, *offsetEdit_{}, *patternEdit_{};
@@ -4152,9 +4724,24 @@ private:
         if (forceHostButton_)
             forceHostButton_->setEnabled(detected == GameKind::MW2 && pid != 0);
 
+        const bool iw4xModuleLoaded =
+            detected == GameKind::MW2 && pid != 0 &&
+            remoteModuleBase(pid, QString::fromLatin1(iw4xprofile::kRequiredModuleName)) != 0;
+        if (iw4xPatternButton_) {
+            const bool thisProfilePid = iw4xPatternProcessId_ == pid && pid != 0;
+            iw4xPatternButton_->setEnabled(iw4xModuleLoaded || thisProfilePid);
+            if (!iw4xModuleLoaded && !thisProfilePid && iw4xPatternStatus_ &&
+                iw4xPatternProcessId_ == 0) {
+                iw4xPatternStatus_->setText(QStringLiteral(
+                    "Aguardando iw4x.dll carregada no processo MW2 x64."));
+            }
+        }
+
         if (detected == GameKind::Unknown || pid == 0) {
             if (forceHostProcessId_ != 0)
                 stopForceHost();
+            if (iw4xPatternProcessId_ != 0)
+                stopIw4xNatMigrationPattern();
             if (forceHostButton_)
                 forceHostButton_->setEnabled(false);
             if (running_ || captureThread_.joinable())
@@ -4177,6 +4764,8 @@ private:
         if (detected != game_ || pid != monitoredProcessId_) {
             if (forceHostProcessId_ != 0)
                 stopForceHost();
+            if (iw4xPatternProcessId_ != 0)
+                stopIw4xNatMigrationPattern();
             if (running_ || captureThread_.joinable())
                 stopCapture(false);
             resetPlayerSessionUi();
@@ -6879,6 +7468,97 @@ private:
         }
     }
 
+
+    void startIw4xNatMigrationPattern() {
+        auto fail = [this](const QString& reason) {
+            if (iw4xPatternButton_) {
+                QSignalBlocker blocker(iw4xPatternButton_);
+                iw4xPatternButton_->setChecked(false);
+                iw4xPatternButton_->setText(QStringLiteral("Aplicar padrao IW4x"));
+            }
+            if (iw4xPatternStatus_)
+                iw4xPatternStatus_->setText(reason);
+            QMessageBox::warning(this, QStringLiteral("Perfil IW4x x64"), reason);
+        };
+
+        if (iw4xPatternProcessId_ != 0) {
+            fail(QStringLiteral(
+                "Ja existe um perfil IW4x aplicado ou uma restauracao pendente. "
+                "Finalize essa operacao antes de iniciar outra."));
+            return;
+        }
+
+        const DWORD pid = monitoredProcessId_;
+        if (game_ != GameKind::MW2 || pid == 0) {
+            fail(QStringLiteral("O perfil exige o processo MW2 iw4mp.exe em execucao."));
+            return;
+        }
+
+        if (iw4xPatternStatus_)
+            iw4xPatternStatus_->setText(QStringLiteral(
+                "Validando SHA-256, iw4x.dll, PE x64, .pdata e instrucoes pre-patch..."));
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+
+        std::vector<Iw4xSavedPatch> owned;
+        uintptr_t moduleBase = 0;
+        QString summary;
+        QString error;
+        const bool ok = applyIw4xNatMigrationPattern(
+            pid, &owned, &moduleBase, &summary, &error);
+
+        QApplication::restoreOverrideCursor();
+        if (!ok) {
+            fail(QStringLiteral(
+                "Perfil IW4x recusado; nenhuma alteracao foi mantida.\\n%1").arg(error));
+            return;
+        }
+
+        iw4xPatternProcessId_ = pid;
+        iw4xPatternModuleBase_ = moduleBase;
+        iw4xOwnedPatches_ = std::move(owned);
+        if (iw4xPatternButton_)
+            iw4xPatternButton_->setText(QStringLiteral("Restaurar alteracoes deste app"));
+        if (iw4xPatternStatus_) {
+            iw4xPatternStatus_->setText(
+                summary + QStringLiteral(
+                    " NAT=aberto; tres pontos de migracao neutralizados. "
+                    "Isto nao forca a eleicao inicial do host."));
+        }
+    }
+
+    void stopIw4xNatMigrationPattern() {
+        const DWORD pid = iw4xPatternProcessId_;
+        if (pid == 0) {
+            if (iw4xPatternButton_) {
+                QSignalBlocker blocker(iw4xPatternButton_);
+                iw4xPatternButton_->setChecked(false);
+                iw4xPatternButton_->setText(QStringLiteral("Aplicar padrao IW4x"));
+            }
+            return;
+        }
+
+        QString summary;
+        QString error;
+        const bool ok = restoreIw4xNatMigrationPattern(
+            pid, iw4xPatternModuleBase_, &iw4xOwnedPatches_, &summary, &error);
+
+        if (iw4xPatternButton_) {
+            QSignalBlocker blocker(iw4xPatternButton_);
+            iw4xPatternButton_->setChecked(false);
+            iw4xPatternButton_->setText(QStringLiteral("Aplicar padrao IW4x"));
+        }
+        if (ok) {
+            iw4xPatternProcessId_ = 0;
+            iw4xPatternModuleBase_ = 0;
+            if (iw4xPatternStatus_)
+                iw4xPatternStatus_->setText(summary);
+        } else if (iw4xPatternStatus_) {
+            iw4xPatternStatus_->setText(
+                QStringLiteral("Restauracao nao concluida; os bytes em conflito foram preservados. %1")
+                    .arg(error));
+        }
+    }
+
     void stopForceHost() {
         DWORD pid = forceHostProcessId_;
         if (pid == 0 && forceHostButton_ && forceHostButton_->isChecked())
@@ -6939,7 +7619,8 @@ int main(int argc, char* argv[]) {
             runResearchGuardSelfTests(&failure) &&
             runProcessDiagnosticSelfTests(&failure) &&
             runCapstoneX64SelfTests(&failure) &&
-            runForceHostProfileSelfTests(&failure)) {
+            runForceHostProfileSelfTests(&failure) &&
+            runIw4xNatMigrationProfileSelfTests(&failure)) {
             QFile::remove(QStringLiteral("partystate-self-test-failure.txt"));
             return 0;
         }

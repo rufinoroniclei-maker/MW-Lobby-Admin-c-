@@ -189,6 +189,68 @@ X64DisassemblySummary disassembleX64ReadOnly(
     return summary;
 }
 
+
+namespace {
+
+bool x64InstructionAt(const QByteArray& functionCode,
+                      uintptr_t functionBase,
+                      uintptr_t instructionAddress,
+                      bool requireShortJcc,
+                      bool requireDirectCall5) {
+    if (functionCode.isEmpty() || !functionBase || instructionAddress < functionBase ||
+        instructionAddress - functionBase >= static_cast<uintptr_t>(functionCode.size()))
+        return false;
+
+    csh handle = 0;
+    if (cs_open(CS_ARCH_X86, CS_MODE_64, &handle) != CS_ERR_OK)
+        return false;
+
+    cs_insn* instructions = nullptr;
+    const size_t count = cs_disasm(
+        handle,
+        reinterpret_cast<const uint8_t*>(functionCode.constData()),
+        static_cast<size_t>(functionCode.size()),
+        static_cast<uint64_t>(functionBase),
+        0,
+        &instructions);
+
+    bool matched = false;
+    for (size_t i = 0; i < count; ++i) {
+        const cs_insn& insn = instructions[i];
+        if (insn.address != instructionAddress)
+            continue;
+
+        if (requireShortJcc) {
+            matched = insn.size == 2 &&
+                insn.bytes[0] >= 0x70 && insn.bytes[0] <= 0x7F &&
+                isGroup(handle, insn, CS_GRP_JUMP);
+        } else if (requireDirectCall5) {
+            matched = insn.size == 5 && insn.bytes[0] == 0xE8 &&
+                isGroup(handle, insn, CS_GRP_CALL) &&
+                insn.detail && insn.detail->x86.op_count > 0 &&
+                insn.detail->x86.operands[0].type == X86_OP_IMM;
+        }
+        break;
+    }
+
+    if (instructions)
+        cs_free(instructions, count);
+    cs_close(&handle);
+    return matched;
+}
+
+} // namespace
+
+bool x64IsShortConditionalJumpAt(
+    const QByteArray& functionCode, uintptr_t functionBase, uintptr_t instructionAddress) {
+    return x64InstructionAt(functionCode, functionBase, instructionAddress, true, false);
+}
+
+bool x64IsDirectRelativeCall5At(
+    const QByteArray& functionCode, uintptr_t functionBase, uintptr_t instructionAddress) {
+    return x64InstructionAt(functionCode, functionBase, instructionAddress, false, true);
+}
+
 bool runCapstoneX64SelfTests(QString* failure) {
     const auto fail = [failure](const QString& message) {
         if (failure)
@@ -222,6 +284,17 @@ bool runCapstoneX64SelfTests(QString* failure) {
         lea.ripRelativeOperandCount != 1 ||
         !lea.relevantInstructions.join(QLatin1Char('\n')).contains(QStringLiteral("requireOpenNat"))) {
         return fail(QStringLiteral("RIP-relative LEA regression: endereco/rotulo nao foi resolvido"));
+    }
+
+    const QByteArray jcc = QByteArray::fromHex("7505");
+    if (!x64IsShortConditionalJumpAt(jcc, 0x300000, 0x300000) ||
+        x64IsShortConditionalJumpAt(jcc, 0x300000, 0x300001)) {
+        return fail(QStringLiteral("short conditional jump boundary regression"));
+    }
+    const QByteArray call5 = QByteArray::fromHex("E801000000");
+    if (!x64IsDirectRelativeCall5At(call5, 0x400000, 0x400000) ||
+        x64IsDirectRelativeCall5At(call5, 0x400000, 0x400001)) {
+        return fail(QStringLiteral("direct relative CALL boundary regression"));
     }
 
     if (failure)

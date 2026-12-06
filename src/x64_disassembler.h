@@ -30,3 +30,11 @@ X64DisassemblySummary disassembleX64ReadOnly(
     size_t maxOutputLines = 160);
 
 bool runCapstoneX64SelfTests(QString* failure);
+
+
+// Verifies an instruction at an exact address inside a supplied function buffer.
+// These predicates are pure decoding helpers and never access process memory.
+bool x64IsShortConditionalJumpAt(
+    const QByteArray& functionCode, uintptr_t functionBase, uintptr_t instructionAddress);
+bool x64IsDirectRelativeCall5At(
+    const QByteArray& functionCode, uintptr_t functionBase, uintptr_t instructionAddress);

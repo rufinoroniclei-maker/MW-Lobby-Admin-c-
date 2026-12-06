@@ -25,6 +25,20 @@ Os valores originais dos quatro DVARs e de `publicSlots` são capturados antes d
 
 **Validação pendente:** a compilação Windows e os self-tests desta revisão estão em execução no GitHub Actions. A confirmação final do resultado de matchmaking ainda exige teste numa sala privada do MW2; o CI não simula o serviço online.
 
+## Perfil IW4x x64 — NAT aberto e migração desativada
+
+O perfil separado de IW4x segue as operações documentadas em `Party.cpp` no commit `c14650687f8f215db422d9d06fc89be2533fab4b`:
+
+- Abre o NAT com o valor `1` em `0x140426830`.
+- Troca o branch em `0x14010EC66` para `JMP curto` (`EB`).
+- Neutraliza a chamada de cinco bytes em `0x140109A69` (`PartyMigrate_Frame`).
+- Troca o branch em `0x14010688D` para `JMP curto` (`PartyClient_HostTimedOut`).
+
+A ação exige o SHA-256 perfilado do executável, processo x64, módulo `iw4x.dll`, PE x64 com base preferida `0x140000000`, regiões pertencentes à imagem principal e faixas de função/unwind válidas em `.pdata`. Antes de escrever, os bytes originais precisam corresponder a instruções compatíveis (Jcc curto e CALL relativo de cinco bytes). Se o IW4x já tiver aplicado todos os patches, o aplicativo apenas informa; não reescreve nem assume propriedade deles.
+
+As escritas feitas pelo MW Lobby Admin são temporárias e reversíveis: os bytes originais ficam guardados em memória e só são restaurados se o conteúdo remoto ainda corresponder ao patch aplicado por este programa. Alterações externas são preservadas. **O perfil abre o NAT e desativa migrações; não força nem garante que o matchmaking escolha este computador como host inicial.**
+
+
 > As seções históricas mais abaixo registram diagnósticos anteriores em que o Force Host ainda estava bloqueado. Elas não descrevem o estado atual do código; esta seção é a referência atual.
 
 ## Nicks
