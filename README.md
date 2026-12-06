@@ -25,22 +25,26 @@ Os valores originais dos quatro DVARs e de `publicSlots` são capturados antes d
 
 **Validação pendente:** a compilação Windows e os self-tests desta revisão estão em execução no GitHub Actions. A confirmação final do resultado de matchmaking ainda exige teste numa sala privada do MW2; o CI não simula o serviço online.
 
-## Perfil IW4x x64 — NAT aberto e migração desativada
+## Perfil MW2 Steam x64 — NAT aberto e migração neutralizada
 
-**Fluxo sem `iw4x-launcher.exe`:** mantenha o MW2 instalado pela Steam. No cliente Steam, use **Games > Add a Non-Steam Game to My Library > Browse** e selecione `iw4x.exe` na pasta do MW2; confirme **Add Selected Programs**. Depois inicie a entrada IW4x pela Biblioteca Steam. O MW Lobby Admin detectará o processo `iw4x.exe` e verificará `iw4x.dll` no mesmo PID. Não use o botão Play da entrada original do MW2 para este perfil: ele inicia `iw4mp.exe`, que é o multiplayer Steam sem IW4x. A entrada não-Steam é apenas um atalho da Biblioteca; não passa a receber atualizações nem prova de propriedade pelo Steam.
+O perfil atua **diretamente na memória do processo original `iw4mp.exe` da Steam**, sem `iw4x.exe`, `iw4x.dll` ou launcher. Ele segue o padrão de NAT/migração documentado em `Party.cpp` do IW4x, mas só tenta aplicá-lo à cópia Steam x64 com este SHA-256 exato:
 
-O perfil separado de IW4x segue as operações documentadas em `Party.cpp` no commit `c14650687f8f215db422d9d06fc89be2533fab4b`:
+```
+926f8a47959f2b24420898d07f599883e0866050d42d5289f94eef546a4a3492
+```
 
-- Abre o NAT com o valor `1` em `0x140426830`.
-- Troca o branch em `0x14010EC66` para `JMP curto` (`EB`).
-- Neutraliza a chamada de cinco bytes em `0x140109A69` (`PartyMigrate_Frame`).
-- Troca o branch em `0x14010688D` para `JMP curto` (`PartyClient_HostTimedOut`).
+As operações de referência são:
 
-A ação exige o processo `iw4x.exe` (não o `iw4mp.exe` Steam), arquitetura x64 confirmada e `iw4x.dll` carregada nesse mesmo processo. Em seguida valida o PE x64 com base preferida `0x140000000`, regiões pertencentes à imagem principal e faixas de função/unwind válidas em `.pdata`. Antes de escrever, os bytes originais precisam corresponder a instruções compatíveis (Jcc curto e CALL relativo de cinco bytes). Se o IW4x já tiver aplicado todos os patches, o aplicativo apenas informa; não reescreve nem assume propriedade deles. Essa validação estrutural e de instruções não é uma assinatura criptográfica da distribuição: builds que não correspondam ao layout/bytes esperados são recusadas.
+- Ajustar o estado NAT do jogo para `1` em `0x140426830`.
+- Alterar o branch em `0x14010EC66` para `JMP curto` (`EB`).
+- Neutralizar a chamada de cinco bytes em `0x140109A69` (`PartyMigrate_Frame`).
+- Alterar o branch em `0x14010688D` para `JMP curto` (`EB`).
 
-As escritas feitas pelo MW Lobby Admin são temporárias e reversíveis: os bytes originais ficam guardados em memória e só são restaurados se o conteúdo remoto ainda corresponder ao patch aplicado por este programa. Alterações externas são preservadas. **O perfil abre o NAT e desativa migrações; não força nem garante que o matchmaking escolha este computador como host inicial.**
+Antes de escrever, o aplicativo confirma o processo `iw4mp.exe`, arquitetura x64 e SHA-256 exato; depois valida PE x64, base preferida `0x140000000`, regiões da imagem principal, faixas `.pdata`, `UNWIND_INFO` e os tipos de instrução pre-patch esperados. Se qualquer validação falhar, o perfil recusa a escrita. Não é necessário carregar `iw4x.dll`.
 
+As alterações são feitas **somente na memória do processo em execução**; o arquivo `iw4mp.exe` no disco não é sobrescrito e a verificação de integridade da Steam permanece intacta. Os bytes originais ficam guardados e só são restaurados quando a memória ainda contém exatamente o patch feito pelo aplicativo; alterações externas são preservadas.
 
+**Limitação:** o perfil aplica o estado NAT do jogo e neutraliza os três pontos de migração deste padrão, mas não garante que o matchmaking escolha este computador como host inicial. A validação estrutural protege contra aplicar offsets em uma build diferente; o resultado em jogo ainda precisa de teste numa sala privada.
 > As seções históricas mais abaixo registram diagnósticos anteriores em que o Force Host ainda estava bloqueado. Elas não descrevem o estado atual do código; esta seção é a referência atual.
 
 ## Nicks
