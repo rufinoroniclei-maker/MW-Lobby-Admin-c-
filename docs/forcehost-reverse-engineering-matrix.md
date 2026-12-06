@@ -434,3 +434,15 @@ O mesmo relatório registra que referências de terceiros divergem sobre `requir
 A rotina `+0x292600` inicializa vários controles relacionados a `xblive_privatematch`, `xblive_hostingprivateparty` e `requireOpenNat`; isso é evidência de configuração de privacidade/NAT da party. Ainda não é evidência de que essa rotina execute a eleição inicial do host.
 
 **Resultado do cruzamento:** três controles Win32 têm correspondência nominal no Steam x64 (`party_connectTimeout`, `party_minplayers`, `requireOpenNat`); `party_hostmigration` não foi confirmado como DVAR ativo e `party_host` não foi encontrado. A trilha mais promissora agora é seguir os consumidores x64 desses três slots e determinar em que fase do matchmaking cada um é lido, sem fazer alterações.
+
+
+### 17.6 Scanner 2.4.3 — rastreamento do slot de requireOpenNat
+
+O disassembly já presente no relatório permite resolver o slot de ponteiro do DVAR `requireOpenNat` sem adivinhar um offset de estrutura:
+
+- Em `+0x2928AC`, o código prepara `RCX=&requireOpenNat` e `DL=1), chama `+0x274840` e, em `+0x2928BA`, armazena o RAX retornado em um slot RIP-relative.
+- Recalculando o displacement da instrução de store com seu endereço e tamanho, o destino é RVA `+0x65981C0`. Essa é a localização do slot global que recebe o ponteiro retornado pelo registro; não é o objeto DVAR em si.
+- O scanner 2.4.3 inclui esse RVA na varredura RIP-relative limitada e read-only já usada para os globais da sessão. Cada candidato continua exigindo proprietário .pdata, UNWIND_INFO coerente e redissembly desde a entrada da função.
+- O objetivo é encontrar os consumidores que carregam o ponteiro do DVAR, suas funções proprietárias e o contexto em que o valor atual é lido. A simples referência ao slot ainda não demonstra que o DVAR participe da eleição de host.
+
+O scanner não escreve no slot, não segue o ponteiro retornado e não altera o valor de `requireOpenNat`. A interpretação dos resultados deve distinguir referências ao slot (ponteiro do DVAR) de acessos ao campo `current` do objeto DVAR.
