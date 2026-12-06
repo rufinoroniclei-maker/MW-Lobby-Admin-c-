@@ -3,19 +3,29 @@
 
 Aplicativo Windows em C++/Qt para observar tráfego UDP de lobbies MW2, decodificar membros de `partystate`, identificar endpoints, marcar o host anunciado pelo pacote e exportar CSV.
 
-## Estado do Force Host
+## Estado atual do Force Host (2026-12-06)
 
-**A automação Force Host está desativada e o scanner é somente leitura.** O executável MW2 Steam analisado nesta investigação é x64; o projeto legado fornecido é x86 e seu endereço absoluto não se aplica.
-
-A assinatura AOB abaixo é apenas uma âncora experimental para diagnóstico de inicialização/DVAR. No executável testado, o destino de `LEA RCX` é a string `com_statmon`, e o destino de `LEA R9` contém uma descrição de Streaming SIMD Extensions. Isso **não** identifica `xblive_hostingprivateparty` nem o mecanismo que seleciona o host.
+**Bridge Force Host x64 implementado na branch de desenvolvimento.** A interface usa uma DLL separada, `mw2_forcehost_x64.dll`, e só tenta carregá-la no processo `iw4mp.exe` quando a arquitetura é x64 e o SHA-256 do executável corresponde exatamente a:
 
 ```
-45 33 C0 48 8D 0D ?? ?? ?? ?? 33 D2 E8 ?? ?? ?? ?? 4C 8D 0D
+926f8a47959f2b24420898d07f599883e0866050d42d5289f94eef546a4a3492
 ```
 
-O scanner lê apenas o módulo principal e mostra destinos RIP-relative, referências globais candidatas e prévias de memória. Esses resultados são evidências para análise, não endereços de escrita. Não há `WriteProcessMemory` nem permissões `PROCESS_VM_WRITE`/`PROCESS_VM_OPERATION` no código. O botão de Force Host automático permanece bloqueado até que a função e o layout exatos de uma build sejam demonstrados.
+Dentro do processo, o bridge exige uma ocorrência única das assinaturas de `PartyHost_Frame`, `Dvar_GetVariantString`, `Dvar_SetFromStringByName` e `Dvar_RegisterBool`, cada uma validada como início de função no diretório PE `.pdata`. O bridge instala um detour em `PartyHost_Frame`, registra o DVAR `force_host` e aplica a política de sala da referência retail x64:
 
-A alternativa de console é experimental: copiar comandos não prova que o executável os aceitou nem que o matchmaking escolheu este computador como host. O comando `requireOpenNat` pode exigir a função interna DVAR usada pelo projeto de referência.
+- `publicSlots = party_maxplayers`
+- `party_connectTimeout = 0`
+- `party_matchedPlayerCount = party_maxplayers`
+- `party_searchPauseTime = 2147483647`
+- `party_maxTeamDiff = 18`
+
+Os valores originais dos quatro DVARs e de `publicSlots` são capturados antes da alteração e restaurados ao desativar o Force Host. A interface só afirma que este computador é o host quando a referência interna `g_svsClientCount > 0` está resolvida; instalar o hook ou aplicar os parâmetros não é tratado como prova de eleição do host.
+
+**Proteções:** o scanner RIP-relative continua somente leitura; ele não é usado como endereço de escrita. Builds com hash diferente, assinaturas ausentes/duplicadas ou funções que não passam na validação `.pdata` são recusadas. O projeto compila o bridge como DLL x64 separada, ligada estaticamente à versão MinHook fixada no CMake.
+
+**Validação pendente:** a compilação Windows e os self-tests desta revisão estão em execução no GitHub Actions. A confirmação final do resultado de matchmaking ainda exige teste numa sala privada do MW2; o CI não simula o serviço online.
+
+> As seções históricas mais abaixo registram diagnósticos anteriores em que o Force Host ainda estava bloqueado. Elas não descrevem o estado atual do código; esta seção é a referência atual.
 
 ## Nicks
 
