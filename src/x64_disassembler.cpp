@@ -654,11 +654,17 @@ bool runCapstoneX64SelfTests(QString* failure) {
     const QByteArray retTrueStub = QByteArray::fromHex("B001C3");
     const QByteArray threeByteInstruction = QByteArray::fromHex("4889C0");
     const QByteArray splitInstruction = QByteArray::fromHex("488B05AABBCCDD");
+    const QByteArray steamNatPunchPrologue = QByteArray::fromHex("40534883EC70");
     if (!x64HasCompleteInstructionSpanAt(retTrueStub, 0x510000, 0x510000, 3) ||
         !x64HasCompleteInstructionSpanAt(threeByteInstruction, 0x520000, 0x520000, 3) ||
         x64HasCompleteInstructionSpanAt(splitInstruction, 0x530000, 0x530000, 3) ||
-        x64HasCompleteInstructionSpanAt(retTrueStub, 0x510000, 0x510001, 3)) {
-        return fail(QStringLiteral("complete instruction span / return-true stub boundary regression"));
+        x64HasCompleteInstructionSpanAt(retTrueStub, 0x510000, 0x510001, 3) ||
+        !x64HasCompleteInstructionSpanAt(
+            steamNatPunchPrologue, 0x540000, 0x540000, 6) ||
+        x64HasCompleteInstructionSpanAt(
+            steamNatPunchPrologue, 0x540000, 0x540000, 3)) {
+        return fail(QStringLiteral(
+            "complete instruction span / Steam NET_IsNatPunchReady prologue regression"));
     }
 
     const QByteArray call5 = QByteArray::fromHex("E801000000");
