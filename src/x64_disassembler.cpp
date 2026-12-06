@@ -378,6 +378,18 @@ bool runCapstoneX64SelfTests(QString* failure) {
         return fail(QStringLiteral("RIP-relative reference scan regression"));
     }
 
+    const QByteArray misalignedRipLea = QByteArray::fromHex("06488D0D09000000");
+    QMap<uintptr_t, QString> resyncLabels;
+    const uintptr_t resyncTarget = leaBase + 1 + 7 + 9;
+    resyncLabels.insert(resyncTarget, QStringLiteral("resyncTarget"));
+    const auto resynchronized = findX64RipRelativeReferences(
+        misalignedRipLea, leaBase, resyncLabels, 8);
+    if (resynchronized.size() != 1 ||
+        resynchronized.front().instructionAddress != leaBase + 1 ||
+        resynchronized.front().targetAddress != resyncTarget) {
+        return fail(QStringLiteral("RIP-relative scanner failed to resynchronize after invalid x64 byte"));
+    }
+
     const QByteArray jcc = QByteArray::fromHex("7505");
     if (!x64IsShortConditionalJumpAt(jcc, 0x300000, 0x300000) ||
         x64IsShortConditionalJumpAt(jcc, 0x300000, 0x300001)) {
