@@ -82,4 +82,4 @@ jobs:
             build/platforms/
             build/styles/
             third_party/CAPSTONE-LICENSE.txt
-          build/MINHOOK-LICENSE.txt
+            build/MINHOOK-LICENSE.txt
