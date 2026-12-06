@@ -49,7 +49,7 @@ struct SavedSettings {
     std::int32_t publicSlotsValue = 0;
 } g_saved;
 
-struct ParsedPattern {struct ParsedPattern {
+struct ParsedPattern {
     std::vector<int> bytes;
 };
 
