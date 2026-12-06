@@ -7,9 +7,8 @@ namespace iw4xprofile {
 
 // Profile derived from iw4x/iw4x-client Party.cpp at commit
 // c14650687f8f215db422d9d06fc89be2533fab4b (2026-12-06).
-// The executable hash is the exact MW2 x64 image reported by the user.
-inline constexpr char kTargetExeSha256[] =
-    "926f8a47959f2b24420898d07f599883e0866050d42d5289f94eef546a4a3492";
+// IW4x uses its own executable, which loads this client module.
+inline constexpr char kTargetExecutableName[] = "iw4x.exe";
 inline constexpr char kRequiredModuleName[] = "iw4x.dll";
 inline constexpr std::uintptr_t kPreferredImageBase = 0x140000000;
 inline constexpr std::uintptr_t kOpenNatPreferredVa = 0x140426830;
