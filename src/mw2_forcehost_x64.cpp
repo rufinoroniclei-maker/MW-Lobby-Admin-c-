@@ -9,6 +9,7 @@
 #include <sstream>
 #include <cstring>
 #include <cerrno>
+#include <limits>
 
 #include <MinHook.h>
 #include "mw2_forcehost_profile.h"
