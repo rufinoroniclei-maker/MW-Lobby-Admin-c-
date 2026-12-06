@@ -7102,22 +7102,31 @@ private:
                 anchor <= (std::numeric_limits<uintptr_t>::max)() - 16 &&
                 resolveRipRelativeOperand(pid, anchor + 16,
                     QByteArray::fromHex("488D1D"), 7, &clientsArrayBase);
+            const bool countGlobalInImage = countResolved &&
+                countGlobal >= module.base &&
+                countGlobal - module.base <= module.imageSize - sizeof(int32_t);
+            const bool countGlobalAligned = countResolved &&
+                (countGlobal % alignof(int32_t)) == 0;
+            const bool clientsArrayInImage = clientsResolved &&
+                clientsArrayBase >= module.base &&
+                clientsArrayBase - module.base < module.imageSize;
             lines << QStringLiteral("g_svsClientCount global: %1")
                          .arg(countResolved
-                             ? QStringLiteral("0x%1 (RVA %2)").arg(countGlobal, 0, 16)
-                                 .arg(countGlobal >= module.base && countGlobal - module.base < module.imageSize
+                             ? QStringLiteral("0x%1 (RVA %2)").arg(static_cast<qulonglong>(countGlobal), 0, 16)
+                                 .arg(countGlobalInImage
                                      ? QStringLiteral("+0x%1").arg(countGlobal - module.base, 0, 16)
-                                     : QStringLiteral("fora do módulo"))
+                                     : QStringLiteral("fora da imagem do módulo"))
                              : QStringLiteral("RIP-relative não resolvido"));
             lines << QStringLiteral("g_svsClients array base (sem leitura de slots): %1")
                          .arg(clientsResolved
-                             ? QStringLiteral("0x%1 (RVA %2)").arg(clientsArrayBase, 0, 16)
-                                 .arg(clientsArrayBase >= module.base && clientsArrayBase - module.base < module.imageSize
+                             ? QStringLiteral("0x%1 (RVA %2)").arg(static_cast<qulonglong>(clientsArrayBase), 0, 16)
+                                 .arg(clientsArrayInImage
                                      ? QStringLiteral("+0x%1").arg(clientsArrayBase - module.base, 0, 16)
-                                     : QStringLiteral("fora do módulo"))
+                                     : QStringLiteral("fora da imagem do módulo"))
                              : QStringLiteral("RIP-relative não resolvido"));
-            if (!owner || !unwind.structurallyValid || !countResolved) {
-                lines << QStringLiteral("Contador não lido: âncora/UNWIND_INFO/operando não passou nas verificações.");
+            if (!owner || !unwind.structurallyValid || !countGlobalInImage ||
+                !countGlobalAligned) {
+                lines << QStringLiteral("Contador não lido: âncora/UNWIND_INFO/operando, pertencimento à imagem ou alinhamento não passou nas verificações.");
             } else {
                 MEMORY_BASIC_INFORMATION countInfo{};
                 if (!queryRemoteRange(pid, countGlobal, sizeof(int32_t), true, &countInfo)) {
