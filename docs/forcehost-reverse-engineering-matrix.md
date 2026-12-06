@@ -351,3 +351,21 @@ O scanner 2.4.1 acrescenta um passe limitado de XREFs RIP-relative para os dois 
 - A ausência de referências também não prova ausência de uso: o código pode acessar o endereço por registradores, ponteiros derivados, cópias ou caminhos indiretos não cobertos por esse passe.
 
 O objetivo da captura 2.4.1 é obter um mapa de referências estáticas para os dois globais e então correlacionar seus proprietários `.pdata` com os inicializadores `+0xFC2DF`/`+0xFE232`, o consumidor `+0x111260` e os caminhos de `PartyHost_Frame`. O gate Force Host permanece fechado.
+
+
+## 16. Scanner 2.4.2 — validação dos XREFs a partir da entrada .pdata
+
+A revisão do método de varredura identificou uma fonte potencial de falsos positivos: uma busca linear em páginas executáveis pode começar em bytes que não são uma fronteira real de instrução, especialmente perto de padding, tabelas embutidas ou regiões de código desalinhadas. Um resultado RIP-relative bruto, isoladamente, não deve ser promovido a referência confirmada.
+
+O scanner 2.4.2 mantém a varredura rápida como triagem, mas aplica uma segunda verificação a cada candidato:
+
+1. Localiza a faixa `.pdata` proprietária da instrução candidata e rejeita faixas ausentes ou ambíguas.
+2. Rejeita funções vazias ou maiores que 64 KiB.
+3. Exige `UNWIND_INFO` legível e estruturalmente coerente.
+4. Lê o corpo completo da função a partir do início exato da faixa `.pdata`.
+5. Executa novamente a decodificação x64 a partir dessa entrada e exige que a mesma instrução, no mesmo endereço, volte a apontar para o mesmo alvo RIP-relative.
+6. Deduplica os pares instrução/alvo e reporta separadamente candidatas brutas, referências confirmadas e candidatas rejeitadas/não verificadas.
+
+A triagem bruta é limitada a 2.048 candidatos; a verificação por função é limitada a 64 KiB e a 128 referências decodificadas por corpo. Isso reduz falsos positivos de alinhamento sem alegar que uma decodificação linear substitui análise de fluxo de controle completa. O relatório deve ser interpretado como evidência estática corroborada, não como prova semântica do tipo do objeto.
+
+A versão 2.4.2 continua estritamente read-only. Nenhuma rotina do jogo é chamada e nenhum byte de memória do processo é escrito.
