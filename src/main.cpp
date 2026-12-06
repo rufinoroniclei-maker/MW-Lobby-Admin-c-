@@ -3911,7 +3911,7 @@ bool readRemoteBytes(HANDLE process, uintptr_t address, size_t length, QByteArra
     if (!process || !address || !length || !out ||
         length > static_cast<size_t>((std::numeric_limits<qsizetype>::max)()))
         return false;
-    QByteArray bytes(static_cast<qsizetype>(length), '\\0');
+    QByteArray bytes(static_cast<qsizetype>(length), '\0');
     SIZE_T received = 0;
     if (!ReadProcessMemory(process, reinterpret_cast<LPCVOID>(address),
                            bytes.data(), length, &received) || received != length)
@@ -4130,7 +4130,7 @@ bool applyIw4xNatMigrationPattern(
     }
     std::int32_t natValue = 0;
     memcpy(&natValue, natOriginal.constData(), sizeof(natValue));
-    QByteArray natReplacement(static_cast<qsizetype>(sizeof(std::int32_t)), '\\0');
+    QByteArray natReplacement(static_cast<qsizetype>(sizeof(std::int32_t)), '\0');
     const std::int32_t openNat = iw4xprofile::kOpenNatValue;
     memcpy(natReplacement.data(), &openNat, sizeof(openNat));
     if (natValue == iw4xprofile::kOpenNatValue) {
@@ -4219,6 +4219,12 @@ bool applyIw4xNatMigrationPattern(
         if (!writeRemoteBytes(process, item.address, item.replacement, &writeError)) {
             bool rollbackOk = true;
             QString rollbackError;
+            QString currentRollbackError;
+            if (!writeRemoteBytes(process, item.address, item.original, &currentRollbackError)) {
+                rollbackOk = false;
+                rollbackError += QStringLiteral("%1: rollback do item em andamento falhou (%2); ")
+                    .arg(item.label, currentRollbackError);
+            }
             for (auto it = applied.rbegin(); it != applied.rend(); ++it) {
                 QString oneError;
                 if (!writeRemoteBytes(process, it->address, it->original, &oneError)) {
@@ -4325,6 +4331,13 @@ bool restoreIw4xNatMigrationPattern(
         }
         if (current != it->replacement) {
             conflicts.append(it->label + QStringLiteral(": bytes mudaram externamente; preservados"));
+            continue;
+        }
+        QString rangeError;
+        if (!isCommittedRemoteImageRange(
+                process, module.base, it->address,
+                static_cast<size_t>(it->original.size()), false, &rangeError)) {
+            conflicts.append(it->label + QStringLiteral(": regiao recusada na restauracao (%1)").arg(rangeError));
             continue;
         }
         QString writeError;
@@ -4728,8 +4741,8 @@ private:
             detected == GameKind::MW2 && pid != 0 &&
             remoteModuleBase(pid, QString::fromLatin1(iw4xprofile::kRequiredModuleName)) != 0;
         if (iw4xPatternButton_) {
-            const bool thisProfilePid = iw4xPatternProcessId_ == pid && pid != 0;
-            iw4xPatternButton_->setEnabled(iw4xModuleLoaded || thisProfilePid);
+            const bool restorationPending = iw4xPatternProcessId_ != 0;
+            iw4xPatternButton_->setEnabled(iw4xModuleLoaded || restorationPending);
             if (!iw4xModuleLoaded && !thisProfilePid && iw4xPatternStatus_ &&
                 iw4xPatternProcessId_ == 0) {
                 iw4xPatternStatus_->setText(QStringLiteral(
@@ -7544,8 +7557,10 @@ private:
 
         if (iw4xPatternButton_) {
             QSignalBlocker blocker(iw4xPatternButton_);
-            iw4xPatternButton_->setChecked(false);
-            iw4xPatternButton_->setText(QStringLiteral("Aplicar padrao IW4x"));
+            iw4xPatternButton_->setChecked(!ok);
+            iw4xPatternButton_->setText(ok
+                ? QStringLiteral("Aplicar padrao IW4x")
+                : QStringLiteral("Tentar restaurar alteracoes IW4x"));
         }
         if (ok) {
             iw4xPatternProcessId_ = 0;

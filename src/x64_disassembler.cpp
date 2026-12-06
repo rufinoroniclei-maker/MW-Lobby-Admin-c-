@@ -204,6 +204,10 @@ bool x64InstructionAt(const QByteArray& functionCode,
     csh handle = 0;
     if (cs_open(CS_ARCH_X86, CS_MODE_64, &handle) != CS_ERR_OK)
         return false;
+    if (cs_option(handle, CS_OPT_DETAIL, CS_OPT_ON) != CS_ERR_OK) {
+        cs_close(&handle);
+        return false;
+    }
 
     cs_insn* instructions = nullptr;
     const size_t count = cs_disasm(
