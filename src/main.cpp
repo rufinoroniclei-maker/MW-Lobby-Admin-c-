@@ -6729,6 +6729,41 @@ private:
     }
 
     void startForceHost() {
+        auto bridgeStatusError = [](DWORD status) -> QString {
+            const DWORD code = (status >> 16) & 0x7FFFu;
+            switch (code) {
+            case mw2fh::ErrorInvalidImage:
+                return QStringLiteral("Imagem PE x64 do processo invalida.");
+            case mw2fh::ErrorPartyHostSignature:
+                return QStringLiteral("Assinatura ou limite .pdata de PartyHost_Frame nao validado.");
+            case mw2fh::ErrorDvarGetVariantStringSignature:
+                return QStringLiteral("Dvar_GetVariantString ausente, duplicada ou fora do inicio de uma funcao .pdata.");
+            case mw2fh::ErrorDvarSetFromStringSignature:
+                return QStringLiteral("Dvar_SetFromStringByName ausente, duplicada ou fora do inicio de uma funcao .pdata.");
+            case mw2fh::ErrorDvarRegisterSignature:
+                return QStringLiteral("Dvar_RegisterBool ausente, duplicada ou fora do inicio de uma funcao .pdata.");
+            case mw2fh::ErrorMinHookInitialize:
+                return QStringLiteral("MinHook nao inicializou.");
+            case mw2fh::ErrorMinHookCreate:
+                return QStringLiteral("MinHook nao conseguiu criar o detour.");
+            case mw2fh::ErrorMinHookEnable:
+                return QStringLiteral("MinHook nao conseguiu habilitar o detour.");
+            case mw2fh::ErrorMissingDvar:
+                return QStringLiteral("Um ou mais DVARs necessarios nao foram encontrados.");
+            case mw2fh::ErrorInvalidDvarType:
+                return QStringLiteral("Um DVAR esperado como inteiro nao apresentou um valor inteiro.");
+            case mw2fh::ErrorInvalidSession:
+                return QStringLiteral("A sessao/estrutura de PartyData ainda nao esta valida.");
+            case mw2fh::ErrorInvalidMaxPlayers:
+                return QStringLiteral("party_maxplayers esta fora do intervalo permitido de 1 a 18.");
+            case mw2fh::ErrorMemoryRange:
+                return QStringLiteral("Uma regiao de memoria necessaria nao passou na validacao de leitura/escrita.");
+            case mw2fh::ErrorNone:
+                return QStringLiteral("Nenhum erro interno informado.");
+            default:
+                return QStringLiteral("Erro interno do bridge: %1").arg(code);
+            }
+        };
         auto fail = [this](const QString& reason) {
             if (forceHostButton_) {
                 QSignalBlocker blocker(forceHostButton_);
@@ -6789,7 +6824,7 @@ private:
                 "A build ou as assinaturas internas nao passaram pela validacao; "
                 "o Force Host permaneceu desligado.")
                 .arg(remoteError.isEmpty()
-                    ? QStringLiteral("Falha ao validar PartyHost_Frame / Dvar_GetVariantString / Dvar_SetFromStringByName / Dvar_RegisterBool.")
+                    ? bridgeStatusError(initStatus)
                     : remoteError)
                 .arg(initStatus, 8, 16, QLatin1Char('0')));
             return;
@@ -6834,6 +6869,10 @@ private:
                 forceHostStatus_->setText(QStringLiteral(
                     "Force Host aplicado | confirmacao interna de host indisponivel."));
             }
+        } else if ((runtimeStatus & mw2fh::StatusFailed) != 0) {
+            forceHostStatus_->setText(QStringLiteral(
+                "Hook instalado, mas os parametros ainda nao foram aplicados: %1")
+                .arg(bridgeStatusError(runtimeStatus)));
         } else {
             forceHostStatus_->setText(QStringLiteral(
                 "Hook ativo e Force Host armado | aguardando PartyHost_Frame em uma sala."));
