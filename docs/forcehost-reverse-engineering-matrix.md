@@ -369,3 +369,49 @@ O scanner 2.4.2 mantém a varredura rápida como triagem, mas aplica uma segunda
 A triagem bruta é limitada a 2.048 candidatos; a verificação por função é limitada a 64 KiB e a 128 referências decodificadas por corpo. Isso reduz falsos positivos de alinhamento sem alegar que uma decodificação linear substitui análise de fluxo de controle completa. O relatório deve ser interpretado como evidência estática corroborada, não como prova semântica do tipo do objeto.
 
 A versão 2.4.2 continua estritamente read-only. Nenhuma rotina do jogo é chamada e nenhum byte de memória do processo é escrito.
+
+
+## 17. Engenharia reversa dos projetos Force Host de terceiros (código-fonte)
+
+A análise dos arquivos enviados anteriormente encontrou dois mecanismos distintos. Esta é a primeira evidência concreta de alterações usadas por ferramentas de terceiros; não deve ser confundida com prova de compatibilidade com o executável Steam x64 atual.
+
+### 17.1 MW2-Force-Host-main — escrita remota em endereço fixo
+
+Arquivos examinados: `Force_Host_MW2/Form1.cs`, `Force_Host_MW2/SimpleClass.cs` e `Force Host MW2.csproj`.
+
+- O projeto .NET está configurado explicitamente como `x86` (Debug e Release).
+- O formulário define `host = 20135204`, isto é, endereço absoluto `0x01333D24`.
+- A cada 500 ms, o timer reabre/atualiza o handle de `iw4mp.exe`, lê um DWORD em `0x01333D24`, soma `0x0C` ao valor lido e grava o DWORD `1` nesse endereço calculado por `WriteProcessMemory`.
+- O botão OFF faz a mesma leitura e grava o DWORD `4` no endereço calculado.
+- Em notação de ponteiro x86, a operação observada é: destino = `*(uint32_t*)0x01333D24 + 0x0C`; ON escreve `1`, OFF escreve `4`.
+- Embora `Process_Handle` também obtenha `MainModule.BaseAddress`, o código mostrado não soma essa base ao endereço `0x01333D24`. Portanto, não é um RVA com relocação explícita: é um endereço absoluto fixo.
+- O código não verifica o número de bytes efetivamente escritos, não valida o ponteiro calculado, não preserva o valor original e não confirma o estado do host. O OFF grava a constante `4`, não restaura o valor anterior.
+
+**Conclusão:** encontramos o mecanismo de escrita da ferramenta, mas o código-fonte não nomeia o objeto apontado nem o campo em `+0x0C`. Como o programa é x86 e depende de endereço absoluto/pointer de 32 bits, não é seguro converter `0x01333D24` diretamente para o perfil Steam x64 (ASLR, ponteiros de 64 bits e outro layout). O próximo passo correto é identificar a estrutura/campo na build x86 para entender a intenção e, separadamente, localizar o equivalente por evidência na build x64.
+
+### 17.2 MW2 Lobby Tools — comandos internos e DVARs
+
+Arquivos examinados: `GameManager.cpp`, `address.h`, `Memory.cpp` e `MW2 Lobby Tools.vcxproj`.
+
+- O projeto C++ também está configurado como `Win32`; `address.h` contém endereços fixos de estruturas e funções do IW4 MP x86.
+- `GameManager::ToggleForceHost()` não altera um campo chamado `party_host`. Ele alterna comandos/DVARs:
+  - ao ativar: `party_hostmigration 0`, `party_connectTimeout 1`, `party_minplayers 2`, `requireOpenNat = true`;
+  - ao desativar: `party_hostmigration 1`, `party_connectTimeout 0`, `party_minplayers 1`, `requireOpenNat = false`.
+- O projeto chama wrappers internos `IW4::CMD::ExecuteSingleCommand`, `IW4::DVAR::SetFromStringByName` e `IW4::DVAR::SetBoolByName`. Portanto, depende de código já carregado no processo e de endereços/ABI da build x86 usada pelo projeto.
+- O comentário `FIXME` no método registra que o autor não considerava o toggle OFF confiável. Isso reforça que a sequência é uma estratégia de matchmaking/NAT/migração, não prova de controle direto da eleição inicial.
+- O código-fonte também contém outras alterações de memória para recursos não relacionados ao Force Host; elas não devem ser copiadas para nosso scanner.
+
+**Conclusão:** este segundo projeto confirma uma receita de influência sobre a busca e a migração de lobby. Ela é uma hipótese útil para comparar com os DVARs já mapeados no Steam x64, mas os valores x86 não devem ser aplicados automaticamente. Em particular, `party_hostmigration` e `party_connectTimeout` precisam ser validados no alvo exato e em contexto de matchmaking.
+
+### 17.3 Consequência para a investigação Steam x64
+
+As duas ferramentas não fornecem ainda uma implementação x64 pronta:
+
+1. A primeira executa um patch de DWORD por ponteiro fixo x86 (`0x01333D24 -> +0x0C`).
+2. A segunda altera quatro controles de matchmaking/NAT/migração através de funções internas de uma build Win32.
+3. Nenhuma das duas fontes prova que `g_svsClientCount`, `party_IAmSelected` ou o DVAR `party_host` determine a eleição P2P inicial.
+4. O alvo atual continua sendo o executável Steam x64 identificado pelo SHA-256 `926f8a47959f2b24420898d07f599883e0866050d42d5289f94eef546a4a3492`. Endereços absolutos x86 e layouts comunitários não são transferíveis.
+
+### 17.4 Próxima verificação técnica
+
+A investigação deve agora comparar, sem escrita, a sequência de matchmaking do Steam x64 com os quatro DVARs usados por MW2 Lobby Tools e rastrear o destino de dados correspondente ao ponteiro x86 da primeira ferramenta. O scanner deve registrar valores e referências apenas por leitura; qualquer teste de alteração exige um perfil x64 validado, cópia/restauração comprovada do valor original e confirmação independente do cabeçalho Partystate. Até lá, o gate de runtime permanece fechado.
