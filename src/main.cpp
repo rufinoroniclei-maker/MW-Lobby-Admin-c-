@@ -6917,8 +6917,8 @@ private:
         QStringList lines;
         lines << QStringLiteral("MW2 FORCE HOST - REFERENCIAS RIP-RELATIVAS x64");
         lines << QStringLiteral("IDENTIFICACAO DO SCANNER:");
-        lines << QStringLiteral("Versao do scanner: 2.4.0 (probes de capacidade de sessao e fluxo PartyHost)");
-        lines << QStringLiteral("Formato do relatorio: 6");
+        lines << QStringLiteral("Versao do scanner: 2.4.1 (XREFs dos globais de capacidade da sessao)");
+        lines << QStringLiteral("Formato do relatorio: 7");
         lines << QStringLiteral("Commit fonte: %1").arg(QString::fromLatin1(MW2_LOBBY_ADMIN_GIT_COMMIT));
         lines << QStringLiteral("Executavel do scanner: %1").arg(scannerPath.isEmpty()
             ? QStringLiteral("(indisponivel)") : scannerPath);
