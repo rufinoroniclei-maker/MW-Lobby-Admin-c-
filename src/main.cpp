@@ -4445,6 +4445,394 @@ bool runMw2SteamNatMigrationProfileSelfTests(QString* failure) {
 }
 
 
+// Builds a bounded, strictly read-only map of PE sections, printable references
+// and compiler-described x64 functions for the exact Steam executable.
+QString buildMw2SteamNatMigrationReadOnlyScan(DWORD pid) {
+    QStringList report;
+    report << QStringLiteral("MW2 STEAM x64 - SCAN DE FUNCOES NAT / PARTY / MIGRACAO");
+    report << QStringLiteral("MODO: SOMENTE LEITURA - nenhuma memoria sera escrita");
+    report << QStringLiteral("PID: %1").arg(pid);
+
+    const QString executableName = QFileInfo(processImagePath(pid)).fileName();
+    const QString observedHash = processSha256(pid);
+    report << QStringLiteral("Executavel: %1").arg(
+        executableName.isEmpty() ? QStringLiteral("(indisponivel)") : executableName);
+    report << QStringLiteral("SHA-256: %1").arg(
+        observedHash.isEmpty() ? QStringLiteral("(indisponivel)") : observedHash);
+    report << QStringLiteral("SHA-256 esperado: %1")
+                  .arg(QString::fromLatin1(mw2steamprofile::kTargetExeSha256));
+
+    if (!pid ||
+        executableName.compare(QString::fromLatin1(mw2steamprofile::kTargetExecutableName),
+                               Qt::CaseInsensitive) != 0 ||
+        observedHash.compare(QString::fromLatin1(mw2steamprofile::kTargetExeSha256),
+                             Qt::CaseInsensitive) != 0) {
+        report << QStringLiteral("RESULTADO: processo nao corresponde ao executavel Steam perfilado; scan interrompido.");
+        return report.join(QLatin1Char('\n'));
+    }
+
+    const auto is64 = processIs64Bit(pid);
+    MainModuleInfo module;
+    QString headerError;
+    if (!is64 || !*is64 || !getMainModuleInfo(pid, &module) ||
+        !verifyMw2SteamLoadedImageHeaders(pid, module, &headerError)) {
+        report << QStringLiteral("RESULTADO: imagem principal x64 nao validada: %1")
+                      .arg(headerError.isEmpty()
+                          ? QStringLiteral("arquitetura/modulo indisponivel")
+                          : headerError);
+        return report.join(QLatin1Char('\n'));
+    }
+
+    report << QStringLiteral("Base carregada: 0x%1")
+                  .arg(static_cast<qulonglong>(module.base), 0, 16);
+    report << QStringLiteral("SizeOfImage: 0x%1")
+                  .arg(static_cast<qulonglong>(module.imageSize), 0, 16);
+
+    QByteArray dosBytes;
+    if (!readProcessBytes(pid, module.base, sizeof(IMAGE_DOS_HEADER), &dosBytes)) {
+        report << QStringLiteral("RESULTADO: nao foi possivel reler IMAGE_DOS_HEADER.");
+        return report.join(QLatin1Char('\n'));
+    }
+    IMAGE_DOS_HEADER dos{};
+    memcpy(&dos, dosBytes.constData(), sizeof(dos));
+
+    QByteArray ntBytes;
+    if (!readProcessBytes(pid, module.base + static_cast<uintptr_t>(dos.e_lfanew),
+                          sizeof(IMAGE_NT_HEADERS64), &ntBytes)) {
+        report << QStringLiteral("RESULTADO: nao foi possivel reler IMAGE_NT_HEADERS64.");
+        return report.join(QLatin1Char('\n'));
+    }
+    IMAGE_NT_HEADERS64 nt{};
+    memcpy(&nt, ntBytes.constData(), sizeof(nt));
+
+    if (nt.FileHeader.NumberOfSections == 0 ||
+        nt.FileHeader.NumberOfSections > 96) {
+        report << QStringLiteral("RESULTADO: numero de secoes PE fora do limite seguro.");
+        return report.join(QLatin1Char('\n'));
+    }
+
+    const uint64_t sectionOffset =
+        static_cast<uint64_t>(dos.e_lfanew) + sizeof(DWORD) +
+        sizeof(IMAGE_FILE_HEADER) + nt.FileHeader.SizeOfOptionalHeader;
+    const uint64_t sectionBytesLength =
+        static_cast<uint64_t>(nt.FileHeader.NumberOfSections) *
+        sizeof(IMAGE_SECTION_HEADER);
+    if (sectionOffset > module.imageSize ||
+        sectionBytesLength > module.imageSize - sectionOffset ||
+        module.base > (std::numeric_limits<uintptr_t>::max)() - sectionOffset) {
+        report << QStringLiteral("RESULTADO: tabela de secoes fora da imagem PE.");
+        return report.join(QLatin1Char('\n'));
+    }
+
+    QByteArray sectionBytes;
+    if (!readProcessBytes(pid, module.base + static_cast<uintptr_t>(sectionOffset),
+                          static_cast<size_t>(sectionBytesLength), &sectionBytes)) {
+        report << QStringLiteral("RESULTADO: nao foi possivel ler a tabela de secoes PE.");
+        return report.join(QLatin1Char('\n'));
+    }
+
+    struct ScanSection {
+        QString name;
+        DWORD virtualAddress = 0;
+        DWORD virtualSize = 0;
+        DWORD rawSize = 0;
+        DWORD characteristics = 0;
+        size_t mappedSize = 0;
+    };
+    QVector<ScanSection> sections;
+    sections.reserve(nt.FileHeader.NumberOfSections);
+    for (WORD index = 0; index < nt.FileHeader.NumberOfSections; ++index) {
+        IMAGE_SECTION_HEADER header{};
+        memcpy(&header,
+               sectionBytes.constData() + static_cast<qsizetype>(index) * sizeof(header),
+               sizeof(header));
+        int nameLength = 0;
+        while (nameLength < IMAGE_SIZEOF_SHORT_NAME && header.Name[nameLength] != 0)
+            ++nameLength;
+        ScanSection section;
+        section.name = QString::fromLatin1(
+            reinterpret_cast<const char*>(header.Name), nameLength);
+        section.virtualAddress = header.VirtualAddress;
+        section.virtualSize = header.Misc.VirtualSize;
+        section.rawSize = header.SizeOfRawData;
+        section.characteristics = header.Characteristics;
+        const uint64_t preferredSize = section.virtualSize
+            ? section.virtualSize : section.rawSize;
+        if (section.virtualAddress < module.imageSize) {
+            section.mappedSize = static_cast<size_t>(
+                (std::min)(preferredSize,
+                    static_cast<uint64_t>(module.imageSize - section.virtualAddress)));
+        }
+        sections.append(section);
+    }
+
+    const auto findSection = [&](const QString& name) -> const ScanSection* {
+        for (const auto& section : sections) {
+            if (section.name.compare(name, Qt::CaseInsensitive) == 0)
+                return &section;
+        }
+        return nullptr;
+    };
+    const ScanSection* textSection = findSection(QStringLiteral(".text"));
+    const ScanSection* rdataSection = findSection(QStringLiteral(".rdata"));
+
+    report << QStringLiteral("");
+    report << QStringLiteral("SECOES PE:");
+    for (const auto& section : sections) {
+        const bool executable = (section.characteristics & IMAGE_SCN_MEM_EXECUTE) != 0;
+        report << QStringLiteral(
+            "%1 | RVA=0x%2 | VirtualSize=0x%3 | RawSize=0x%4 | %5")
+            .arg(section.name)
+            .arg(section.virtualAddress, 0, 16)
+            .arg(section.virtualSize, 0, 16)
+            .arg(section.rawSize, 0, 16)
+            .arg(executable ? QStringLiteral("EXECUTAVEL") : QStringLiteral("nao executavel"));
+    }
+
+    if (!textSection || !rdataSection ||
+        textSection->mappedSize == 0 || rdataSection->mappedSize == 0) {
+        report << QStringLiteral("RESULTADO: secoes .text/.rdata ausentes ou vazias.");
+        return report.join(QLatin1Char('\n'));
+    }
+
+    constexpr size_t kMaximumTextScanBytes = 128u * 1024u * 1024u;
+    constexpr size_t kMaximumRdataScanBytes = 32u * 1024u * 1024u;
+    const size_t textScanSize = (std::min)(textSection->mappedSize, kMaximumTextScanBytes);
+    const size_t rdataScanSize = (std::min)(rdataSection->mappedSize, kMaximumRdataScanBytes);
+    const bool textTruncated = textScanSize < textSection->mappedSize;
+    const bool rdataTruncated = rdataScanSize < rdataSection->mappedSize;
+
+    QByteArray textBytes;
+    QByteArray rdataBytes;
+    const uintptr_t textBase = module.base + textSection->virtualAddress;
+    const uintptr_t rdataBase = module.base + rdataSection->virtualAddress;
+    if (!readProcessBytes(pid, textBase, textScanSize, &textBytes)) {
+        report << QStringLiteral("RESULTADO: falha ao ler a secao .text em memoria.");
+        return report.join(QLatin1Char('\n'));
+    }
+    if (!readProcessBytes(pid, rdataBase, rdataScanSize, &rdataBytes)) {
+        report << QStringLiteral("RESULTADO: falha ao ler a secao .rdata em memoria.");
+        return report.join(QLatin1Char('\n'));
+    }
+
+    report << QStringLiteral("");
+    report << QStringLiteral("SCAN .text: base=0x%1, bytes lidos=0x%2%3")
+                  .arg(static_cast<qulonglong>(textBase), 0, 16)
+                  .arg(static_cast<qulonglong>(textScanSize), 0, 16)
+                  .arg(textTruncated ? QStringLiteral(" (TRUNCADO PELO LIMITE DE SEGURANCA)") : QString());
+    report << QStringLiteral("SCAN .rdata: base=0x%1, bytes lidos=0x%2%3")
+                  .arg(static_cast<qulonglong>(rdataBase), 0, 16)
+                  .arg(static_cast<qulonglong>(rdataScanSize), 0, 16)
+                  .arg(rdataTruncated ? QStringLiteral(" (TRUNCADO PELO LIMITE DE SEGURANCA)") : QString());
+
+    const QStringList keywords = {
+        QStringLiteral("party"), QStringLiteral("host"),
+        QStringLiteral("migrat"), QStringLiteral("nat"),
+        QStringLiteral("timeout"), QStringLiteral("timed out"),
+        QStringLiteral("session"), QStringLiteral("lobby"),
+        QStringLiteral("dvar"), QStringLiteral("net_"),
+        QStringLiteral("match"), QStringLiteral("join")
+    };
+    QMap<uintptr_t, QString> targetLabels;
+    QSet<QString> uniqueStrings;
+    for (qsizetype index = 0; index < rdataBytes.size();) {
+        const auto byte = static_cast<unsigned char>(rdataBytes.at(index));
+        if (byte < 0x20 || byte > 0x7E) {
+            ++index;
+            continue;
+        }
+        const qsizetype start = index;
+        while (index < rdataBytes.size()) {
+            const auto current = static_cast<unsigned char>(rdataBytes.at(index));
+            if (current < 0x20 || current > 0x7E)
+                break;
+            ++index;
+        }
+        const qsizetype length = index - start;
+        if (length < 4 || length > 160)
+            continue;
+
+        const QString value = QString::fromLatin1(rdataBytes.constData() + start,
+                                                  static_cast<int>(length)).trimmed();
+        if (value.isEmpty())
+            continue;
+        const QString lower = value.toLower();
+        bool relevant = false;
+        for (const QString& keyword : keywords) {
+            if (lower.contains(keyword)) {
+                relevant = true;
+                break;
+            }
+        }
+        if (!relevant)
+            continue;
+
+        const QString dedupeKey = lower;
+        if (uniqueStrings.contains(dedupeKey))
+            continue;
+        uniqueStrings.insert(dedupeKey);
+        const uintptr_t address = rdataBase + static_cast<uintptr_t>(start);
+        targetLabels.insert(address, value.left(120));
+        if (targetLabels.size() >= 160)
+            break;
+    }
+
+    report << QStringLiteral("");
+    report << QStringLiteral("STRINGS CANDIDAS EM .rdata: %1")
+                  .arg(targetLabels.size());
+    for (auto it = targetLabels.cbegin(); it != targetLabels.cend(); ++it) {
+        report << QStringLiteral("0x%1 (RVA 0x%2): %3")
+                      .arg(static_cast<qulonglong>(it.key()), 0, 16)
+                      .arg(static_cast<qulonglong>(it.key() - module.base), 0, 16)
+                      .arg(it.value());
+    }
+
+    const auto runtimeRangesUnsorted = readX64RuntimeFunctionTable(pid, module);
+    auto runtimeRanges = runtimeRangesUnsorted;
+    std::sort(runtimeRanges.begin(), runtimeRanges.end(),
+        [](const X64RuntimeFunctionRange& left, const X64RuntimeFunctionRange& right) {
+            return left.beginVa < right.beginVa;
+        });
+    report << QStringLiteral("");
+    report << QStringLiteral("FUNCOES .pdata validas lidas: %1")
+                  .arg(static_cast<qulonglong>(runtimeRanges.size()));
+    if (runtimeRanges.empty()) {
+        report << QStringLiteral("Sem tabela .pdata legivel; nao e possivel atribuir xrefs a limites de funcao.");
+        return report.join(QLatin1Char('\n'));
+    }
+
+    const auto references = findX64RipRelativeReferences(
+        textBytes, textBase, targetLabels, 3000);
+    report << QStringLiteral("REFERENCIAS RIP-RELATIVAS A STRINGS CANDIDATAS: %1")
+                  .arg(static_cast<qulonglong>(references.size()));
+
+    QMap<qulonglong, std::vector<X64RipReference>> candidateFunctions;
+    size_t referencesWithoutFunction = 0;
+    size_t omittedCandidateFunctions = 0;
+    for (const auto& reference : references) {
+        const auto upper = std::upper_bound(
+            runtimeRanges.begin(), runtimeRanges.end(), reference.instructionAddress,
+            [](uintptr_t address, const X64RuntimeFunctionRange& range) {
+                return address < range.beginVa;
+            });
+        if (upper == runtimeRanges.begin()) {
+            ++referencesWithoutFunction;
+            continue;
+        }
+        const auto found = upper - 1;
+        if (reference.instructionAddress < found->beginVa ||
+            reference.instructionAddress >= found->endVa) {
+            ++referencesWithoutFunction;
+            continue;
+        }
+
+        const qulonglong functionKey = static_cast<qulonglong>(found->beginVa);
+        if (!candidateFunctions.contains(functionKey) &&
+            candidateFunctions.size() >= 48) {
+            ++omittedCandidateFunctions;
+            continue;
+        }
+        auto& functionReferences = candidateFunctions[functionKey];
+        if (functionReferences.size() < 24)
+            functionReferences.push_back(reference);
+    }
+
+    report << QStringLiteral("FUNCOES CANDIDATAS ASSOCIADAS A .pdata: %1")
+                  .arg(candidateFunctions.size());
+    report << QStringLiteral("Referencias sem funcao .pdata: %1 | funcoes omitidas pelo limite: %2")
+                  .arg(static_cast<qulonglong>(referencesWithoutFunction))
+                  .arg(static_cast<qulonglong>(omittedCandidateFunctions));
+
+    size_t emittedFunctions = 0;
+    for (auto it = candidateFunctions.cbegin(); it != candidateFunctions.cend(); ++it) {
+        if (emittedFunctions >= 48)
+            break;
+        const uintptr_t functionStart = static_cast<uintptr_t>(it.key());
+        const auto rangeIt = std::lower_bound(
+            runtimeRanges.begin(), runtimeRanges.end(), functionStart,
+            [](const X64RuntimeFunctionRange& range, uintptr_t address) {
+                return range.beginVa < address;
+            });
+        if (rangeIt == runtimeRanges.end() || rangeIt->beginVa != functionStart)
+            continue;
+
+        const size_t functionSize = static_cast<size_t>(rangeIt->endVa - rangeIt->beginVa);
+        report << QStringLiteral("");
+        report << QStringLiteral("=== FUNCAO CANDIDATA %1 ===")
+                      .arg(++emittedFunctions);
+        report << QStringLiteral("Inicio: 0x%1 | Fim: 0x%2 | Tamanho: 0x%3 | UNWIND RVA: 0x%4")
+                      .arg(static_cast<qulonglong>(rangeIt->beginVa), 0, 16)
+                      .arg(static_cast<qulonglong>(rangeIt->endVa), 0, 16)
+                      .arg(static_cast<qulonglong>(functionSize), 0, 16)
+                      .arg(rangeIt->unwindInfoRva, 0, 16);
+
+        for (const auto& reference : it.value()) {
+            report << QStringLiteral("XREF -> %1 | %2")
+                          .arg(targetLabels.value(reference.targetAddress))
+                          .arg(reference.instruction);
+        }
+
+        if (functionSize == 0 || functionSize > 64 * 1024) {
+            report << QStringLiteral("Disassembly omitido: tamanho fora do limite de 64 KiB.");
+            continue;
+        }
+        QByteArray functionCode;
+        if (!readProcessBytes(pid, rangeIt->beginVa, functionSize, &functionCode)) {
+            report << QStringLiteral("Disassembly omitido: falha ao ler a funcao.");
+            continue;
+        }
+        const auto unwind = inspectX64UnwindInfo(pid, module, *rangeIt);
+        report << QStringLiteral("UNWIND_INFO: %1%2")
+                      .arg(unwind.structurallyValid ? QStringLiteral("valido") : QStringLiteral("invalido/indisponivel"))
+                      .arg(unwind.issue.isEmpty() ? QString() : QStringLiteral(" - ") + unwind.issue);
+        const auto disassembly = disassembleX64ReadOnly(
+            functionCode, rangeIt->beginVa, targetLabels, 18);
+        if (!disassembly.available) {
+            report << QStringLiteral("Capstone: %1").arg(disassembly.error);
+            continue;
+        }
+        report << QStringLiteral("Instrucoes relevantes decodificadas (%1 bytes, %2 instrucoes):")
+                      .arg(static_cast<qulonglong>(disassembly.bytesDecoded))
+                      .arg(static_cast<qulonglong>(disassembly.instructionCount));
+        for (const QString& line : disassembly.relevantInstructions)
+            report << line;
+    }
+
+    // Keep the legacy addresses visible for comparison, but never interpret
+    // these values as authorized write sites.
+    report << QStringLiteral("");
+    report << QStringLiteral("ENDERECOS ANTIGOS DO PERFIL IW4x (REFERENCIA SOMENTE):");
+    const struct LegacySite { const char* name; uintptr_t rva; size_t length; } legacySites[] = {
+        {"NAT", 0x426830, 4},
+        {"Party migration branch", 0x10EC66, 16},
+        {"PartyMigrate_Frame", 0x109A69, 16},
+        {"PartyClient_HostTimedOut", 0x10688D, 16}
+    };
+    for (const auto& site : legacySites) {
+        QByteArray bytes;
+        const uintptr_t address = module.base + site.rva;
+        report << QStringLiteral("%1 | RVA=0x%2 | VA=0x%3")
+                      .arg(QString::fromLatin1(site.name))
+                      .arg(static_cast<qulonglong>(site.rva), 0, 16)
+                      .arg(static_cast<qulonglong>(address), 0, 16);
+        if (site.rva >= module.imageSize ||
+            site.length > module.imageSize - site.rva ||
+            !readProcessBytes(pid, address, site.length, &bytes)) {
+            report << QStringLiteral("  bytes: indisponiveis");
+        } else {
+            QStringList hex;
+            for (unsigned char byte : bytes)
+                hex.append(QStringLiteral("%1").arg(byte, 2, 16, QLatin1Char('0')).toUpper());
+            report << QStringLiteral("  bytes: %1").arg(hex.join(QLatin1Char(' ')));
+        }
+    }
+
+    report << QStringLiteral("");
+    report << QStringLiteral("RESULTADO: scan concluido sem escrita. Candidatas exigem revisao semantica; xrefs de strings nao provam funcao NAT/migracao.");
+    return report.join(QLatin1Char('\n'));
+}
+
+
 }  // namespace
 
 class MainWindow final : public QMainWindow {
@@ -4565,6 +4953,18 @@ public:
             "Aplica o estado NAT e neutraliza tres pontos de migracao; nao garante a eleicao inicial do host."));
         iw4xNote->setWordWrap(true);
         iw4xLayout->addWidget(iw4xNote);
+        auto* natScanRow = new QHBoxLayout();
+        natMigrationScanButton_ = new QPushButton(QStringLiteral(
+            "Analisar funcoes NAT / Party / migracao (somente leitura)"));
+        natMigrationScanButton_->setMinimumHeight(36);
+        natMigrationScanButton_->setToolTip(QStringLiteral(
+            "Valida o iw4mp.exe perfilado, enumera secoes PE/.pdata, procura strings e referencias RIP-relative e decodifica funcoes candidatas. Nunca escreve na memoria."));
+        natMigrationScanStatus_ = new QLabel(QStringLiteral(
+            "Scanner de funcoes aguardando iw4mp.exe Steam x64."));
+        natMigrationScanStatus_->setWordWrap(true);
+        natScanRow->addWidget(natMigrationScanButton_);
+        natScanRow->addWidget(natMigrationScanStatus_, 1);
+        iw4xLayout->addLayout(natScanRow);
         layout->addWidget(iw4xBox);
 
         // Monitor de coleta observacional: registra amostras sem escrever na memoria do jogo.
@@ -4645,6 +5045,27 @@ public:
         connect(steamNatMigrationButton_, &QPushButton::toggled, this, [this](bool on) {
             if (on) startMw2SteamNatMigrationPattern(); else stopMw2SteamNatMigrationPattern();
         });
+        connect(natMigrationScanButton_, &QPushButton::clicked, this, [this] {
+            const DWORD pid = monitoredProcessId_;
+            if (pid == 0 || game_ != GameKind::MW2) {
+                natMigrationScanStatus_->setText(QStringLiteral(
+                    "Abra o MW2 pela Steam antes de iniciar o scan."));
+                return;
+            }
+            natMigrationScanButton_->setEnabled(false);
+            natMigrationScanStatus_->setText(QStringLiteral(
+                "Lendo secoes PE, strings, referencias RIP e funcoes .pdata..."));
+            QApplication::setOverrideCursor(Qt::WaitCursor);
+            const QString report = buildMw2SteamNatMigrationReadOnlyScan(pid);
+            QApplication::restoreOverrideCursor();
+            lastNatMigrationScanReport_ = report;
+            QApplication::clipboard()->setText(report);
+            natMigrationScanButton_->setEnabled(true);
+            natMigrationScanStatus_->setText(QStringLiteral(
+                "Relatorio copiado. Cole o conteudo completo nesta conversa."));
+            status_->setText(QStringLiteral(
+                "Scan NAT/Party/migracao concluido em modo somente leitura; relatorio copiado."));
+        });
 
         loadAdapters();
         monitorGameProcess();
@@ -4680,6 +5101,9 @@ private:
     QPushButton *copyPartyDiagnosticButton_{};
     QPushButton *forceHostButton_{}, *scanButton_{}, *forceHostXrefButton_{};
     QPushButton* steamNatMigrationButton_{};
+    QPushButton* natMigrationScanButton_{};
+    QLabel* natMigrationScanStatus_{};
+    QString lastNatMigrationScanReport_;
     QLabel* steamNatMigrationStatus_{};
     DWORD steamNatMigrationProcessId_ = 0;
     uintptr_t steamNatMigrationModuleBase_ = 0;
@@ -4790,11 +5214,14 @@ private:
             const bool restorationPending = steamNatMigrationProcessId_ != 0;
             const bool profileCandidate = isRetailMw2Process && pid != 0 &&
                 steamProcessIs64 && *steamProcessIs64;
-            steamNatMigrationButton_->setEnabled(profileCandidate || restorationPending);
+            // The old IW4x hard-coded RVAs have already been shown not to
+            // match this Steam binary. Keep writes disabled until a build-specific
+            // profile is proven; allow only restoration of changes owned by this app.
+            steamNatMigrationButton_->setEnabled(restorationPending);
             if (!restorationPending && steamNatMigrationStatus_) {
                 if (profileCandidate && steamNatMigrationProcessId_ == 0) {
                     steamNatMigrationStatus_->setText(QStringLiteral(
-                        "MW2 Steam x64 detectado (PID %1). Pronto para validar SHA-256 e bytes do perfil.")
+                        "MW2 Steam x64 detectado (PID %1). Aplicacao bloqueada: offsets NAT/migracao ainda nao validados. Use o scanner somente leitura.")
                         .arg(pid));
                 } else if (isRetailMw2Process && (!steamProcessIs64 || !*steamProcessIs64)) {
                     steamNatMigrationStatus_->setText(QStringLiteral(
