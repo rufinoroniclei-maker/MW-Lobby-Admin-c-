@@ -12,6 +12,7 @@
 struct X64RipReference {
     uintptr_t instructionAddress = 0;
     uintptr_t targetAddress = 0;
+    QByteArray bytes;
     QString instruction;
 };
 

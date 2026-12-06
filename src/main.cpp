@@ -3538,10 +3538,11 @@ struct RipStringReference {
 std::vector<RipStringReference> scanModuleForRipStringReferences(
     DWORD pid, const MainModuleInfo& module,
     const QMap<QString, QList<uintptr_t>>& stringHits,
-    size_t maxResults = 128) {
+    size_t maxResults = 4096) {
     std::vector<RipStringReference> results;
     if (!pid || !module.base || !module.imageSize || stringHits.isEmpty() ||
-        module.base > (std::numeric_limits<uintptr_t>::max)() - module.imageSize)
+        module.base > (std::numeric_limits<uintptr_t>::max)() - module.imageSize ||
+        maxResults == 0)
         return results;
 
     QMap<uintptr_t, QString> labelsByAddress;
@@ -3556,34 +3557,15 @@ std::vector<RipStringReference> scanModuleForRipStringReferences(
     if (!process)
         return results;
 
-    constexpr size_t kChunkBytes = 256 * 1024;
-    constexpr size_t kOverlapBytes = 16;
+    // Decode only committed executable pages of the main module. Capstone
+    // replaces the old opcode allow-list, which missed valid RIP-relative
+    // forms such as many compare/test and SIMD instructions. The final 15-byte
+    // overlap keeps instructions crossing chunk boundaries readable; a hit is
+    // owned by the chunk containing its first byte, so it is emitted once.
+    constexpr size_t kChunkBytes = 1024 * 1024;
+    constexpr size_t kOverlapBytes = 15;
     const uintptr_t moduleEnd = module.base + module.imageSize;
     uintptr_t cursor = module.base;
-
-    auto isSupportedOneByteOpcode = [](uint8_t opcode) {
-        switch (opcode) {
-        case 0x01: case 0x03: case 0x09: case 0x0B:
-        case 0x31: case 0x33: case 0x39: case 0x3B:
-        case 0x63: case 0x88: case 0x89: case 0x8A: case 0x8B:
-        case 0x8D: case 0x8F: case 0x85: case 0xFF:
-        case 0xC6: case 0xC7:
-            return true;
-        default:
-            return false;
-        }
-    };
-    auto isSupportedTwoByteOpcode = [](uint8_t opcode) {
-        switch (opcode) {
-        case 0x10: case 0x11: case 0x28: case 0x29:
-        case 0x2E: case 0x2F: case 0xAF:
-        case 0xB6: case 0xB7: case 0xBE: case 0xBF:
-        case 0xBA:
-            return true;
-        default:
-            return false;
-        }
-    };
 
     while (cursor < moduleEnd && results.size() < maxResults) {
         MEMORY_BASIC_INFORMATION info{};
@@ -3621,97 +3603,35 @@ std::vector<RipStringReference> scanModuleForRipStringReferences(
 
                 if (ReadProcessMemory(process, reinterpret_cast<LPCVOID>(readAddress),
                                       buffer.data(), request, &received) && received >= 6) {
-                    const size_t available = static_cast<size_t>(received);
-                    for (size_t i = 0; i < primary && i + 6 <= available &&
-                         results.size() < maxResults; ++i) {
-                        size_t opcodePos = i;
-                        if (buffer[opcodePos] == 0x67) // address-size override: not RIP-relative
-                            continue;
+                    const QByteArray window(
+                        reinterpret_cast<const char*>(buffer.data()),
+                        static_cast<qsizetype>(received));
+                    const auto decodedReferences = findX64RipRelativeReferences(
+                        window, readAddress, labelsByAddress, maxResults - results.size());
 
-                        if (buffer[opcodePos] >= 0x40 && buffer[opcodePos] <= 0x4F)
-                            ++opcodePos; // optional REX prefix
-                        if (opcodePos >= available)
+                    for (const X64RipReference& reference : decodedReferences) {
+                        if (reference.instructionAddress < readAddress ||
+                            reference.instructionAddress - readAddress >= primary)
                             continue;
-
-                        size_t opcodeLength = 1;
-                        uint8_t opcode = buffer[opcodePos];
-                        bool twoByteOpcode = false;
-                        if (opcode == 0x0F) {
-                            if (opcodePos + 1 >= available)
-                                continue;
-                            opcode = buffer[opcodePos + 1];
-                            opcodeLength = 2;
-                            twoByteOpcode = true;
-                            if (!isSupportedTwoByteOpcode(opcode))
-                                continue;
-                        } else if (!isSupportedOneByteOpcode(opcode)) {
-                            continue;
-                        }
-
-                        const size_t modrmPos = opcodePos + opcodeLength;
-                        if (modrmPos >= available)
-                            continue;
-                        const uint8_t modrm = buffer[modrmPos];
-                        if ((modrm & 0xC7) != 0x05) // mod=00, r/m=101
-                            continue;
-
-                        const size_t displacementPos = modrmPos + 1;
-                        size_t instructionLength = displacementPos + sizeof(int32_t) - i;
-                        if (!twoByteOpcode && opcode == 0xC7)
-                            instructionLength += 4;
-                        else if ((!twoByteOpcode && opcode == 0xC6) ||
-                                 (twoByteOpcode && opcode == 0xBA))
-                            instructionLength += 1;
-
-                        if (instructionLength < 6 ||
-                            instructionLength > 16 ||
-                            i + instructionLength > available)
-                            continue;
-
-                        int32_t displacement = 0;
-                        memcpy(&displacement, buffer.data() + displacementPos,
-                               sizeof(displacement));
-                        const uintptr_t instructionVa = readAddress + i;
-                        if (instructionVa > (std::numeric_limits<uintptr_t>::max)() -
-                                             instructionLength)
-                            continue;
-                        const uintptr_t nextInstruction = instructionVa + instructionLength;
-                        uintptr_t target = 0;
-                        if (displacement >= 0) {
-                            const uintptr_t positive = static_cast<uintptr_t>(displacement);
-                            if (nextInstruction > (std::numeric_limits<uintptr_t>::max)() -
-                                                   positive)
-                                continue;
-                            target = nextInstruction + positive;
-                        } else {
-                            const uintptr_t negative =
-                                static_cast<uintptr_t>(-static_cast<int64_t>(displacement));
-                            if (nextInstruction < negative)
-                                continue;
-                            target = nextInstruction - negative;
-                        }
-
-                        const auto label = labelsByAddress.constFind(target);
+                        const auto label = labelsByAddress.constFind(reference.targetAddress);
                         if (label == labelsByAddress.constEnd())
                             continue;
-
-                        QByteArray instructionBytes(
-                            reinterpret_cast<const char*>(buffer.data() + i),
-                            static_cast<qsizetype>(instructionLength));
-                        const uintptr_t instructionEnd = instructionVa + instructionLength;
-                        const bool duplicatePrefixView = std::any_of(
+                        const bool duplicate = std::any_of(
                             results.cbegin(), results.cend(),
                             [&](const RipStringReference& existing) {
-                                const uintptr_t existingEnd =
-                                    existing.instructionVa + static_cast<uintptr_t>(existing.instructionBytes.size());
-                                return existing.targetVa == target &&
-                                       existing.instructionVa < instructionVa &&
-                                       existingEnd == instructionEnd;
+                                return existing.instructionVa == reference.instructionAddress &&
+                                       existing.targetVa == reference.targetAddress;
                             });
-                        if (!duplicatePrefixView) {
-                            results.push_back({label.value(), instructionVa, target,
-                                               std::move(instructionBytes)});
-                        }
+                        if (duplicate)
+                            continue;
+                        results.push_back({
+                            label.value(),
+                            reference.instructionAddress,
+                            reference.targetAddress,
+                            reference.bytes
+                        });
+                        if (results.size() >= maxResults)
+                            break;
                     }
                 }
                 offset += primary;
@@ -6751,7 +6671,7 @@ private:
         QApplication::processEvents();
         const auto stringHits = scanModuleForAsciiStrings(pid, module, names, 32);
         const auto references = scanModuleForRipStringReferences(
-            pid, module, stringHits, 512);
+            pid, module, stringHits, 4096);
         QMap<uintptr_t, QString> knownStringLabels;
         for (auto it = stringHits.constBegin(); it != stringHits.constEnd(); ++it) {
             for (const uintptr_t address : it.value())
@@ -7118,6 +7038,42 @@ private:
         }
 
         lines << QStringLiteral("");
+        lines << QStringLiteral("");
+        lines << QStringLiteral("METODO DE REFERENCIAS RIP-RELATIVAS:");
+        lines << QStringLiteral("Capstone x64 percorreu paginas executaveis legiveis do modulo principal, com blocos de 1 MiB e sobreposicao de 15 bytes.");
+        lines << QStringLiteral("A decodificacao tenta ressincronizar byte a byte quando encontra dados/alinhamento nao decodificavel. Cada ocorrencia e um operando RIP-relative que aponta exatamente para uma string encontrada; nao prova, isoladamente, leitura do valor do DVAR nem chamada de funcao.");
+        lines << QStringLiteral("Limite global de referencias emitidas: 4096. Se o limite for atingido, a lista pode estar truncada.");
+
+        lines << QStringLiteral("");
+        lines << QStringLiteral("DVARs DE NAT / MIGRACAO SEM XREF RIP DIRETO:");
+        const QStringList migrationDvars = {
+            QStringLiteral("requireOpenNat"),
+            QStringLiteral("partymigrate_pingtest_retry"),
+            QStringLiteral("partymigrate_pingtest_timeout"),
+            QStringLiteral("partymigrate_selectiontime"),
+            QStringLiteral("partymigrate_cpuBonusThreshold"),
+            QStringLiteral("partymigrate_cpuBonusPing"),
+            QStringLiteral("partymigrate_broadcast_interval"),
+            QStringLiteral("partymigrate_timeout"),
+            QStringLiteral("partymigrate_timeoutmax")
+        };
+        for (const QString& dvarName : migrationDvars) {
+            const bool hasString = !stringHits.value(dvarName).isEmpty();
+            const bool hasDirectReference = std::any_of(
+                references.cbegin(), references.cend(),
+                [&](const RipStringReference& reference) {
+                    return reference.label == dvarName;
+                });
+            if (hasString && !hasDirectReference) {
+                lines << QStringLiteral("%1: string presente, nenhum operando RIP-relative direto encontrado no codigo executavel varrido.")
+                             .arg(dvarName);
+            } else if (!hasString) {
+                lines << QStringLiteral("%1: string nao encontrada nesta build.")
+                             .arg(dvarName);
+            }
+        }
+        lines << QStringLiteral("IMPORTANTE: ausencia de XREF RIP direto nao exclui tabelas de ponteiros em .rdata/.data, lookup por hash, acesso indireto ou construcao dinamica do nome; esses caminhos exigem uma etapa propria.");
+
         lines << QStringLiteral("FUNCOES .pdata QUE CONTEM REFERENCIAS RIP AOS NOMES/DVARS:");
         lines << QStringLiteral("Funcoes com faixa .pdata unica: %1 | referencias sem faixa unica: %2")
                      .arg(ownerRanges.size()).arg(referencesWithoutUniqueOwner);
@@ -7441,7 +7397,7 @@ private:
 
         lines << QStringLiteral("");
         lines << QStringLiteral("INTERPRETACAO:");
-        lines << QStringLiteral("- Cada linha e um candidato de referencia RIP-relative cujo destino coincide exatamente com uma string encontrada.");
+        lines << QStringLiteral("- Cada linha e um candidato Capstone x64 de operando RIP-relative cujo destino coincide exatamente com uma string encontrada; referencias via tabela/ponteiro indireto sao triadas separadamente.");
         lines << QStringLiteral("- As assinaturas PartyHost_Frame e Dvar_FindVar foram encontradas em uma referencia comunitaria de IW4 multiplayer x64; uma ocorrencia unica e necessaria, mas ainda nao prova identidade de build nem ABI.");
         lines << QStringLiteral("- Se uma assinatura aparecer zero vezes, ela pode pertencer a outra revisao; se aparecer mais de uma vez, permanece ambigua e nao deve ser usada como endereco.");
         lines << QStringLiteral("- A tabela PE .pdata/RUNTIME_FUNCTION delimita faixas de funcoes; o cabecalho UNWIND_INFO e checado quanto a limites e coerencia estrutural basica.");

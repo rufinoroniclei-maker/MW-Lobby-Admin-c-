@@ -252,6 +252,7 @@ std::vector<X64RipReference> findX64RipRelativeReferences(
             reference.instructionAddress =
                 static_cast<uintptr_t>(instruction->address);
             reference.targetAddress = target;
+            reference.bytes = QByteArray(reinterpret_cast<const char*>(instruction->bytes), instruction->size);
             reference.instruction = QStringLiteral("%1  %2  %3 %4")
                 .arg(formatAddress(reference.instructionAddress))
                 .arg(hexBytes(instruction->bytes, instruction->size))
@@ -374,6 +375,7 @@ bool runCapstoneX64SelfTests(QString* failure) {
     if (references.size() != 1 ||
         references.front().instructionAddress != leaBase ||
         references.front().targetAddress != ripTarget ||
+        references.front().bytes != ripLea ||
         !references.front().instruction.contains(QStringLiteral("lea"))) {
         return fail(QStringLiteral("RIP-relative reference scan regression"));
     }
