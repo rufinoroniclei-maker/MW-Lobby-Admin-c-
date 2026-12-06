@@ -4743,8 +4743,7 @@ private:
         if (iw4xPatternButton_) {
             const bool restorationPending = iw4xPatternProcessId_ != 0;
             iw4xPatternButton_->setEnabled(iw4xModuleLoaded || restorationPending);
-            if (!iw4xModuleLoaded && !thisProfilePid && iw4xPatternStatus_ &&
-                iw4xPatternProcessId_ == 0) {
+            if (!iw4xModuleLoaded && !restorationPending && iw4xPatternStatus_) {
                 iw4xPatternStatus_->setText(QStringLiteral(
                     "Aguardando iw4x.dll carregada no processo MW2 x64."));
             }
