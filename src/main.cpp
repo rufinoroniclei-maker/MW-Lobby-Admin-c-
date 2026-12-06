@@ -3963,8 +3963,8 @@ bool writeRemoteBytes(HANDLE process, uintptr_t address, const QByteArray& bytes
     return true;
 }
 
-bool verifyMw2SteamPreferredImageBase(DWORD pid, const MainModuleInfo& module,
-                                 QString* error) {
+bool verifyMw2SteamLoadedImageHeaders(DWORD pid, const MainModuleInfo& module,
+                                      QString* error) {
     QByteArray dosBytes;
     if (!readProcessBytes(pid, module.base, sizeof(IMAGE_DOS_HEADER), &dosBytes)) {
         if (error) *error = QStringLiteral("Cabecalho DOS da imagem principal nao legivel.");
@@ -3986,13 +3986,24 @@ bool verifyMw2SteamPreferredImageBase(DWORD pid, const MainModuleInfo& module,
     }
     IMAGE_NT_HEADERS64 nt{};
     memcpy(&nt, ntBytes.constData(), sizeof(nt));
+
+    // O arquivo em disco e validado pelo SHA-256 exato antes desta rotina.
+    // No processo em execucao, o carregador do Windows pode refletir a base
+    // efetiva no campo ImageBase do cabecalho mapeado. Portanto, compare com
+    // MODULEINFO.lpBaseOfDll, nao com a ImageBase preferida do arquivo.
+    const auto loadedImageBase = static_cast<std::uint64_t>(module.base);
     if (nt.Signature != IMAGE_NT_SIGNATURE ||
         nt.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
         nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
-        nt.OptionalHeader.ImageBase != mw2steamprofile::kPreferredImageBase ||
+        nt.OptionalHeader.ImageBase != loadedImageBase ||
         nt.OptionalHeader.SizeOfImage != module.imageSize) {
         if (error) *error = QStringLiteral(
-            "O PE nao corresponde ao perfil x64: imagem-base preferida/tamanho/arquitetura diferentes.");
+            "Cabecalho PE em memoria inconsistente: base no PE=0x%1, "
+            "base carregada=0x%2, SizeOfImage PE=0x%3, modulo=0x%4.")
+            .arg(static_cast<qulonglong>(nt.OptionalHeader.ImageBase), 0, 16)
+            .arg(static_cast<qulonglong>(loadedImageBase), 0, 16)
+            .arg(nt.OptionalHeader.SizeOfImage, 0, 16)
+            .arg(static_cast<qulonglong>(module.imageSize), 0, 16);
         return false;
     }
     return true;
@@ -4084,7 +4095,7 @@ bool applyMw2SteamNatMigrationPattern(
 
     MainModuleInfo module;
     if (!getMainModuleInfo(pid, &module) ||
-        !verifyMw2SteamPreferredImageBase(pid, module, error)) {
+        !verifyMw2SteamLoadedImageHeaders(pid, module, error)) {
         if (error && error->isEmpty())
             *error = QStringLiteral("Nao foi possivel validar a imagem principal x64.");
         return false;
