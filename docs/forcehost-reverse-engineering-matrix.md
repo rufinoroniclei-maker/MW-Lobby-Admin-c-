@@ -415,3 +415,22 @@ As duas ferramentas não fornecem ainda uma implementação x64 pronta:
 ### 17.4 Próxima verificação técnica
 
 A investigação deve agora comparar, sem escrita, a sequência de matchmaking do Steam x64 com os quatro DVARs usados por MW2 Lobby Tools e rastrear o destino de dados correspondente ao ponteiro x86 da primeira ferramenta. O scanner deve registrar valores e referências apenas por leitura; qualquer teste de alteração exige um perfil x64 validado, cópia/restauração comprovada do valor original e confirmação independente do cabeçalho Partystate. Até lá, o gate de runtime permanece fechado.
+
+
+### 17.5 Cruzamento com o relatório Steam x64 já coletado
+
+O relatório `main/relatorios.txt` do executável Steam x64 permite separar quais partes da receita Win32 ainda têm correspondência no alvo:
+
+| Controle usado pela referência Win32 | Evidência no Steam x64 | Interpretação atual |
+|---|---|---|
+| `party_hostmigration` | A string aparece uma vez (RVA `+0x659A62B`), mas o passe de XREFs não encontrou referência direta/indireta; não foi inferido slot DVAR. | Não tratar como DVAR editável nem aplicar o comando x86. |
+| `party_connectTimeout` | String presente, referência RIP direta e slot DVAR inferido em RVA `+0xE58538`. | Existe no alvo x64; seu efeito exato na eleição ainda não foi demonstrado. |
+| `party_minplayers` | String presente, referências RIP e slot DVAR inferido em RVA `+0xE58488`; consumidor em `+0x10EBBD` compara o valor atual com a contagem de jogadores. | Atua em lógica de busca/partida; não é, isoladamente, prova de seleção de host. |
+| `requireOpenNat` | Duas strings, referência RIP e inicializador em `+0x292600`; a chamada de registro em `+0x2928B5` recebe `DL=1` antes de chamar `+0x274840`. | DVAR booleano registrado com default `true` nesta build. A semântica operacional e o sentido desejado para Force Host ainda exigem validação. |
+| `party_host` | Nome não encontrado no inventário de strings/DVARs do alvo. | Não existe evidência para tentar definir esse nome no executável Steam x64. |
+
+O mesmo relatório registra que referências de terceiros divergem sobre `requireOpenNat`: MW2 Lobby Tools usa `true` ao ativar sua opção, enquanto outra referência pública Scoudcorp/Ultimate descreve `false`. Logo, não escolher um valor com base apenas em uma receita comunitária.
+
+A rotina `+0x292600` inicializa vários controles relacionados a `xblive_privatematch`, `xblive_hostingprivateparty` e `requireOpenNat`; isso é evidência de configuração de privacidade/NAT da party. Ainda não é evidência de que essa rotina execute a eleição inicial do host.
+
+**Resultado do cruzamento:** três controles Win32 têm correspondência nominal no Steam x64 (`party_connectTimeout`, `party_minplayers`, `requireOpenNat`); `party_hostmigration` não foi confirmado como DVAR ativo e `party_host` não foi encontrado. A trilha mais promissora agora é seguir os consumidores x64 desses três slots e determinar em que fase do matchmaking cada um é lido, sem fazer alterações.
