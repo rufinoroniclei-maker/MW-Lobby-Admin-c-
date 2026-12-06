@@ -65,5 +65,10 @@ bool runCapstoneX64SelfTests(QString* failure);
 // These predicates are pure decoding helpers and never access process memory.
 bool x64IsShortConditionalJumpAt(
     const QByteArray& functionCode, uintptr_t functionBase, uintptr_t instructionAddress);
+// Verifies a 6-byte near Jcc and an exact patch to its first rel32 byte.
+bool x64IsNearConditionalJumpRel32LowByteAt(
+    const QByteArray& functionCode, uintptr_t functionBase,
+    uintptr_t instructionAddress, uintptr_t patchAddress,
+    const QByteArray& expectedInstructionBytes);
 bool x64IsDirectRelativeCall5At(
     const QByteArray& functionCode, uintptr_t functionBase, uintptr_t instructionAddress);
