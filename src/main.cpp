@@ -3779,7 +3779,7 @@ QStringList buildIw4xDediResearchGuide() {
         QStringLiteral("Encontrar uma string comprova somente que os bytes do nome existem no modulo. Nao comprova que seja um DVAR ativo, que aceite comando, que seja gravavel ou que altere a eleicao do host. Ausencia tambem nao prova inexistencia: nomes podem ser removidos, hashados ou montados dinamicamente."),
         QStringLiteral(""),
         QStringLiteral("6. Protecoes mantidas"),
-        QStringLiteral("O Force Host Steam x64 e um recurso separado deste guia: exige SHA-256 exato do iw4mp.exe, assinaturas unicas em funcoes executaveis e validacao .pdata antes de carregar o bridge. O guia IW4x permanece somente leitura e nao aplica configuracoes. Builds diferentes sao recusadas."),
+        QStringLiteral("O Force Host Steam x64 e um recurso separado deste guia: exige SHA-256 exato do iw4mp.exe, assinaturas unicas em funcoes executaveis e validacao .pdata antes de carregar o bridge. Este guia IW4x nao escreve na memoria, permanece somente leitura e nao aplica configuracoes. Builds diferentes sao recusadas."),
         QStringLiteral(""),
         QStringLiteral("Fontes de referencia:"),
         QStringLiteral("IW4x Party.cpp: https://github.com/iw4x/iw4x-client/blob/main/src/Components/Modules/Party.cpp"),
