@@ -1,0 +1,181 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+namespace mw2fh {
+
+inline constexpr char kTargetExeSha256[] =
+    "926f8a47959f2b24420898d07f599883e0866050d42d5289f94eef546a4a3492";
+
+inline constexpr char kPartyHostFramePattern[] =
+    "44 89 44 24 ? 89 54 24 ? 57";
+inline constexpr char kDvarFindVarPattern[] =
+    "48 89 5C 24 ? 57 48 83 EC 20 48 89 6C 24";
+inline constexpr char kDvarRegisterBoolPattern[] =
+    "48 89 5C 24 ? 48 89 6C 24 ? 48 89 74 24 ? 57 "
+    "48 83 EC 70 8B 05 ? ? ? ? 48 8B F9 B9 20 00 00 00";
+inline constexpr char kSvsClientCountPattern[] =
+    "48 89 5C 24 ? 57 48 83 EC 20 8B 05 ? ? ? ? "
+    "48 8D 1D ? ? ? ? 33 FF 85 C0 7E ? 0F 1F 00 "
+    "83 3B 01 7E ? 48 8B CB E8 ? ? ? ? 8B 05";
+
+enum Status : std::uint32_t {
+    StatusInitialized       = 1u << 0,
+    StatusHookInstalled     = 1u << 1,
+    StatusRequestedEnabled  = 1u << 2,
+    StatusSettingsApplied   = 1u << 3,
+    StatusHostStateKnown    = 1u << 4,
+    StatusWeAreHost         = 1u << 5,
+    StatusFailed            = 1u << 31
+};
+
+enum Error : std::uint32_t {
+    ErrorNone = 0,
+    ErrorInvalidImage = 1,
+    ErrorPartyHostSignature = 2,
+    ErrorDvarFindSignature = 3,
+    ErrorDvarRegisterSignature = 4,
+    ErrorMinHookInitialize = 5,
+    ErrorMinHookCreate = 6,
+    ErrorMinHookEnable = 7,
+    ErrorMissingDvar = 8,
+    ErrorInvalidDvarType = 9,
+    ErrorInvalidSession = 10,
+    ErrorInvalidMaxPlayers = 11,
+    ErrorMemoryRange = 12
+};
+
+enum DvarType : std::uint8_t {
+    DvarTypeBool = 0,
+    DvarTypeFloat = 1,
+    DvarTypeVec2 = 2,
+    DvarTypeVec3 = 3,
+    DvarTypeVec4 = 4,
+    DvarTypeInt = 5,
+    DvarTypeEnum = 6,
+    DvarTypeString = 7
+};
+
+union DvarValue {
+    bool enabled;
+    std::int32_t integer;
+    std::uint32_t unsignedInt;
+    float value;
+    float vector[4];
+    const char* string;
+    unsigned char color[4];
+};
+
+struct DvarEnumLimit {
+    std::int32_t stringCount;
+    const char** strings;
+};
+
+struct DvarIntLimit {
+    std::int32_t min;
+    std::int32_t max;
+};
+
+struct DvarFloatLimit {
+    float min;
+    float max;
+};
+
+union DvarLimits {
+    DvarEnumLimit enumeration;
+    DvarIntLimit integer;
+    DvarFloatLimit value;
+    DvarFloatLimit vector;
+};
+
+struct Dvar {
+    const char* name;
+    std::uint32_t flags;
+    DvarType type;
+    bool modified;
+    std::uint16_t unknown0E;
+    DvarValue current;
+    DvarValue latched;
+    DvarValue reset;
+    DvarLimits domain;
+    bool (*domainFunction)(Dvar*, DvarValue);
+    Dvar* hashNext;
+};
+
+struct XnKeyId { char bytes[8]; };
+struct XnAddress {
+    std::uint32_t internalAddress;
+    std::uint32_t onlineAddress;
+    std::uint16_t onlinePort;
+    char ethernetAddress[6];
+    char onlineBytes[20];
+};
+struct XnKey { char bytes[16]; };
+struct XSessionInfo {
+    XnKeyId sessionId;
+    XnAddress hostAddress;
+    XnKey exchangeKey;
+};
+
+struct IwNetServerInfoAboutPlayer {
+    bool active;
+    std::int64_t uid;
+    char skill;
+    char teamIndex;
+    std::int32_t mapPackFlags;
+};
+
+struct IwNetSessionStatus {
+    std::int32_t status;
+    std::int32_t sessionId;
+    std::int32_t lastHeartbeatSent;
+    bool needsUpdate;
+    bool updatingPlayers;
+    std::int32_t newPlayerCount;
+    IwNetServerInfoAboutPlayer pendingPlayers[18];
+};
+
+struct SessionStaticData {
+    const char* sessionName;
+    bool registerUsersWithVoice;
+};
+
+struct SessionDynamicData {
+    bool sessionHandle;
+    IwNetSessionStatus serverStatus;
+    XSessionInfo sessionInfo;
+    bool keysGenerated;
+    bool sessionStartCalled;
+    std::uint64_t sessionNonce;
+    std::int32_t privateSlots;
+    std::int32_t publicSlots;
+};
+
+struct SessionData {
+    SessionStaticData staticData;
+    SessionDynamicData dyn;
+};
+
+struct PartyDataPrefix {
+    SessionData* session;
+};
+
+static_assert(sizeof(void*) == 8, "Force Host runtime is x64-only");
+static_assert(sizeof(DvarValue) == 0x10, "Unexpected retail DvarValue size");
+static_assert(sizeof(DvarLimits) == 0x10, "Unexpected retail DvarLimits size");
+static_assert(offsetof(Dvar, current) == 0x10, "Unexpected retail dvar_t current offset");
+static_assert(sizeof(Dvar) == 0x60, "Unexpected retail dvar_t size");
+static_assert(sizeof(XnAddress) == 0x24, "Unexpected retail XNADDR size");
+static_assert(sizeof(XSessionInfo) == 0x3C, "Unexpected retail XSESSION_INFO size");
+static_assert(sizeof(IwNetServerInfoAboutPlayer) == 0x18,
+              "Unexpected retail IWNetServerInfoAboutPlayer size");
+static_assert(sizeof(IwNetSessionStatus) == 0x1C8,
+              "Unexpected retail IWNetSessionStatus size");
+static_assert(offsetof(SessionDynamicData, publicSlots) == 0x21C,
+              "Unexpected retail SessionDynamicData::publicSlots offset");
+static_assert(offsetof(SessionData, dyn) +
+              offsetof(SessionDynamicData, publicSlots) == 0x22C,
+              "Unexpected retail SessionData::dyn.publicSlots offset");
+
+} // namespace mw2fh
