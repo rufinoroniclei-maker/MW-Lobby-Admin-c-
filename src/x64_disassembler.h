@@ -7,6 +7,13 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
+
+struct X64RipReference {
+    uintptr_t instructionAddress = 0;
+    uintptr_t targetAddress = 0;
+    QString instruction;
+};
 
 struct X64DisassemblySummary {
     bool available = false;
@@ -28,6 +35,12 @@ X64DisassemblySummary disassembleX64ReadOnly(
     uintptr_t baseAddress,
     const QMap<uintptr_t, QString>& knownTargets = {},
     size_t maxOutputLines = 160);
+
+std::vector<X64RipReference> findX64RipRelativeReferences(
+    const QByteArray& code,
+    uintptr_t baseAddress,
+    const QMap<uintptr_t, QString>& targetLabels,
+    size_t maxReferences = 2048);
 
 bool runCapstoneX64SelfTests(QString* failure);
 
