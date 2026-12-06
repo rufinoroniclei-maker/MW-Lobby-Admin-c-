@@ -7780,6 +7780,64 @@ private:
                 }
                 lines << QStringLiteral("Referencias a strings/DVARs pesquisados dentro da funcao=%1").arg(ownedStringRefs);
             }
+
+            // Follow the two session-capacity data targets discovered in the
+            // previous report. Scan executable pages only, resolve each RIP
+            // operand to its owning .pdata range, and query the target page.
+            // This remains bounded read-only triage; no pointer chain is read.
+            lines << QStringLiteral("");
+            lines << QStringLiteral("XREFS RIP-RELATIVAS PARA OS GLOBAIS DE CAPACIDADE DA SESSAO:");
+            QMap<uintptr_t, QString> sessionGlobalTargets;
+            if (module.base <= (std::numeric_limits<uintptr_t>::max)() - 0x94DAAB0)
+                sessionGlobalTargets.insert(module.base + 0x94DAAB0,
+                    QStringLiteral("GLOBAL_EMBUTIDO_94DAAB0 (campos observados +0x228/+0x22C)"));
+            if (module.base <= (std::numeric_limits<uintptr_t>::max)() - 0x94D8620)
+                sessionGlobalTargets.insert(module.base + 0x94D8620,
+                    QStringLiteral("SLOT_GLOBAL_94D8620 (objeto DVAR/ponteiro a identificar)"));
+            const auto sessionGlobalReferences = scanModuleForRipRelativeTargets(
+                pid, module, sessionGlobalTargets, 64);
+            lines << QStringLiteral("Referencias encontradas: %1 (limite 64; somente paginas executaveis legiveis)")
+                .arg(static_cast<qulonglong>(sessionGlobalReferences.size()));
+            for (const X64RipReference& reference : sessionGlobalReferences) {
+                const QString targetLabel = sessionGlobalTargets.value(reference.targetAddress);
+                const QString instructionRva = reference.instructionAddress >= module.base
+                    ? QStringLiteral("+0x%1").arg(reference.instructionAddress - module.base, 0, 16)
+                    : QStringLiteral("(fora do modulo)");
+                const QString targetRva = reference.targetAddress >= module.base
+                    ? QStringLiteral("+0x%1").arg(reference.targetAddress - module.base, 0, 16)
+                    : QStringLiteral("(fora do modulo)");
+                const X64RuntimeFunctionRange* owner =
+                    findX64RuntimeFunctionRange(runtimeFunctionRanges, reference.instructionAddress);
+                lines << QStringLiteral("  %1 | instrRVA=%2 | alvoRVA=%3 | bytes=%4")
+                    .arg(targetLabel, instructionRva, targetRva,
+                         QString::fromLatin1(reference.bytes.toHex(' ').toUpper()));
+                if (owner) {
+                    const X64UnwindInfoSummary ownerUnwind =
+                        inspectX64UnwindInfo(pid, module, *owner);
+                    lines << QStringLiteral("    .pdata proprietaria=+0x%1..+0x%2 | entrada_exata=%3 | UNWIND valido=%4")
+                        .arg(owner->beginVa - module.base, 0, 16)
+                        .arg(owner->endVa - module.base, 0, 16)
+                        .arg(owner->beginVa == reference.instructionAddress
+                            ? QStringLiteral("sim") : QStringLiteral("nao"))
+                        .arg(ownerUnwind.structurallyValid
+                            ? QStringLiteral("sim") : QStringLiteral("nao"));
+                } else {
+                    lines << QStringLiteral("    SEM FAIXA .pdata proprietaria unica");
+                }
+                MEMORY_BASIC_INFORMATION targetInfo{};
+                if (queryRemoteRange(pid, reference.targetAddress, sizeof(uintptr_t),
+                                     false, &targetInfo)) {
+                    const DWORD protection = targetInfo.Protect & 0xFF;
+                    lines << QStringLiteral("    pagina: state=0x%1 | protect=0x%2 | type=0x%3 | regionBase=0x%4 | regionSize=0x%5")
+                        .arg(targetInfo.State, 0, 16)
+                        .arg(protection, 0, 16)
+                        .arg(targetInfo.Type, 0, 16)
+                        .arg(reinterpret_cast<uintptr_t>(targetInfo.BaseAddress), 0, 16)
+                        .arg(static_cast<qulonglong>(targetInfo.RegionSize), 0, 16);
+                } else {
+                    lines << QStringLiteral("    pagina do alvo nao validada para leitura");
+                }
+            }
         }
 
         lines << QStringLiteral("");
