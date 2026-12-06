@@ -3,49 +3,25 @@
 
 Aplicativo Windows em C++/Qt para observar tráfego UDP de lobbies MW2, decodificar membros de `partystate`, identificar endpoints, marcar o host anunciado pelo pacote e exportar CSV.
 
+
 ## Estado atual do Force Host (2026-12-06)
 
-**Bridge Force Host x64 implementado na branch de desenvolvimento.** A interface usa uma DLL separada, `mw2_forcehost_x64.dll`, e só tenta carregá-la no processo `iw4mp.exe` quando a arquitetura é x64 e o SHA-256 do executável corresponde exatamente a:
+**Force Host para o MW2 Steam x64 permanece BLOQUEADO.** O executavel-alvo perfilado e o `iw4mp.exe` original da Steam, com SHA-256:
 
 ```
 926f8a47959f2b24420898d07f599883e0866050d42d5289f94eef546a4a3492
 ```
 
-Dentro do processo, o bridge exige uma ocorrência única das assinaturas de `PartyHost_Frame`, `Dvar_GetVariantString`, `Dvar_SetFromStringByName` e `Dvar_RegisterBool`, cada uma validada como início de função no diretório PE `.pdata`. O bridge instala um detour em `PartyHost_Frame`, registra o DVAR `force_host` e aplica a política de sala da referência retail x64:
+O gate `kSteamX64ForceHostRuntimeValidated` permanece `false` no perfil e a interface interrompe a ativacao antes de carregar a DLL. A propria DLL tambem recusa instalar o hook enquanto esse gate estiver fechado. Portanto, a presenca do codigo experimental do bridge nao significa que o Force Host esteja funcionando ou que altere o jogo.
 
-- `publicSlots = party_maxplayers`
-- `party_connectTimeout = 0`
-- `party_matchedPlayerCount = party_maxplayers`
-- `party_searchPauseTime = 2147483647`
-- `party_maxTeamDiff = 18`
+A validacao ainda precisa demonstrar, para esse hash exato: (1) semantica e ABI de `PartyHost_Frame`; (2) ABI real dos acessores DVAR; (3) layout e offsets de `PartyData` / `SessionData`; e (4) o caminho de eleicao inicial do host. Uma assinatura unica e uma entrada em `.pdata` nao comprovam, isoladamente, a semantica da funcao.
 
-Os valores originais dos quatro DVARs e de `publicSlots` são capturados antes da alteração e restaurados ao desativar o Force Host. A interface só afirma que este computador é o host quando a referência interna `g_svsClientCount > 0` está resolvida; instalar o hook ou aplicar os parâmetros não é tratado como prova de eleição do host.
+**Perfil NAT / migracao tambem desativado.** O botao de aplicacao permanece desabilitado. Enderecos ou bytes de patch vistos em fontes IW4x/x86 ou em diagnosticos anteriores nao sao tratados como validos para esta build Steam x64. O perfil nao deve ser ativado ate que cada local e instrucao seja confirmada no executavel exato.
 
-**Proteções:** o scanner RIP-relative continua somente leitura; ele não é usado como endereço de escrita. Builds com hash diferente, assinaturas ausentes/duplicadas ou funções que não passam na validação `.pdata` são recusadas. O projeto compila o bridge como DLL x64 separada, ligada estaticamente à versão MinHook fixada no CMake.
+**Scanner atual: somente leitura.** A analise usa identidade do executavel, secoes PE, strings, referencias RIP-relative, Capstone e faixas `.pdata`. O novo rastreamento tenta associar o registro de um DVAR ao slot global que recebe o retorno da chamada e, depois, localiza referencias de codigo a esse slot. Esses resultados sao pistas de fluxo de dados; nao provam sozinhos que o DVAR participa da eleicao do host. O relatorio completo pode ser salvo em arquivo `.txt`.
 
-**Validação pendente:** a compilação Windows e os self-tests desta revisão estão em execução no GitHub Actions. A confirmação final do resultado de matchmaking ainda exige teste numa sala privada do MW2; o CI não simula o serviço online.
+Nao use esta branch como uma versao de Force Host funcional. O objetivo atual e fechar as lacunas de engenharia reversa sem aplicar configuracoes ou alterar a memoria do jogo.
 
-## Perfil MW2 Steam x64 — NAT aberto e migração neutralizada
-
-O perfil atua **diretamente na memória do processo original `iw4mp.exe` da Steam**, sem `iw4x.exe`, `iw4x.dll` ou launcher. Ele segue o padrão de NAT/migração documentado em `Party.cpp` do IW4x, mas só tenta aplicá-lo à cópia Steam x64 com este SHA-256 exato:
-
-```
-926f8a47959f2b24420898d07f599883e0866050d42d5289f94eef546a4a3492
-```
-
-As operações de referência são:
-
-- Ajustar o estado NAT do jogo para `1` em `0x140426830`.
-- Alterar o branch em `0x14010EC66` para `JMP curto` (`EB`).
-- Neutralizar a chamada de cinco bytes em `0x140109A69` (`PartyMigrate_Frame`).
-- Alterar o branch em `0x14010688D` para `JMP curto` (`EB`).
-
-Antes de escrever, o aplicativo confirma o processo `iw4mp.exe`, arquitetura x64 e SHA-256 exato; depois valida PE x64, base preferida `0x140000000`, regiões da imagem principal, faixas `.pdata`, `UNWIND_INFO` e os tipos de instrução pre-patch esperados. Se qualquer validação falhar, o perfil recusa a escrita. Não é necessário carregar `iw4x.dll`.
-
-As alterações são feitas **somente na memória do processo em execução**; o arquivo `iw4mp.exe` no disco não é sobrescrito e a verificação de integridade da Steam permanece intacta. Os bytes originais ficam guardados e só são restaurados quando a memória ainda contém exatamente o patch feito pelo aplicativo; alterações externas são preservadas.
-
-**Limitação:** o perfil aplica o estado NAT do jogo e neutraliza os três pontos de migração deste padrão, mas não garante que o matchmaking escolha este computador como host inicial. A validação estrutural protege contra aplicar offsets em uma build diferente; o resultado em jogo ainda precisa de teste numa sala privada.
-> As seções históricas mais abaixo registram diagnósticos anteriores em que o Force Host ainda estava bloqueado. Elas não descrevem o estado atual do código; esta seção é a referência atual.
 
 ## Nicks
 
