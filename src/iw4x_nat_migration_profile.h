@@ -44,4 +44,4 @@ inline constexpr MigrationPatchSite kMigrationPatches[] = {
 inline constexpr std::size_t kMigrationPatchCount =
     sizeof(kMigrationPatches) / sizeof(kMigrationPatches[0]);
 
-} // namespace iw4xprofile
+} // namespace mw2steamprofile
