@@ -217,8 +217,18 @@ std::vector<X64RipReference> findX64RipRelativeReferences(
     size_t remaining = static_cast<size_t>(code.size());
     uint64_t address = static_cast<uint64_t>(baseAddress);
 
-    while (remaining > 0 &&
-           cs_disasm_iter(handle, &cursor, &remaining, &address, instruction)) {
+    while (remaining > 0) {
+        const uint8_t* cursorBefore = cursor;
+        const size_t remainingBefore = remaining;
+        const uint64_t addressBefore = address;
+        if (!cs_disasm_iter(handle, &cursor, &remaining, &address, instruction)) {
+            // A .text section can contain alignment bytes or embedded tables.
+            // Resynchronize one byte later instead of abandoning the full scan.
+            cursor = cursorBefore + 1;
+            remaining = remainingBefore - 1;
+            address = addressBefore + 1;
+            continue;
+        }
         if (!instruction->detail)
             continue;
 
