@@ -27,7 +27,7 @@ Os valores originais dos quatro DVARs e de `publicSlots` são capturados antes d
 
 ## Perfil IW4x x64 — NAT aberto e migração desativada
 
-Inicie pelo `iw4x-launcher.exe` ou diretamente por `iw4x.exe`. O IW4x usa um executável próprio que carrega `iw4x.dll`; abrir apenas `iw4mp.exe` inicia o MW2 Steam original e não ativa o IW4x. O monitor procura `iw4x.exe` e só habilita o perfil quando confirma `iw4x.dll` carregada nesse mesmo PID.
+**Fluxo sem `iw4x-launcher.exe`:** mantenha o MW2 instalado pela Steam. No cliente Steam, use **Games > Add a Non-Steam Game to My Library > Browse** e selecione `iw4x.exe` na pasta do MW2; confirme **Add Selected Programs**. Depois inicie a entrada IW4x pela Biblioteca Steam. O MW Lobby Admin detectará o processo `iw4x.exe` e verificará `iw4x.dll` no mesmo PID. Não use o botão Play da entrada original do MW2 para este perfil: ele inicia `iw4mp.exe`, que é o multiplayer Steam sem IW4x. A entrada não-Steam é apenas um atalho da Biblioteca; não passa a receber atualizações nem prova de propriedade pelo Steam.
 
 O perfil separado de IW4x segue as operações documentadas em `Party.cpp` no commit `c14650687f8f215db422d9d06fc89be2533fab4b`:
 
