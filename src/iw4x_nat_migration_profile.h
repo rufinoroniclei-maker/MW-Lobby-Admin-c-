@@ -16,6 +16,18 @@ inline constexpr std::uint32_t kExpectedSizeOfImage = 0x952C000;
 inline constexpr std::uintptr_t kOpenNatPreferredVa = 0x140426830;
 inline constexpr std::int32_t kOpenNatValue = 1;
 
+// IW4x x64 Network.cpp replaces NET_IsNatPunchReady with:
+// mov al, 1; ret  (B0 01 C3).
+struct FunctionPatchSite {
+    const char* name;
+    std::uintptr_t preferredVa;
+    std::uint8_t replacement[3];
+    std::uint8_t length;
+};
+inline constexpr FunctionPatchSite kNatPunchReadyPatch = {
+    "NET_IsNatPunchReady", 0x1401B2500, {0xB0, 0x01, 0xC3}, 3
+};
+
 enum class OriginalInstruction : std::uint8_t {
     ShortConditionalJump,
     DirectRelativeCall5,
