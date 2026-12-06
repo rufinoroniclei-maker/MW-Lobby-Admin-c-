@@ -459,6 +459,59 @@ bool x64IsShortConditionalJumpAt(
     return x64InstructionAt(functionCode, functionBase, instructionAddress, true, false);
 }
 
+bool x64IsNearConditionalJumpRel32LowByteAt(
+    const QByteArray& functionCode, uintptr_t functionBase,
+    uintptr_t instructionAddress, uintptr_t patchAddress,
+    const QByteArray& expectedInstructionBytes) {
+    if (functionCode.isEmpty() || !functionBase ||
+        expectedInstructionBytes.size() != 6 ||
+        instructionAddress < functionBase ||
+        instructionAddress - functionBase >= static_cast<uintptr_t>(functionCode.size()) ||
+        instructionAddress > (std::numeric_limits<uintptr_t>::max)() - 2 ||
+        patchAddress != instructionAddress + 2)
+        return false;
+
+    csh handle = 0;
+    if (cs_open(CS_ARCH_X86, CS_MODE_64, &handle) != CS_ERR_OK)
+        return false;
+    if (cs_option(handle, CS_OPT_DETAIL, CS_OPT_ON) != CS_ERR_OK) {
+        cs_close(&handle);
+        return false;
+    }
+
+    cs_insn* instructions = nullptr;
+    const size_t count = cs_disasm(
+        handle,
+        reinterpret_cast<const uint8_t*>(functionCode.constData()),
+        static_cast<size_t>(functionCode.size()),
+        static_cast<uint64_t>(functionBase),
+        0,
+        &instructions);
+
+    bool matched = false;
+    for (size_t i = 0; i < count; ++i) {
+        const cs_insn& insn = instructions[i];
+        if (insn.address != instructionAddress)
+            continue;
+
+        const QByteArray actual(
+            reinterpret_cast<const char*>(insn.bytes), static_cast<qsizetype>(insn.size));
+        matched = insn.size == 6 &&
+            insn.bytes[0] == 0x0F &&
+            insn.bytes[1] >= 0x80 && insn.bytes[1] <= 0x8F &&
+            isGroup(handle, insn, CS_GRP_JUMP) &&
+            insn.detail && insn.detail->x86.op_count > 0 &&
+            insn.detail->x86.operands[0].type == X86_OP_IMM &&
+            actual == expectedInstructionBytes;
+        break;
+    }
+
+    if (instructions)
+        cs_free(instructions, count);
+    cs_close(&handle);
+    return matched;
+}
+
 bool x64IsDirectRelativeCall5At(
     const QByteArray& functionCode, uintptr_t functionBase, uintptr_t instructionAddress) {
     return x64InstructionAt(functionCode, functionBase, instructionAddress, false, true);
@@ -541,6 +594,17 @@ bool runCapstoneX64SelfTests(QString* failure) {
         x64IsShortConditionalJumpAt(jcc, 0x300000, 0x300001)) {
         return fail(QStringLiteral("short conditional jump boundary regression"));
     }
+    const QByteArray nearJcc = QByteArray::fromHex("0F84CD000000");
+    if (!x64IsNearConditionalJumpRel32LowByteAt(
+            nearJcc, 0x350000, 0x350000, 0x350002, nearJcc) ||
+        x64IsNearConditionalJumpRel32LowByteAt(
+            nearJcc, 0x350000, 0x350000, 0x350001, nearJcc) ||
+        x64IsNearConditionalJumpRel32LowByteAt(
+            nearJcc, 0x350000, 0x350000, 0x350002,
+            QByteArray::fromHex("0F84CE000000"))) {
+        return fail(QStringLiteral("near Jcc rel32-byte patch boundary/pre-image regression"));
+    }
+
     const QByteArray call5 = QByteArray::fromHex("E801000000");
     if (!x64IsDirectRelativeCall5At(call5, 0x400000, 0x400000) ||
         x64IsDirectRelativeCall5At(call5, 0x400000, 0x400001)) {
