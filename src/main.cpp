@@ -6917,8 +6917,8 @@ private:
         QStringList lines;
         lines << QStringLiteral("MW2 FORCE HOST - REFERENCIAS RIP-RELATIVAS x64");
         lines << QStringLiteral("IDENTIFICACAO DO SCANNER:");
-        lines << QStringLiteral("Versao do scanner: 2.2.0 (Capstone + corpos consumidores DVAR + chamadas)");
-        lines << QStringLiteral("Formato do relatorio: 4");
+        lines << QStringLiteral("Versao do scanner: 2.3.0 (DVAR current + probes de helpers de registro corrigidos)");
+        lines << QStringLiteral("Formato do relatorio: 5");
         lines << QStringLiteral("Commit fonte: %1").arg(QString::fromLatin1(MW2_LOBBY_ADMIN_GIT_COMMIT));
         lines << QStringLiteral("Executavel do scanner: %1").arg(scannerPath.isEmpty()
             ? QStringLiteral("(indisponivel)") : scannerPath);
@@ -7678,9 +7678,10 @@ private:
                 {0x23AAB0, "CALL aninhado 0x23AAB0"},
                 {0x10A740, "Rotina candidata de registro/inicializacao de DVARs"},
                 {0x292600, "Rotina candidata com referencias requireOpenNat/hostingprivateparty"},
-                {0x1B4840, "Helper chamado ao registrar requireOpenNat (assinatura a validar)"},
-                {0x1B4D50, "Helper chamado no registro de DVARs em +0x10A740"},
-                {0x1B50F0, "Helper chamado no registro de DVARs em +0x10A740"}
+                {0x274840, "Alvo direto de registro DVAR booleano chamado em +0x292600"},
+                {0x274D50, "Alvo direto de registro DVAR com parametros chamado em +0x292600"},
+                {0x2750F0, "Helper de registro observado na rotina +0x292600 (chamada a confirmar)"},
+                {0x3168B0, "Alvo de chamada da rotina de registro DVAR +0x10A740"}
             };
             for (const KnownProbe& probe : probes) {
                 lines << QStringLiteral("");
@@ -8019,7 +8020,7 @@ private:
         lines << QStringLiteral("TRIAGEM DE ELEGIBILIDADE NAT / FORCE HOST (REFERENCIA X86, NAO TRANSPLANTADA):");
         lines << QStringLiteral("A referencia publica Scoudcorp/Ultimate x86 ajusta party_connectTimeout=1, bandwidthtest_enable=false, party_autoTeams=true, party_maxTeamDiff=18, requireOpenNat=false, doWeSuckAsHost=false e natType=NAT_OPEN.");
         lines << QStringLiteral("A referencia MW2 Lobby Tools mais antiga usa requireOpenNat=true, portanto as fontes divergem. Nao assumir true/false sem validar a semantica no iw4mp.exe Steam x64.");
-        lines << QStringLiteral("Nesta build, +0x292600 prepara RCX=&requireOpenNat e DL=1 antes de chamar +0x1B4840. Isso sugere registro de um DVAR booleano com default=1, mas permanece HIPOTESE ate a funcao +0x1B4840 e sua convencao de argumentos serem identificadas.");
+        lines << QStringLiteral("Na build examinada, +0x292600 prepara RCX=&requireOpenNat, DL=1 e R8D=0x2000 antes de chamar diretamente +0x274840. O destino +0x274840 e o alvo observado no CALL rel32; a antiga sonda +0x1B4840 nao e esse helper: ela cai no interior da faixa .pdata +0x1B46B4..+0x1B486C e nao e entrada de funcao. A semantica/ABI de +0x274840 ainda precisa ser confirmada pelo corpo completo e pelos chamadores.");
         lines << QStringLiteral("doWeSuckAsHost e natType sao estados internos da referencia x86; seus enderecos/layouts nao foram transportados. O programa apenas procura referencias RIP as strings e decodifica funcoes; nao altera esses estados.");
         lines << QStringLiteral("Os campos natType/doWeSuckAsHost nao precisam existir como strings no binario: a busca textual nao prova nem exclui sua presenca como dados globais.");
         lines << QStringLiteral("A presenca de requireOpenNat, bandwidthtest_enable ou party_autoTeams nao comprova que o valor controla a eleicao, que esteja ativo ou que seja editavel nesta build.");
