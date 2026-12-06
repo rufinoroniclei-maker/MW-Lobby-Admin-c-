@@ -360,6 +360,14 @@ bool runCapstoneX64SelfTests(QString* failure) {
         return fail(QStringLiteral("RIP-relative LEA regression: endereco/rotulo nao foi resolvido"));
     }
 
+    const auto references = findX64RipRelativeReferences(ripLea, leaBase, labels, 8);
+    if (references.size() != 1 ||
+        references.front().instructionAddress != leaBase ||
+        references.front().targetAddress != ripTarget ||
+        !references.front().instruction.contains(QStringLiteral("lea"))) {
+        return fail(QStringLiteral("RIP-relative reference scan regression"));
+    }
+
     const QByteArray jcc = QByteArray::fromHex("7505");
     if (!x64IsShortConditionalJumpAt(jcc, 0x300000, 0x300000) ||
         x64IsShortConditionalJumpAt(jcc, 0x300000, 0x300001)) {
