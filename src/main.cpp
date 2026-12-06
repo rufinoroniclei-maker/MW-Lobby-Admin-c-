@@ -4219,12 +4219,26 @@ bool applyIw4xNatMigrationPattern(
         if (!writeRemoteBytes(process, item.address, item.replacement, &writeError)) {
             bool rollbackOk = true;
             QString rollbackError;
+            std::vector<Iw4xSavedPatch> stillApplied;
+            auto rememberIfChanged = [&](uintptr_t address,
+                                         const QByteArray& original,
+                                         const QString& label) {
+                QByteArray currentBytes;
+                if (readRemoteBytes(process, address,
+                                    static_cast<size_t>(original.size()), &currentBytes) &&
+                    currentBytes != original) {
+                    stillApplied.push_back({address, original, currentBytes, label});
+                }
+            };
+
             QString currentRollbackError;
             if (!writeRemoteBytes(process, item.address, item.original, &currentRollbackError)) {
                 rollbackOk = false;
                 rollbackError += QStringLiteral("%1: rollback do item em andamento falhou (%2); ")
                     .arg(item.label, currentRollbackError);
             }
+            rememberIfChanged(item.address, item.original, item.label);
+
             for (auto it = applied.rbegin(); it != applied.rend(); ++it) {
                 QString oneError;
                 if (!writeRemoteBytes(process, it->address, it->original, &oneError)) {
@@ -4232,14 +4246,24 @@ bool applyIw4xNatMigrationPattern(
                     rollbackError += QStringLiteral("%1: %2; ")
                         .arg(it->label, oneError);
                 }
+                rememberIfChanged(it->address, it->original, it->label);
             }
+
+            *ownedPatches = std::move(stillApplied);
+            if (!ownedPatches->empty())
+                *outModuleBase = module.base;
             CloseHandle(process);
-            if (error) *error = QStringLiteral(
-                "Falha aplicando %1: %2. Rollback automatico: %3%4")
-                .arg(item.label, writeError,
-                     rollbackOk ? QStringLiteral("concluido") : QStringLiteral("FALHOU"),
-                     rollbackError.isEmpty() ? QString() :
-                         QStringLiteral(" | ") + rollbackError);
+            if (error) {
+                *error = QStringLiteral(
+                    "Falha aplicando %1: %2. Rollback automatico: %3%4%5")
+                    .arg(item.label, writeError,
+                         rollbackOk ? QStringLiteral("concluido") : QStringLiteral("FALHOU"),
+                         rollbackError.isEmpty() ? QString() :
+                             QStringLiteral(" | ") + rollbackError,
+                         ownedPatches->empty() ? QString() :
+                             QStringLiteral(" | %1 alteracao(oes) ainda registrada(s) para restauracao.")
+                                 .arg(static_cast<qulonglong>(ownedPatches->size())));
+            }
             return false;
         }
         applied.push_back({item.address, item.original, item.replacement, item.label});
@@ -7520,8 +7544,25 @@ private:
 
         QApplication::restoreOverrideCursor();
         if (!ok) {
-            fail(QStringLiteral(
-                "Perfil IW4x recusado; nenhuma alteracao foi mantida.\\n%1").arg(error));
+            if (!owned.empty() && moduleBase != 0) {
+                iw4xPatternProcessId_ = pid;
+                iw4xPatternModuleBase_ = moduleBase;
+                iw4xOwnedPatches_ = std::move(owned);
+                if (iw4xPatternButton_) {
+                    QSignalBlocker blocker(iw4xPatternButton_);
+                    iw4xPatternButton_->setChecked(true);
+                    iw4xPatternButton_->setText(QStringLiteral("Tentar restaurar alteracoes IW4x"));
+                }
+                const QString reason = QStringLiteral(
+                    "A aplicacao falhou e o rollback automatico foi parcial. As alteracoes restantes estao registradas para restauracao.\\n%1")
+                    .arg(error);
+                if (iw4xPatternStatus_)
+                    iw4xPatternStatus_->setText(reason);
+                QMessageBox::warning(this, QStringLiteral("Perfil IW4x x64"), reason);
+            } else {
+                fail(QStringLiteral(
+                    "Perfil IW4x recusado; nenhuma alteracao foi mantida.\\n%1").arg(error));
+            }
             return;
         }
 
