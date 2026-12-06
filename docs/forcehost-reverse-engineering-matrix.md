@@ -323,8 +323,8 @@ A captura-base anterior (scanner 2.2.0, executável com SHA-256 de referência) 
 - Esse objeto global é obtido por LEA RIP-relative, portanto `+0x94DAAB0` é a base de dados referenciada pelo código, não o antigo slot `g_lobbyData` `+0xE58680`. Não confundir essas duas cadeias.
 - A função `+0x10EBBD` lê `party_minplayers.current` como DWORD em `[DVAR+0x10]`, testa flags booleanas de outros DVARs e chama `+0x1106E0` em um caminho condicional. O destino de branch de `PartyHost_Frame` é `+0x1106D0`, dezesseis bytes antes desse CALL; a proximidade não prova que sejam a mesma função nem o mesmo bloco.
 - A função `+0x114090` opera sobre entradas/valores de candidatos e aplica os parâmetros `partymigrate_cpuBonusThreshold` e `partymigrate_cpuBonusPing` em um cálculo com comparações e ponto flutuante. A classificação mais segura continua sendo lógica de pontuação/seleção de candidato à migração, não eleição inicial do host.
-- A captura 2.2.0 em `main/relatorios.txt` contém somente 20 dos 37 consumidores DVAR. O scanner 2.4.0 mantém a cobertura ampliada para até 40 e adiciona corpos completos de `+0xFC2DF`, `+0xFE232`, `+0x111260`, `+0x1106E0`, além das sondas anteriores.
-- O próximo relatório 2.4.0 deve confirmar as entradas .pdata/UNWIND_INFO dessas funções e expandir os CALLs dos inicializadores para descobrir quem fornece o objeto DVAR consultado em `+0x94D8620`, qual rotina preenche a estrutura e se o objeto em `+0x94DAAB0` é compartilhado com o PartyData recebido por `PartyHost_Frame`.
+- A captura 2.2.0 em `main/relatorios.txt` contém somente 20 dos 37 consumidores DVAR. O scanner 2.4.0 manteve a cobertura ampliada para até 40 e adiciona corpos completos de `+0xFC2DF`, `+0xFE232`, `+0x111260`, `+0x1106E0`, além das sondas anteriores.
+- O relatório 2.4.1 deve confirmar as entradas .pdata/UNWIND_INFO dessas funções e expandir os CALLs dos inicializadores para descobrir quem fornece o objeto DVAR consultado em `+0x94D8620`, qual rotina preenche a estrutura e se o objeto em `+0x94DAAB0` é compartilhado com o PartyData recebido por `PartyHost_Frame`.
 
 ### Estado da hipótese
 
