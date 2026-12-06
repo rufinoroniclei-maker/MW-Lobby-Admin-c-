@@ -4452,6 +4452,7 @@ QString buildMw2SteamNatMigrationReadOnlyScan(DWORD pid) {
     QStringList report;
     report << QStringLiteral("MW2 STEAM x64 - SCAN DE FUNCOES NAT / PARTY / MIGRACAO");
     report << QStringLiteral("MODO: SOMENTE LEITURA - nenhuma memoria sera escrita");
+    report << QStringLiteral("Steam AppID informado: 10190 | BuildID informado: 25374019 | Depot multiplayer: 10184");
     report << QStringLiteral("PID: %1").arg(pid);
 
     const QString executableName = QFileInfo(processImagePath(pid)).fileName();
@@ -4935,10 +4936,10 @@ public:
 
         // Perfil para o executavel original Steam: NAT + neutralizacao de migracao.
         auto* iw4xBox = new QGroupBox(QStringLiteral(
-            "MW2 Steam x64 — NAT aberto + sem migracao (nao garante host inicial)"));
+            "MW2 Steam x64 — Diagnostico NAT / Party / Migracao (somente leitura)"));
         auto* iw4xLayout = new QVBoxLayout(iw4xBox);
         auto* iw4xRow = new QHBoxLayout();
-        steamNatMigrationButton_ = new QPushButton(QStringLiteral("Aplicar padrao MW2 Steam"));
+        steamNatMigrationButton_ = new QPushButton(QStringLiteral("Perfil de escrita bloqueado"));
         steamNatMigrationButton_->setCheckable(true);
         steamNatMigrationButton_->setEnabled(false);
         steamNatMigrationButton_->setMinimumHeight(38);
@@ -4949,9 +4950,9 @@ public:
         iw4xRow->addWidget(steamNatMigrationStatus_, 1);
         iw4xLayout->addLayout(iw4xRow);
         auto* iw4xNote = new QLabel(QStringLiteral(
-            "O perfil altera somente a memoria do processo iw4mp.exe em execucao; nao modifica o arquivo no disco. "
-            "Exige o SHA-256 perfilado e valida PE x64, .pdata, UNWIND_INFO e instrucoes originais antes de escrever. "
-            "Aplica o estado NAT e neutraliza tres pontos de migracao; nao garante a eleicao inicial do host."));
+            "Os enderecos copiados do IW4x nao correspondem as instrucoes desta build Steam. "
+            "A aplicacao de escrita permanece bloqueada. O scanner abaixo apenas le secoes PE, strings, "
+            "referencias e funcoes .pdata; nao altera a memoria nem garante eleicao inicial do host."));
         iw4xNote->setWordWrap(true);
         iw4xLayout->addWidget(iw4xNote);
         auto* natScanRow = new QHBoxLayout();
