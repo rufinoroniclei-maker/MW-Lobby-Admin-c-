@@ -5029,7 +5029,7 @@ private:
         }
 
         report << QStringLiteral("RANKING POR ENDPOINT (ordenado pelo total enviado + recebido):");
-        const int shown = (std::min)(candidates.size(), 20);
+        const int shown = (std::min)(static_cast<int>(candidates.size()), 20);
         for (int i = 0; i < shown; ++i) {
             const TrafficCandidate& candidate = candidates.at(i);
             report << QStringLiteral("[%1] %2 | jogadores=%3 | enviado=%4 bytes / %5 datagramas | recebido=%6 bytes / %7 datagramas | total=%8 bytes")
