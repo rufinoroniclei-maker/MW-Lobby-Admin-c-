@@ -4236,7 +4236,7 @@ bool applyMw2SteamNatMigrationPattern(
         QString label;
     };
     std::vector<PendingPatch> pending;
-    pending.reserve(1 + mw2steamprofile::kMigrationPatchCount);
+    pending.reserve(2 + mw2steamprofile::kMigrationPatchCount);
 
     QString regionError;
     if (!isCommittedRemoteImageRange(process, module.base, natAddress,
@@ -4278,6 +4278,77 @@ bool applyMw2SteamNatMigrationPattern(
     }
 
     std::size_t alreadyApplied = natValue == mw2steamprofile::kOpenNatValue ? 1 : 0;
+
+    // Reproduce IW4x x64 Network.cpp: NET_IsNatPunchReady -> mov al, 1; ret.
+    const auto& natPunchSite = mw2steamprofile::kNatPunchReadyPatch;
+    const uintptr_t natPunchRva =
+        natPunchSite.preferredVa - mw2steamprofile::kPreferredImageBase;
+    if (natPunchRva >= module.imageSize ||
+        natPunchSite.length > module.imageSize - natPunchRva ||
+        module.base > (std::numeric_limits<uintptr_t>::max)() - natPunchRva) {
+        CloseHandle(process);
+        if (error) *error = QStringLiteral("RVA de NET_IsNatPunchReady fora da imagem.");
+        return false;
+    }
+    const uintptr_t natPunchAddress = module.base + natPunchRva;
+    if (!isCommittedRemoteImageRange(process, module.base, natPunchAddress,
+                                     natPunchSite.length, true, &regionError)) {
+        CloseHandle(process);
+        if (error) *error = QStringLiteral("Regiao de NET_IsNatPunchReady recusada: %1")
+            .arg(regionError);
+        return false;
+    }
+
+    X64RuntimeFunctionRange natPunchFunction;
+    QByteArray natPunchFunctionCode;
+    QString natPunchRangeError;
+    const bool hasNatPunchPdata = findUniqueRuntimeRangeForPatch(
+        pid, module, runtimeRanges, natPunchAddress, natPunchSite.length,
+        &natPunchFunction, &natPunchFunctionCode, &natPunchRangeError);
+    if (hasNatPunchPdata && natPunchFunction.beginVa != natPunchAddress) {
+        CloseHandle(process);
+        if (error) *error = QStringLiteral(
+            "NET_IsNatPunchReady nao coincide com o inicio de sua funcao .pdata.");
+        return false;
+    }
+
+    QByteArray natPunchCurrent;
+    if (!readRemoteBytes(process, natPunchAddress, natPunchSite.length, &natPunchCurrent)) {
+        CloseHandle(process);
+        if (error) *error = QStringLiteral("Nao foi possivel ler NET_IsNatPunchReady.");
+        return false;
+    }
+    const QByteArray natPunchDesired(
+        reinterpret_cast<const char*>(natPunchSite.replacement), natPunchSite.length);
+    if (natPunchCurrent == natPunchDesired) {
+        ++alreadyApplied;
+    } else {
+        QByteArray leafCode;
+        uintptr_t codeBase = natPunchAddress;
+        if (hasNatPunchPdata) {
+            leafCode = natPunchFunctionCode;
+            codeBase = natPunchFunction.beginVa;
+        } else {
+            // Windows x64 leaf functions need not have RUNTIME_FUNCTION entries.
+            // In that case, read a small executable window at the IW4x source RVA.
+            if (!readRemoteBytes(process, natPunchAddress, 32, &leafCode)) {
+                CloseHandle(process);
+                if (error) *error = QStringLiteral(
+                    "NET_IsNatPunchReady nao tem .pdata e a janela leaf nao pode ser lida.");
+                return false;
+            }
+        }
+        if (!x64HasCompleteInstructionSpanAt(
+                leafCode, codeBase, natPunchAddress, natPunchSite.length)) {
+            CloseHandle(process);
+            if (error) *error = QStringLiteral(
+                "NET_IsNatPunchReady nao passa a validacao Capstone de fronteiras para os 3 bytes do stub; nenhuma escrita foi feita.");
+            return false;
+        }
+        pending.push_back({natPunchAddress, natPunchCurrent, natPunchDesired,
+                           QStringLiteral("NET_IsNatPunchReady -> mov al,1; ret")});
+    }
+
     for (std::size_t i = 0; i < mw2steamprofile::kMigrationPatchCount; ++i) {
         const auto& site = mw2steamprofile::kMigrationPatches[i];
         const uintptr_t rva = site.preferredVa - mw2steamprofile::kPreferredImageBase;
@@ -4411,9 +4482,9 @@ bool applyMw2SteamNatMigrationPattern(
     *ownedPatches = std::move(applied);
     *outModuleBase = module.base;
     const std::size_t changedCount = ownedPatches->size();
-    const std::size_t total = 1 + mw2steamprofile::kMigrationPatchCount;
+    const std::size_t total = 2 + mw2steamprofile::kMigrationPatchCount;
     *outSummary = QStringLiteral(
-        "Perfil MW2 Steam verificado: %1/%2 pontos ja estavam no estado desejado; %3 alterados por este aplicativo.")
+        "Perfil IW4x x64 verificado: NAT aberto + NET_IsNatPunchReady pronto + migracao neutralizada; %1/%2 pontos ja estavam no estado desejado; %3 alterados por este aplicativo.")
         .arg(static_cast<qulonglong>(alreadyApplied))
         .arg(static_cast<qulonglong>(total))
         .arg(static_cast<qulonglong>(changedCount));
@@ -5061,6 +5132,7 @@ QString buildMw2SteamNatMigrationReadOnlyScan(DWORD pid) {
         const char* name;
         uintptr_t rva;
     } legacyCodeSites[] = {
+        {"NET_IsNatPunchReady", 0x1B2500},
         {"Party migration branch rel32 byte", 0x10EC66},
         {"PartyMigrate_Frame", 0x109A69},
         {"PartyClient_HostTimedOut", 0x10688D},
@@ -5081,7 +5153,29 @@ QString buildMw2SteamNatMigrationReadOnlyScan(DWORD pid) {
                       .arg(static_cast<qulonglong>(site.rva), 0, 16)
                       .arg(static_cast<qulonglong>(address), 0, 16);
         if (rangeIt == runtimeRanges.end()) {
-            report << QStringLiteral("Nenhuma funcao .pdata contem este endereco.");
+            report << QStringLiteral("Nenhuma funcao .pdata contem este endereco (possivel leaf x64); sera mostrada uma janela executavel.");
+            if (std::strcmp(site.name, "NET_IsNatPunchReady") == 0) {
+                QByteArray leafBytes;
+                if (readProcessBytes(pid, address, 32, &leafBytes)) {
+                    QStringList hex;
+                    for (unsigned char byte : leafBytes)
+                        hex.append(QStringLiteral("%1").arg(byte, 2, 16, QLatin1Char('0')).toUpper());
+                    report << QStringLiteral("Janela leaf (32 bytes): %1")
+                                  .arg(hex.join(QLatin1Char(' ')));
+                    const auto leafDisassembly = disassembleX64ReadOnly(
+                        leafBytes, address, ripTargetLabels, 32);
+                    if (leafDisassembly.available) {
+                        report << QStringLiteral("Capstone leaf: bytes=%1/%2 | instrucoes=%3")
+                                      .arg(static_cast<qulonglong>(leafDisassembly.bytesDecoded))
+                                      .arg(static_cast<qulonglong>(leafBytes.size()))
+                                      .arg(static_cast<qulonglong>(leafDisassembly.instructionCount));
+                        for (const QString& line : leafDisassembly.relevantInstructions)
+                            report << line;
+                    }
+                } else {
+                    report << QStringLiteral("Falha ao ler a janela leaf de NET_IsNatPunchReady.");
+                }
+            }
             continue;
         }
         report << QStringLiteral("Funcao .pdata: inicio=0x%1 | fim=0x%2 | tamanho=0x%3 | UNWIND RVA=0x%4")
@@ -5127,6 +5221,7 @@ QString buildMw2SteamNatMigrationReadOnlyScan(DWORD pid) {
     report << QStringLiteral("PONTOS IW4x x64 (REFERENCIA FONTE; BYTES EM MEMORIA, SOMENTE LEITURA):");
     const struct LegacySite { const char* name; uintptr_t rva; size_t length; } legacySites[] = {
         {"NAT global", 0x426830, 4},
+        {"NET_IsNatPunchReady", 0x1B2500, 32},
         {"Party migration branch rel32 byte", 0x10EC66, 16},
         {"PartyMigrate_Frame", 0x109A69, 16},
         {"PartyClient_HostTimedOut", 0x10688D, 16},
@@ -5260,29 +5355,44 @@ public:
         forceHostStatus_->setWordWrap(true);
         r3->addWidget(forceHostStatus_, 1);
         fh->addLayout(r3);
-        // A estratégia principal fica acima do controle direto experimental.
-        // Prioridade 1: reproduzir a elegibilidade positiva do CanHostServer.
-        // Prioridade 2: perfil NAT aberto + neutralização dos caminhos de migração.
+        // A estratégia IW4x x64 fica acima do Force Host direto experimental.
+        // Prioridade 1: NAT punch readiness (função concreta do Network.cpp).
+        // Prioridade 2: NAT aberto + neutralização da migração (Party.cpp).
+        // A elegibilidade CanHostServer da referência Scoudcorp é separada.
         auto* iw4xBox = new QGroupBox(QStringLiteral(
-            "ESTRATÉGIA PRINCIPAL — ELEGIBILIDADE DE HOST + NAT ABERTO + BLOQUEIO DE MIGRAÇÃO"));
+            "PRINCIPAL — IW4x x64: NAT PUNCH PRONTO + NAT ABERTO + BLOQUEIO DE MIGRAÇÃO"));
         auto* iw4xLayout = new QVBoxLayout(iw4xBox);
+        auto* natPunchRow = new QHBoxLayout();
+        auto* natPunchButton = new QPushButton(QStringLiteral(
+            "PRIORIDADE 1 — NET_IsNatPunchReady: retornar true"));
+        natPunchButton->setEnabled(false);
+        natPunchButton->setToolTip(QStringLiteral(
+            "Reproduz IW4x x64 Network.cpp: RVA +0x1B2500 recebe B0 01 C3 (mov al,1; ret). "
+            "O botão principal aplica o stub junto com NAT aberto e bloqueio de migração, após validar o processo."));
+        natPunchRow->addWidget(natPunchButton);
+        auto* natPunchStatus = new QLabel(QStringLiteral(
+            "IW4x x64: NET_IsNatPunchReady -> B0 01 C3. Isso libera a verificação de prontidão do NAT; "
+            "não equivale à decisão Live_CanHostServer e não elege sozinho o host."));
+        natPunchStatus->setWordWrap(true);
+        natPunchRow->addWidget(natPunchStatus, 1);
+        iw4xLayout->addLayout(natPunchRow);
         auto* eligibilityRow = new QHBoxLayout();
         auto* eligibilityButton = new QPushButton(QStringLiteral(
-            "PRIORIDADE 1 — Forçar elegibilidade para hospedar"));
+            "PRIORIDADE 3 — Live_CanHostServer / elegibilidade de host"));
         eligibilityButton->setEnabled(false);
         eligibilityButton->setToolTip(QStringLiteral(
-            "A referência Scoudcorp/Ultimate retorna true em Live_CanHostServer(int). "
-            "O equivalente x64 precisa ser localizado antes de habilitar este controle."));
+            "Scoudcorp x86 retorna true em Live_CanHostServer(int). Essa função não aparece no IW4x atual; "
+            "a lógica equivalente do Steam x64 precisa ser localizada separadamente."));
         eligibilityRow->addWidget(eligibilityButton);
         auto* eligibilityStatus = new QLabel(QStringLiteral(
-            "Scoudcorp: Live_CanHostServer(int) -> true (fonte Win32/x86, VA 0x5C7430). "
-            "O endereço/ABI x64 ainda não foi confirmado; não será transplantado do x86."));
+            "Scoudcorp: Live_CanHostServer(int) -> true (referência Win32/x86, VA 0x5C7430). "
+            "Não existe essa função literal no código-fonte IW4x x64 atual; não copiamos seu endereço x86."));
         eligibilityStatus->setWordWrap(true);
         eligibilityRow->addWidget(eligibilityStatus, 1);
         iw4xLayout->addLayout(eligibilityRow);
         auto* iw4xRow = new QHBoxLayout();
         steamNatMigrationButton_ = new QPushButton(QStringLiteral(
-            "PRIORIDADE 2 — Aplicar NAT aberto + bloquear migração"));
+            "Aplicar perfil IW4x x64 — NAT punch + NAT aberto + bloquear migração"));
         steamNatMigrationButton_->setCheckable(true);
         steamNatMigrationButton_->setEnabled(false);
         steamNatMigrationButton_->setMinimumHeight(38);
@@ -5293,12 +5403,13 @@ public:
         iw4xRow->addWidget(steamNatMigrationStatus_, 1);
         iw4xLayout->addLayout(iw4xRow);
         auto* iw4xNote = new QLabel(QStringLiteral(
-            "Perfil x64 derivado do IW4x funcional: NAT global=1 e três pontos de migração do Party.cpp. "
-            "O relatório deste iw4mp.exe confirma o pré-byte 0xCD em +0x10EC66 dentro do Jcc em +0x10EC64. "
-            "A aplicação exige SHA-256 exato, PE/ASLR, .pdata/UNWIND_INFO e pré-imagem das instruções. "
-            "Isto melhora a elegibilidade/estabilidade, mas não garante que seu PC seja eleito host inicial; "
-            "sem migração, se o host cair a sala pode terminar. Três pontos adicionais do IW4x x64 ficam "
-            "em diagnóstico somente leitura até a próxima validação."));
+            "Perfil x64 derivado do IW4x funcional: NET_IsNatPunchReady em +0x1B2500 recebe B0 01 C3; "
+            "NAT global=1; três pontos de migração do Party.cpp. O relatório Steam confirma o pré-byte 0xCD "
+            "em +0x10EC66 dentro do Jcc em +0x10EC64. A aplicação exige SHA-256 exato, PE/ASLR, página "
+            "executável, fronteiras Capstone e pré-imagem das instruções conhecidas. Isso libera a verificação "
+            "de NAT pronto e desativa migração, mas não substitui a decisão de elegibilidade de host nem "
+            "garante eleição inicial. Sem migração, se o host cair a sala pode terminar. Pontos extras do "
+            "IW4x permanecem somente leitura até confirmação adicional."));
         iw4xNote->setWordWrap(true);
         iw4xLayout->addWidget(iw4xNote);
         auto* natScanRow = new QHBoxLayout();
@@ -8998,7 +9109,7 @@ private:
             if (steamNatMigrationButton_) {
                 QSignalBlocker blocker(steamNatMigrationButton_);
                 steamNatMigrationButton_->setChecked(false);
-                steamNatMigrationButton_->setText(QStringLiteral("PRIORIDADE 2 — Aplicar NAT aberto + bloquear migração"));
+                steamNatMigrationButton_->setText(QStringLiteral("Aplicar perfil IW4x x64 — NAT punch + NAT aberto + bloquear migração"));
             }
             if (steamNatMigrationStatus_)
                 steamNatMigrationStatus_->setText(reason);
@@ -9025,8 +9136,9 @@ private:
         const auto confirmation = QMessageBox::question(
             this, QStringLiteral("Aplicar estratégia principal de host"),
             QStringLiteral(
-                "O perfil vai abrir o estado NAT e aplicar três alterações x64 do IW4x "
-                "para neutralizar caminhos de migração. Isso NÃO escolhe seu PC como host inicial. "
+                "O perfil vai aplicar o stub IW4x x64 NET_IsNatPunchReady (retornar true), abrir o NAT "
+                "e neutralizar três caminhos de migração. Isso NÃO substitui a função de elegibilidade "
+                "Live_CanHostServer nem escolhe seu PC como host inicial. "
                 "Como a migração será bloqueada, se o host atual desconectar a sala poderá terminar.\n\n"
                 "A aplicação só continua se o SHA-256 exato e todos os bytes/estruturas esperados forem confirmados.\n\n"
                 "Deseja aplicar?"),
@@ -9036,7 +9148,7 @@ private:
                 QSignalBlocker blocker(steamNatMigrationButton_);
                 steamNatMigrationButton_->setChecked(false);
                 steamNatMigrationButton_->setText(QStringLiteral(
-                    "PRIORIDADE 2 — Aplicar NAT aberto + bloquear migração"));
+                    "Aplicar perfil IW4x x64 — NAT punch + NAT aberto + bloquear migração"));
             }
             if (steamNatMigrationStatus_)
                 steamNatMigrationStatus_->setText(QStringLiteral(
@@ -9088,8 +9200,8 @@ private:
         if (steamNatMigrationStatus_) {
             steamNatMigrationStatus_->setText(
                 summary + QStringLiteral(
-                    " NAT=aberto; três pontos de migração neutralizados. "
-                    "A elegibilidade direta e a eleição inicial do host continuam sendo prioridades separadas."));
+                    " NET_IsNatPunchReady=TRUE; NAT=aberto; três pontos de migração neutralizados. "
+                    "A elegibilidade Live_CanHostServer e a eleição inicial do host continuam separadas."));
         }
     }
 
@@ -9099,7 +9211,7 @@ private:
             if (steamNatMigrationButton_) {
                 QSignalBlocker blocker(steamNatMigrationButton_);
                 steamNatMigrationButton_->setChecked(false);
-                steamNatMigrationButton_->setText(QStringLiteral("PRIORIDADE 2 — Aplicar NAT aberto + bloquear migração"));
+                steamNatMigrationButton_->setText(QStringLiteral("Aplicar perfil IW4x x64 — NAT punch + NAT aberto + bloquear migração"));
             }
             return;
         }
@@ -9113,7 +9225,7 @@ private:
             QSignalBlocker blocker(steamNatMigrationButton_);
             steamNatMigrationButton_->setChecked(!ok);
             steamNatMigrationButton_->setText(ok
-                ? QStringLiteral("PRIORIDADE 2 — Aplicar NAT aberto + bloquear migração")
+                ? QStringLiteral("Aplicar perfil IW4x x64 — NAT punch + NAT aberto + bloquear migração")
                 : QStringLiteral("Tentar restaurar alteracoes MW2 Steam"));
         }
         if (ok) {
