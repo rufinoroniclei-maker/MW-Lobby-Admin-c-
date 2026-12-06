@@ -4675,7 +4675,7 @@ QString buildMw2SteamNatMigrationReadOnlyScan(DWORD pid) {
         uniqueStrings.insert(dedupeKey);
         const uintptr_t address = rdataBase + static_cast<uintptr_t>(start);
         targetLabels.insert(address, value.left(120));
-        if (targetLabels.size() >= 160)
+        if (targetLabels.size() >= 512)
             break;
     }
 
@@ -4704,7 +4704,7 @@ QString buildMw2SteamNatMigrationReadOnlyScan(DWORD pid) {
     }
 
     const auto references = findX64RipRelativeReferences(
-        textBytes, textBase, targetLabels, 3000);
+        textBytes, textBase, targetLabels, 8000);
     report << QStringLiteral("REFERENCIAS RIP-RELATIVAS A STRINGS CANDIDATAS: %1")
                   .arg(static_cast<qulonglong>(references.size()));
 
@@ -4730,26 +4730,97 @@ QString buildMw2SteamNatMigrationReadOnlyScan(DWORD pid) {
 
         const qulonglong functionKey = static_cast<qulonglong>(found->beginVa);
         if (!candidateFunctions.contains(functionKey) &&
-            candidateFunctions.size() >= 48) {
+            candidateFunctions.size() >= 512) {
             ++omittedCandidateFunctions;
             continue;
         }
         auto& functionReferences = candidateFunctions[functionKey];
-        if (functionReferences.size() < 24)
+        if (functionReferences.size() < 48)
             functionReferences.push_back(reference);
     }
 
+    struct RankedFunctionCandidate {
+        qulonglong functionStart = 0;
+        int priority = 0;
+        size_t referenceCount = 0;
+        QStringList reasons;
+    };
+    const auto labelPriority = [](const QString& label) {
+        const QString lower = label.toLower();
+        int score = 0;
+        if (lower.contains(QStringLiteral("opennat")) ||
+            lower.contains(QStringLiteral("open nat")))
+            score += 160;
+        if (lower.contains(QStringLiteral("migrat")))
+            score += 120;
+        if (lower.contains(QStringLiteral("hostquit")))
+            score += 70;
+        if (lower.contains(QStringLiteral("timeout")))
+            score += 45;
+        if (lower.contains(QStringLiteral("host")))
+            score += 35;
+        if (lower.contains(QStringLiteral("party")))
+            score += 20;
+        if (lower.contains(QStringLiteral("lobby")))
+            score += 8;
+        if (lower.startsWith(QStringLiteral("xstart")) ||
+            lower.startsWith(QStringLiteral("xstop")) ||
+            lower.startsWith(QStringLiteral("xparty")))
+            score += 12;
+        return score;
+    };
+
+    QVector<RankedFunctionCandidate> rankedCandidates;
+    rankedCandidates.reserve(static_cast<int>(candidateFunctions.size()));
+    for (auto it = candidateFunctions.cbegin(); it != candidateFunctions.cend(); ++it) {
+        RankedFunctionCandidate candidate;
+        candidate.functionStart = it.key();
+        candidate.referenceCount = it.value().size();
+        for (const auto& reference : it.value()) {
+            const QString label = targetLabels.value(reference.targetAddress);
+            const int score = labelPriority(label);
+            candidate.priority += score;
+            if (score >= 35 && !candidate.reasons.contains(label))
+                candidate.reasons.append(label);
+        }
+        rankedCandidates.append(std::move(candidate));
+    }
+    std::sort(rankedCandidates.begin(), rankedCandidates.end(),
+        [](const RankedFunctionCandidate& left, const RankedFunctionCandidate& right) {
+            if (left.priority != right.priority)
+                return left.priority > right.priority;
+            if (left.referenceCount != right.referenceCount)
+                return left.referenceCount > right.referenceCount;
+            return left.functionStart < right.functionStart;
+        });
+
     report << QStringLiteral("FUNCOES CANDIDATAS ASSOCIADAS A .pdata: %1")
                   .arg(candidateFunctions.size());
-    report << QStringLiteral("Referencias sem funcao .pdata: %1 | funcoes omitidas pelo limite: %2")
+    report << QStringLiteral("Referencias sem funcao .pdata: %1 | funcoes nao armazenadas pelo limite: %2")
                   .arg(static_cast<qulonglong>(referencesWithoutFunction))
                   .arg(static_cast<qulonglong>(omittedCandidateFunctions));
+    report << QStringLiteral("Ordenacao: prioridade semantica de OpenNAT/migracao/host/timeout/party, depois quantidade de referencias.");
+    constexpr size_t kMaximumReportedCandidateFunctions = 80;
+    report << QStringLiteral("Funcoes detalhadas: %1 de %2")
+                  .arg(static_cast<qulonglong>((std::min)(rankedCandidates.size(),
+                       kMaximumReportedCandidateFunctions)))
+                  .arg(static_cast<qulonglong>(rankedCandidates.size()));
 
     size_t emittedFunctions = 0;
-    for (auto it = candidateFunctions.cbegin(); it != candidateFunctions.cend(); ++it) {
-        if (emittedFunctions >= 48)
+    for (const auto& ranked : rankedCandidates) {
+        if (emittedFunctions >= kMaximumReportedCandidateFunctions)
             break;
-        const uintptr_t functionStart = static_cast<uintptr_t>(it.key());
+        const qulonglong functionKey = ranked.functionStart;
+        const uintptr_t functionStart = static_cast<uintptr_t>(functionKey);
+        const auto it = candidateFunctions.constFind(functionKey);
+        if (it == candidateFunctions.cend())
+            continue;
+        report << QStringLiteral("Prioridade semantica: %1 | XREFs: %2 | motivos: %3")
+                      .arg(ranked.priority)
+                      .arg(static_cast<qulonglong>(ranked.referenceCount))
+                      .arg(ranked.reasons.isEmpty()
+                          ? QStringLiteral("(referencias genericas)")
+                          : ranked.reasons.join(QStringLiteral(", ")));
         const auto rangeIt = std::lower_bound(
             runtimeRanges.begin(), runtimeRanges.end(), functionStart,
             [](const X64RuntimeFunctionRange& range, uintptr_t address) {
@@ -4798,6 +4869,71 @@ QString buildMw2SteamNatMigrationReadOnlyScan(DWORD pid) {
                       .arg(static_cast<qulonglong>(disassembly.instructionCount));
         for (const QString& line : disassembly.relevantInstructions)
             report << line;
+    }
+
+    // Resolve the old hard-coded code locations to their actual .pdata functions.
+    // This is diagnostic metadata only; no writes are attempted.
+    report << QStringLiteral("");
+    report << QStringLiteral("FUNCOES QUE CONTEM OS ANTIGOS OFFSETS DE CODIGO:");
+    const struct LegacyCodeSite {
+        const char* name;
+        uintptr_t rva;
+    } legacyCodeSites[] = {
+        {"Party migration branch", 0x10EC66},
+        {"PartyMigrate_Frame", 0x109A69},
+        {"PartyClient_HostTimedOut", 0x10688D}
+    };
+    for (const auto& site : legacyCodeSites) {
+        const uintptr_t address = module.base + site.rva;
+        const auto rangeIt = std::find_if(
+            runtimeRanges.begin(), runtimeRanges.end(),
+            [&](const X64RuntimeFunctionRange& range) {
+                return range.beginVa <= address && address < range.endVa;
+            });
+        report << QStringLiteral("");
+        report << QStringLiteral("%1 | RVA=0x%2 | endereco=0x%3")
+                      .arg(QString::fromLatin1(site.name))
+                      .arg(static_cast<qulonglong>(site.rva), 0, 16)
+                      .arg(static_cast<qulonglong>(address), 0, 16);
+        if (rangeIt == runtimeRanges.end()) {
+            report << QStringLiteral("Nenhuma funcao .pdata contem este endereco.");
+            continue;
+        }
+        report << QStringLiteral("Funcao .pdata: inicio=0x%1 | fim=0x%2 | tamanho=0x%3 | UNWIND RVA=0x%4")
+                      .arg(static_cast<qulonglong>(rangeIt->beginVa), 0, 16)
+                      .arg(static_cast<qulonglong>(rangeIt->endVa), 0, 16)
+                      .arg(static_cast<qulonglong>(rangeIt->endVa - rangeIt->beginVa), 0, 16)
+                      .arg(rangeIt->unwindInfoRva, 0, 16);
+
+        const uintptr_t windowStart = (std::max)(
+            rangeIt->beginVa,
+            address > rangeIt->beginVa + 48 ? address - 48 : rangeIt->beginVa);
+        const uintptr_t windowEnd = (std::min)(rangeIt->endVa, address + 64);
+        const size_t windowSize = static_cast<size_t>(windowEnd - windowStart);
+        QByteArray windowBytes;
+        if (windowSize == 0 || !readProcessBytes(pid, windowStart, windowSize, &windowBytes)) {
+            report << QStringLiteral("Janela de bytes ao redor do endereco: falha de leitura.");
+            continue;
+        }
+        QStringList hexBytes;
+        for (unsigned char byte : windowBytes)
+            hexBytes.append(QStringLiteral("%1").arg(byte, 2, 16, QLatin1Char('0')).toUpper());
+        report << QStringLiteral("Janela de bytes (%1): %2")
+                      .arg(static_cast<qulonglong>(windowSize))
+                      .arg(hexBytes.join(QLatin1Char(' ')));
+        const auto unwind = inspectX64UnwindInfo(pid, module, *rangeIt);
+        report << QStringLiteral("UNWIND_INFO: %1%2")
+                      .arg(unwind.structurallyValid ? QStringLiteral("valido")
+                                                   : QStringLiteral("invalido/indisponivel"))
+                      .arg(unwind.issue.isEmpty() ? QString() : QStringLiteral(" - ") + unwind.issue);
+        const auto around = disassembleX64ReadOnly(windowBytes, windowStart, targetLabels, 24);
+        if (around.available) {
+            report << QStringLiteral("Instrucoes de fluxo/RIP na janela:");
+            for (const QString& line : around.relevantInstructions)
+                report << line;
+        } else {
+            report << QStringLiteral("Capstone: %1").arg(around.error);
+        }
     }
 
     // Keep the legacy addresses visible for comparison, but never interpret
