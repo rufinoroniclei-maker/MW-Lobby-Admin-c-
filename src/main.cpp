@@ -7051,6 +7051,29 @@ private:
             }
             lines << QStringLiteral("  bytes iniciais: %1")
                          .arg(remoteMemoryPreview(pid, range->beginVa, (std::min)(functionSize, static_cast<size_t>(160))));
+            if (unwind.structurallyValid && functionSize > 0 && functionSize <= 64 * 1024) {
+                QByteArray runtimeFunctionCode;
+                if (readProcessBytes(pid, range->beginVa, functionSize, &runtimeFunctionCode)) {
+                    const X64DisassemblySummary runtimeDisassembly = disassembleX64ReadOnly(
+                        runtimeFunctionCode, range->beginVa, knownStringLabels, 64);
+                    lines << QStringLiteral("  Capstone corpo completo: disponivel=%1 | completo=%2 | instrucoes=%3 | bytes=%4/%5")
+                        .arg(runtimeDisassembly.available ? QStringLiteral("sim") : QStringLiteral("nao"))
+                        .arg(runtimeDisassembly.complete ? QStringLiteral("sim") : QStringLiteral("nao"))
+                        .arg(static_cast<qulonglong>(runtimeDisassembly.instructionCount))
+                        .arg(static_cast<qulonglong>(runtimeDisassembly.bytesDecoded))
+                        .arg(static_cast<qulonglong>(functionSize));
+                    if (runtimeDisassembly.available) {
+                        for (const QString& instruction : runtimeDisassembly.relevantInstructions)
+                            lines << QStringLiteral("    %1").arg(instruction);
+                    } else if (!runtimeDisassembly.error.isEmpty()) {
+                        lines << QStringLiteral("    Capstone: %1").arg(runtimeDisassembly.error);
+                    }
+                } else {
+                    lines << QStringLiteral("  Capstone omitido: leitura integral da funcao falhou.");
+                }
+            } else {
+                lines << QStringLiteral("  Capstone omitido: tamanho ou UNWIND_INFO nao passou na validacao.");
+            }
         };
         if (partyHostFrameHits.size() == 1)
             appendRuntimeRange(QStringLiteral("PartyHost_Frame"), partyHostFrameHits.front(), partyHostRange);
@@ -7559,6 +7582,29 @@ private:
                     lines << QStringLiteral("  bytes: %1")
                                  .arg(remoteMemoryPreview(pid, targetRange->beginVa,
                                      (std::min)(targetSize, static_cast<size_t>(96))));
+                    if (targetUnwind.structurallyValid && targetSize > 0 && targetSize <= 64 * 1024) {
+                        QByteArray targetCode;
+                        if (readProcessBytes(pid, targetRange->beginVa, targetSize, &targetCode)) {
+                            const X64DisassemblySummary targetDisassembly = disassembleX64ReadOnly(
+                                targetCode, targetRange->beginVa, knownStringLabels, 64);
+                            lines << QStringLiteral("  Capstone corpo do alvo: disponivel=%1 | completo=%2 | instrucoes=%3 | bytes=%4/%5")
+                                .arg(targetDisassembly.available ? QStringLiteral("sim") : QStringLiteral("nao"))
+                                .arg(targetDisassembly.complete ? QStringLiteral("sim") : QStringLiteral("nao"))
+                                .arg(static_cast<qulonglong>(targetDisassembly.instructionCount))
+                                .arg(static_cast<qulonglong>(targetDisassembly.bytesDecoded))
+                                .arg(static_cast<qulonglong>(targetSize));
+                            if (targetDisassembly.available) {
+                                for (const QString& instruction : targetDisassembly.relevantInstructions)
+                                    lines << QStringLiteral("    %1").arg(instruction);
+                            } else if (!targetDisassembly.error.isEmpty()) {
+                                lines << QStringLiteral("    Capstone: %1").arg(targetDisassembly.error);
+                            }
+                        } else {
+                            lines << QStringLiteral("  Capstone omitido: leitura integral do alvo falhou.");
+                        }
+                    } else {
+                        lines << QStringLiteral("  Capstone omitido: tamanho ou UNWIND_INFO nao passou na validacao.");
+                    }
                     size_t nestedInstructions = 0;
                     size_t nestedBytes = 0;
                     const auto nestedCalls = decodeRuntimeFunctionDirectCalls(
