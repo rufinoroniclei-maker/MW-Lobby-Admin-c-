@@ -7649,13 +7649,13 @@ private:
                     &registrationCode)) {
                 lines << QStringLiteral("PULADO: nao foi possivel ler integralmente +0x10A740.");
             } else {
-                const auto slots = findX64DvarPointerSlots(registrationCode,
+                const auto dvarPointerSlots = findX64DvarPointerSlots(registrationCode,
                     dvarRegistrationRange->beginVa, trackedDvarStringAddresses, 256);
                 QMap<uintptr_t, QString> slotLabels;
                 QMap<uintptr_t, QString> dvarBySlot;
                 lines << QStringLiteral("Slots inferidos por LEA RCX(nome) -> CALL -> MOV [RIP], RAX: %1")
-                             .arg(static_cast<qulonglong>(slots.size()));
-                for (const X64DvarPointerSlot& slot : slots) {
+                             .arg(static_cast<qulonglong>(dvarPointerSlots.size()));
+                for (const X64DvarPointerSlot& slot : dvarPointerSlots) {
                     const QString slotRva = slot.slotAddress >= module.base
                         ? QStringLiteral("+0x%1").arg(slot.slotAddress - module.base, 0, 16)
                         : QStringLiteral("(fora do modulo)");
