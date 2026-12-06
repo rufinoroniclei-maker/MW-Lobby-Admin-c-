@@ -256,6 +256,7 @@ A versão 2.2.0 avança do inventário de XREFs para o contexto do código que a
 - Agrupa referências RIP-relative a slots DVAR que estejam fora da rotina de registro, usando o início da faixa .pdata proprietária como identidade da função.
 - Ordena as funções pelo número de nomes DVAR distintos referenciados e, em seguida, pela quantidade de referências ao slot. O relatório limita a saída às 20 primeiras funções para manter o tamanho controlado.
 - Para cada função selecionada, valida a faixa .pdata, o limite de tamanho de 64 KiB e a coerência estrutural do UNWIND_INFO antes de ler e decodificar o corpo completo com Capstone.
+- Também decodifica com Capstone o corpo completo de PartyHost_Frame e dos alvos CALL que tenham faixa .pdata única e UNWIND_INFO estruturalmente coerente. Alvos leaf sem faixa .pdata continuam como bytes candidatos, sem expansão presumida de limite.
 - Exibe instruções RIP-relative que apontam aos slots DVAR, instruções relevantes adjacentes e chamadas diretas decodificadas sequencialmente. Cada destino de CALL é marcado apenas quanto à existência de uma faixa .pdata única.
 - Limita a saída a 48 instruções relevantes e 20 chamadas diretas por função. Falhas de leitura, disassembly incompleto e UNWIND_INFO inválido são reportados, não tratados como sucesso.
 
