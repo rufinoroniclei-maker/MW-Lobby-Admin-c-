@@ -61,6 +61,10 @@ enum class GameKind { Unknown, MW2, MW3 };
 
 struct EndpointStats {
     QString nick;
+    quint64 packetsSent = 0;
+    quint64 packetsReceived = 0;
+    quint64 bytesSent = 0;
+    quint64 bytesReceived = 0;
 };
 
 bool ensureNpcapRuntime() {
@@ -1566,6 +1570,35 @@ struct ParsedPlayers {
 // API usada pelo captura: devolve mapa IP -> nick (e steam opcional via stats)
 static QString endpointKey(const QString& ip, quint16 port) {
     return ip + QLatin1Char(':') + QString::number(port);
+}
+
+static bool isLocalPartyPlayer(const PartyPlayerInfo& player,
+                               const QSet<QString>& localIPv4) {
+    return !player.internalIp.isEmpty() &&
+           localIPv4.contains(player.internalIp);
+}
+
+static QString describeTrafficPlayerGroup(QStringList playerLabels) {
+    playerLabels.removeDuplicates();
+    if (playerLabels.isEmpty())
+        return QStringLiteral("(sem jogador associado no roster)");
+    if (playerLabels.size() == 1)
+        return playerLabels.first();
+    return QStringLiteral("GRUPO AMBIGUO (%1 jogadores): %2")
+        .arg(playerLabels.size())
+        .arg(playerLabels.join(QStringLiteral(" | ")));
+}
+
+static bool isBidirectionalTrafficLeader(quint64 bytesSent,
+                                         quint64 bytesReceived,
+                                         quint64 maxBytesSent,
+                                         quint64 maxBytesReceived,
+                                         bool uniqueSendLeader,
+                                         bool uniqueReceiveLeader) {
+    return uniqueSendLeader && uniqueReceiveLeader &&
+           bytesSent > 0 && bytesReceived > 0 &&
+           bytesSent == maxBytesSent &&
+           bytesReceived == maxBytesReceived;
 }
 
 // PlayerCount de 0x?9 e comparado ao roster agregado, mas a igualdade
@@ -3526,6 +3559,19 @@ bool runResearchGuardSelfTests(QString* failure) {
         if (failure) *failure = QStringLiteral("Research guard self-test: ") + message;
         return false;
     };
+    PartyPlayerInfo localPlayer;
+    localPlayer.internalIp = QStringLiteral("192.168.0.207");
+    if (!isLocalPartyPlayer(localPlayer, QSet<QString>{QStringLiteral("192.168.0.207")}))
+        return fail(QStringLiteral("the local roster member must be excluded from remote host candidates"));
+    if (!describeTrafficPlayerGroup(
+            QStringList{QStringLiteral("player A"), QStringLiteral("player B")})
+             .contains(QStringLiteral("GRUPO AMBIGUO")) ||
+        describeTrafficPlayerGroup(QStringList{QStringLiteral("player A")}) !=
+            QStringLiteral("player A"))
+        return fail(QStringLiteral("shared endpoint must remain a group, not be assigned to one nickname"));
+    if (!isBidirectionalTrafficLeader(100, 80, 100, 80, true, true) ||
+        isBidirectionalTrafficLeader(100, 50, 100, 80, true, true))
+        return fail(QStringLiteral("traffic candidate must lead both directions to qualify as bidirectional"));
     if (!isRealtekAdapterText(QStringLiteral("Realtek PCIe GbE Family Controller")) ||
         !isRealtekAdapterText(QStringLiteral("REALTEK USB 2.5GbE Family Controller")))
         return fail(QStringLiteral("Realtek filtering must be case-insensitive and match adapter descriptions"));
@@ -3775,6 +3821,8 @@ private:
     qint64 lastPartystateAtMs_ = 0;
     QSet<QString> blocked_;
     QMap<QString, EndpointStats> stats_;
+    QList<PartyPlayerInfo> lastPartyPlayers_;
+    qint64 trafficCaptureStartedAtMs_ = 0;
     QMap<QString, QString> playerNickByEndpoint_;
     QString hostIp_;
     QString hostInternalIp_;
@@ -3810,6 +3858,8 @@ private:
         extractPlayersMw2saStyle(nullptr, 0, true);
         fragmentCache_.clear();
         stats_.clear();
+        lastPartyPlayers_.clear();
+        trafficCaptureStartedAtMs_ = 0;
         playerNickByEndpoint_.clear();
         if (table_)
             table_->setRowCount(0);
@@ -3967,6 +4017,8 @@ private:
         lastPartyDiagnosticReport_.clear();
         copyPartyDiagnosticButton_->setEnabled(false);
         stats_.clear();
+        lastPartyPlayers_.clear();
+        trafficCaptureStartedAtMs_ = 0;
         playerNickByEndpoint_.clear();
         table_->setRowCount(0);
         hostIp_.clear();
@@ -4014,6 +4066,7 @@ private:
             return;
         }
         pcap_freecode(&filter);
+        trafficCaptureStartedAtMs_ = QDateTime::currentMSecsSinceEpoch();
         running_ = true;
         startButton_->setEnabled(false);
         stopButton_->setEnabled(true);
@@ -4357,6 +4410,8 @@ private:
                 nick = ipToNick.value(remoteIp);
         }
 
+        const quint64 trafficBytes = static_cast<quint64>(udpLength);
+        const qint64 packetObservedAtMs = QDateTime::currentMSecsSinceEpoch();
         QMetaObject::invokeMethod(self, [self, remoteIp, remotePort, nick,
                                          partyPlayers, ambiguousPartyEndpoints,
                                          ambiguousPlayerIps,
@@ -4369,13 +4424,29 @@ private:
                                          parserStopReason, stoppedOnInvalidPlayer,
                                          pendingFirstHalfAvailable, pendingFirstHalfCount,
                                          pendingFollowUpPackets, pendingStateAgeMs,
+                                         endpointDirectionKnown, outgoing,
+                                         trafficBytes, packetObservedAtMs,
                                          captureGeneration] {
             if (!self || self->captureGeneration_.load() != captureGeneration)
                 return;
+            if (endpointDirectionKnown && !remoteIp.isEmpty() && remotePort != 0) {
+                EndpointStats& traffic = self->stats_[endpointKey(remoteIp, remotePort)];
+                // UDP length counts the datagram (header + payload) once after
+                // IPv4 fragment reassembly; it is not Ethernet wire size.
+                if (outgoing) {
+                    ++traffic.packetsSent;
+                    traffic.bytesSent += trafficBytes;
+                } else {
+                    ++traffic.packetsReceived;
+                    traffic.bytesReceived += trafficBytes;
+                }
+            }
             if (packetLobbyId != 0 && self->lobbyId_ != 0 &&
                 packetLobbyId != self->lobbyId_) {
                 self->table_->setRowCount(0);
                 self->stats_.clear();
+                self->lastPartyPlayers_.clear();
+                self->trafficCaptureStartedAtMs_ = packetObservedAtMs;
                 self->playerNickByEndpoint_.clear();
                 self->hostIp_.clear();
                 self->hostInternalIp_.clear();
@@ -4403,16 +4474,20 @@ private:
             if (partyPacketKind == 0x4) {
                 // MW2KT defines 0x?4 as a complete roster. Remove departed
                 // members instead of leaving stale rows from earlier updates.
+                // Preserve packet/byte totals for the current capture window.
                 self->table_->setRowCount(0);
-                self->stats_.clear();
+                for (auto it = self->stats_.begin(); it != self->stats_.end(); ++it)
+                    it.value().nick.clear();
                 self->playerNickByEndpoint_.clear();
             }
             if (partyPacketKind != 0 && !self->partySessionActive_) {
                 self->partySessionActive_ = true;
                 self->partySessionStartedAtMs_ = QDateTime::currentMSecsSinceEpoch();
             }
-            if (partyPacketKind != 0)
-                self->lastPartystateAtMs_ = QDateTime::currentMSecsSinceEpoch();
+            if (partyPacketKind != 0) {
+                self->lastPartystateAtMs_ = packetObservedAtMs;
+                self->lastPartyPlayers_ = partyPlayers;
+            }
 
             // Popula a lista diretamente dos membros do partystate, incluindo
             // o proprio host quando ele e o jogador local desta maquina.
@@ -4823,6 +4898,188 @@ private:
                     ok = table_->item(r, c)->text().contains(term, Qt::CaseInsensitive);
             table_->setRowHidden(r, !ok);
         }
+    }
+
+    QString buildHostTrafficReport() const {
+        QStringList report;
+        report << QStringLiteral("ESCOPO: bytes/pacotes UDP observados no seu PC para/de cada endpoint remoto.");
+        report << QStringLiteral("Os bytes representam o tamanho do datagrama UDP (cabecalho + payload), nao o tamanho Ethernet nem o trafego total do peer.");
+        report << QStringLiteral("A captura mede a conversa entre este PC e o endpoint; volume alto e uma heuristica, nao prova isolada de host.");
+
+        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+        if (trafficCaptureStartedAtMs_ > 0) {
+            const qint64 elapsedMs = (std::max)(qint64(0), nowMs - trafficCaptureStartedAtMs_);
+            report << QStringLiteral("Janela contabilizada: %1 s | endpoints observados: %2")
+                .arg(elapsedMs / 1000).arg(stats_.size());
+        } else {
+            report << QStringLiteral("Janela contabilizada: indisponivel (captura ainda nao iniciou nesta sessao).");
+        }
+
+        if (lastPartyPlayers_.isEmpty()) {
+            report << QStringLiteral("Sem roster armazenado para associar endpoints a jogadores.");
+            return report.join(QLatin1Char('\\n'));
+        }
+
+        if (lastPartystateAtMs_ > 0) {
+            const qint64 ageMs = (std::max)(qint64(0), nowMs - lastPartystateAtMs_);
+            report << QStringLiteral("Idade do roster usado na associacao: %1 ms").arg(ageMs);
+            if (ageMs > 10000)
+                report << QStringLiteral("ATENCAO: roster desatualizado; nomes/slots sao apenas a ultima associacao conhecida.");
+        }
+        if (lastPartyDiagnosticReport_.contains(QStringLiteral("PARCIAL/NAO CONFIRMADO")))
+            report << QStringLiteral("ATENCAO: roster parcial/nao confirmado; a associacao entre endpoint e SteamID ainda pode estar incompleta.");
+
+        QStringList localPlayers;
+        QMap<QString, QStringList> playerLabelsByEndpoint;
+        for (const PartyPlayerInfo& player : lastPartyPlayers_) {
+            const QString name = player.name.isEmpty()
+                ? QStringLiteral("(sem nickname)") : player.name;
+            QString label = QStringLiteral("%1 [slot=%2]").arg(name).arg(player.wirePlayerId);
+            if (player.steamId != 0) {
+                const QString steamHash = QString::fromLatin1(QCryptographicHash::hash(
+                    QByteArray::number(player.steamId), QCryptographicHash::Sha256)
+                        .toHex().left(10));
+                label += QStringLiteral(" [SteamID-hash=%1]").arg(steamHash);
+            }
+
+            if (isLocalPartyPlayer(player, localIPv4_)) {
+                localPlayers << label;
+                continue;
+            }
+
+            const bool hasExternal = !player.externalIp.isEmpty() &&
+                player.externalIp != QLatin1String("0.0.0.0") && player.externalPort != 0;
+            const bool hasInternal = !player.internalIp.isEmpty() &&
+                player.internalIp != QLatin1String("0.0.0.0") && player.internalPort != 0;
+            const QString endpointIp = hasExternal ? player.externalIp
+                : (hasInternal ? player.internalIp : QString());
+            const quint16 endpointPort = hasExternal ? player.externalPort
+                : (hasInternal ? player.internalPort : 0);
+            if (endpointIp.isEmpty() || endpointPort == 0 ||
+                localIPv4_.contains(endpointIp))
+                continue;
+            playerLabelsByEndpoint[endpointKey(endpointIp, endpointPort)] << label;
+        }
+
+        report << QStringLiteral("JOGADOR(ES) LOCAL(IS) EXCLUIDO(S) DOS CANDIDATOS: %1")
+            .arg(localPlayers.isEmpty()
+                ? QStringLiteral("(nao identificado no roster atual)")
+                : localPlayers.join(QStringLiteral(" | ")));
+
+        struct TrafficCandidate {
+            QString endpoint;
+            QStringList playerLabels;
+            quint64 packetsSent = 0;
+            quint64 packetsReceived = 0;
+            quint64 bytesSent = 0;
+            quint64 bytesReceived = 0;
+        };
+        QList<TrafficCandidate> candidates;
+        for (auto it = playerLabelsByEndpoint.constBegin();
+             it != playerLabelsByEndpoint.constEnd(); ++it) {
+            const EndpointStats traffic = stats_.value(it.key());
+            if (traffic.bytesSent == 0 && traffic.bytesReceived == 0)
+                continue;
+            TrafficCandidate candidate;
+            candidate.endpoint = it.key();
+            candidate.playerLabels = it.value();
+            candidate.playerLabels.removeDuplicates();
+            candidate.packetsSent = traffic.packetsSent;
+            candidate.packetsReceived = traffic.packetsReceived;
+            candidate.bytesSent = traffic.bytesSent;
+            candidate.bytesReceived = traffic.bytesReceived;
+            candidates.push_back(candidate);
+        }
+
+        if (candidates.isEmpty()) {
+            report << QStringLiteral("Nenhum endpoint de jogador remoto do roster atual teve trafego UDP direcional contabilizado.");
+            report << QStringLiteral("Isso pode ocorrer quando o roster esta incompleto/desatualizado, o peer usa outro endpoint/porta ou a captura ainda nao observou pacotes de jogo.");
+            return report.join(QLatin1Char('\\n'));
+        }
+
+        std::sort(candidates.begin(), candidates.end(),
+                  [](const TrafficCandidate& a, const TrafficCandidate& b) {
+            const quint64 totalA = a.bytesSent + a.bytesReceived;
+            const quint64 totalB = b.bytesSent + b.bytesReceived;
+            if (totalA != totalB)
+                return totalA > totalB;
+            return a.endpoint < b.endpoint;
+        });
+
+        quint64 maxSent = 0;
+        quint64 maxReceived = 0;
+        QList<int> sendLeaders;
+        QList<int> receiveLeaders;
+        for (int i = 0; i < candidates.size(); ++i) {
+            const TrafficCandidate& candidate = candidates.at(i);
+            if (candidate.bytesSent > maxSent) {
+                maxSent = candidate.bytesSent;
+                sendLeaders.clear();
+                sendLeaders << i;
+            } else if (candidate.bytesSent == maxSent && maxSent > 0) {
+                sendLeaders << i;
+            }
+            if (candidate.bytesReceived > maxReceived) {
+                maxReceived = candidate.bytesReceived;
+                receiveLeaders.clear();
+                receiveLeaders << i;
+            } else if (candidate.bytesReceived == maxReceived && maxReceived > 0) {
+                receiveLeaders << i;
+            }
+        }
+
+        report << QStringLiteral("RANKING POR ENDPOINT (ordenado pelo total enviado + recebido):");
+        const int shown = (std::min)(candidates.size(), 20);
+        for (int i = 0; i < shown; ++i) {
+            const TrafficCandidate& candidate = candidates.at(i);
+            report << QStringLiteral("[%1] %2 | jogadores=%3 | enviado=%4 bytes / %5 datagramas | recebido=%6 bytes / %7 datagramas | total=%8 bytes")
+                .arg(i + 1)
+                .arg(candidate.endpoint)
+                .arg(describeTrafficPlayerGroup(candidate.playerLabels))
+                .arg(candidate.bytesSent)
+                .arg(candidate.packetsSent)
+                .arg(candidate.bytesReceived)
+                .arg(candidate.packetsReceived)
+                .arg(candidate.bytesSent + candidate.bytesReceived);
+        }
+
+        auto leaderDescription = [&](const QList<int>& leaders, const QString& label,
+                                     quint64 bytes) {
+            if (leaders.isEmpty())
+                return QStringLiteral("%1: sem trafego").arg(label);
+            if (leaders.size() != 1)
+                return QStringLiteral("%1: empate entre %2 endpoints (%3 bytes)")
+                    .arg(label).arg(leaders.size()).arg(bytes);
+            const TrafficCandidate& leader = candidates.at(leaders.first());
+            return QStringLiteral("%1: %2 | %3 | %4 bytes")
+                .arg(label, leader.endpoint,
+                     describeTrafficPlayerGroup(leader.playerLabels))
+                .arg(bytes);
+        };
+        report << leaderDescription(sendLeaders, QStringLiteral("LIDER DE ENVIO DO SEU PC"), maxSent);
+        report << leaderDescription(receiveLeaders, QStringLiteral("LIDER DE RECEBIMENTO NO SEU PC"), maxReceived);
+
+        const bool uniqueBidirectionalLeader =
+            !sendLeaders.isEmpty() && !receiveLeaders.isEmpty() &&
+            sendLeaders.size() == 1 && receiveLeaders.size() == 1 &&
+            sendLeaders.first() == receiveLeaders.first() &&
+            isBidirectionalTrafficLeader(
+                candidates.at(sendLeaders.first()).bytesSent,
+                candidates.at(sendLeaders.first()).bytesReceived,
+                maxSent, maxReceived, true, true);
+        if (uniqueBidirectionalLeader) {
+            const TrafficCandidate& leader = candidates.at(sendLeaders.first());
+            report << QStringLiteral("CANDIDATO BIDIRECIONAL MAIS FORTE (HEURISTICA): %1 | %2")
+                .arg(leader.endpoint, describeTrafficPlayerGroup(leader.playerLabels));
+            if (leader.playerLabels.size() > 1)
+                report << QStringLiteral("O endpoint lider e compartilhado por varios SteamIDs; nao e possivel escolher um nickname apenas pelo trafego agregado.");
+            else
+                report << QStringLiteral("Um unico jogador do roster corresponde ao endpoint, mas o papel de host ainda precisa de confirmacao independente.");
+        } else {
+            report << QStringLiteral("SEM CANDIDATO BIDIRECIONAL UNICO: os lideres de envio/recebimento diferem, ha empate ou falta trafego em uma das direcoes.");
+        }
+        report << QStringLiteral("A classificacao exclui o jogador local identificado pelo IP interno Realtek; ela nao declara automaticamente o host quando os dados sao ambiguos.");
+        return report.join(QLatin1Char('\\n'));
     }
 
     void copyForceHostCommands(bool enable) {
@@ -5824,6 +6081,10 @@ private:
         } else {
             addWarning(QStringLiteral("Relatorio de roster"), QStringLiteral("sem partystate valido nesta sessao; lista de jogadores nao confirmada"));
         }
+
+        report << QStringLiteral("");
+        report << QStringLiteral("========== TRAFEGO UDP / RANKING DE CANDIDATOS A HOST ==========");
+        report << buildHostTrafficReport();
 
         report << QStringLiteral("");
         const ProcessEcosystemResult processEcosystem = buildProcessEcosystemDiagnostic(pid);
