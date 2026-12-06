@@ -6872,12 +6872,23 @@ private:
                            "41 8D 50 02 E8 ?? ?? ?? ?? 45 33 C0 "
                            "48 8D 0D ?? ?? ?? ?? 41 8D 50 02 "
                            "48 83 C4 28 E9 ?? ?? ?? ??");
+        // Independent read-only server-state anchor published by the same
+        // x64 IW4 MP reference. The first RIP operand is g_svsClientCount;
+        // the second names the g_svsClients array base. Both are candidates
+        // until the anchor is unique, a complete .pdata entry, and resolves
+        // to readable/writable data in the current process.
+        const QString serverClientCountAnchorSignature =
+            QStringLiteral("48 89 5C 24 ?? 57 48 83 EC 20 8B 05 ?? ?? ?? ?? "
+                           "48 8D 1D ?? ?? ?? ?? 33 FF 85 C0 7E ?? 0F 1F 00 "
+                           "83 3B 01 7E ?? 48 8B CB E8 ?? ?? ?? ?? 8B 05");
         const auto partyHostFrameHits = scanModuleExecutablePatternHits(
             pid, module, parsePattern(partyHostFrameSignature), 16);
         const auto dvarFindVarPatternHits = scanModuleExecutablePatternHits(
             pid, module, parsePattern(dvarFindVarSignature), 16);
         const auto lobbyDataHits = scanModuleExecutablePatternHits(
             pid, module, parsePattern(lobbyDataSignature), 16);
+        const auto serverClientCountAnchorPatternHits = scanModuleExecutablePatternHits(
+            pid, module, parsePattern(serverClientCountAnchorSignature), 16);
         const auto runtimeFunctionRanges = readX64RuntimeFunctionTable(pid, module);
         // A function signature must fit wholly inside one .pdata runtime
         // function. The previous report demonstrated a 14-byte pattern made
@@ -6890,6 +6901,16 @@ private:
             if (owner && hit <= owner->endVa &&
                 dvarFindVarPatternSize <= owner->endVa - hit)
                 dvarFindVarHits.push_back(hit);
+        }
+        std::vector<uintptr_t> serverClientCountAnchorHits;
+        const size_t serverClientCountAnchorPatternSize =
+            parsePattern(serverClientCountAnchorSignature).size();
+        for (const uintptr_t hit : serverClientCountAnchorPatternHits) {
+            const X64RuntimeFunctionRange* owner =
+                findX64RuntimeFunctionRange(runtimeFunctionRanges, hit);
+            if (owner && hit == owner->beginVa && hit <= owner->endVa &&
+                serverClientCountAnchorPatternSize <= owner->endVa - hit)
+                serverClientCountAnchorHits.push_back(hit);
         }
         QApplication::restoreOverrideCursor();
 
@@ -6964,8 +6985,12 @@ private:
                             dvarFindVarSignature, dvarFindVarPatternHits);
         appendSignatureHits(QStringLiteral("Dvar_FindVar (assinatura inteira em uma faixa .pdata)"),
                             dvarFindVarSignature, dvarFindVarHits);
-        appendSignatureHits(QStringLiteral("g_lobbyData (referencia Croella)"),
+        appendSignatureHits(QStringLiteral("g_lobbyData (referencia Croella; cadeia rejeitada no hash anterior)"),
                             lobbyDataSignature, lobbyDataHits);
+        appendSignatureHits(QStringLiteral("g_svsClientCount anchor (hit bruto)"),
+                            serverClientCountAnchorSignature, serverClientCountAnchorPatternHits);
+        appendSignatureHits(QStringLiteral("g_svsClientCount anchor (.pdata exata + assinatura completa)"),
+                            serverClientCountAnchorSignature, serverClientCountAnchorHits);
 
         lines << QStringLiteral("");
         lines << QStringLiteral("VALIDACAO PE x64 (.pdata / RUNTIME_FUNCTION):");
@@ -7035,6 +7060,85 @@ private:
             appendRuntimeRange(QStringLiteral("Dvar_FindVar"), dvarFindVarHits.front(), dvarFindRange);
         else
             lines << QStringLiteral("Dvar_FindVar: nenhum hit validado; assinatura bruta nao pode cruzar limites .pdata");
+
+        // Cross-check the community IsHost() heuristic without writing or
+        // invoking game code. This reads only the resolved integer global.
+        lines << QStringLiteral("");
+        lines << QStringLiteral("SINAL READ-ONLY g_svsClientCount (CANDIDATO DE SERVIDOR ATIVO):");
+        if (serverClientCountAnchorPatternHits.size() != 1) {
+            lines << QStringLiteral("Âncora bruta ausente/ambígua: %1 hit(s); contador não resolvido.")
+                         .arg(serverClientCountAnchorPatternHits.size());
+        } else if (serverClientCountAnchorHits.size() != 1) {
+            const uintptr_t rawHit = serverClientCountAnchorPatternHits.front();
+            const X64RuntimeFunctionRange* rawOwner =
+                findX64RuntimeFunctionRange(runtimeFunctionRanges, rawHit);
+            if (!rawOwner)
+                lines << QStringLiteral("Âncora rejeitada: sem faixa .pdata única.");
+            else if (rawHit != rawOwner->beginVa)
+                lines << QStringLiteral("Âncora rejeitada: padrão começa dentro da função (offset +0x%1).")
+                             .arg(rawHit - rawOwner->beginVa, 0, 16);
+            else
+                lines << QStringLiteral("Âncora rejeitada: assinatura não cabe integralmente na faixa .pdata.");
+        } else {
+            const uintptr_t anchor = serverClientCountAnchorHits.front();
+            const X64RuntimeFunctionRange* owner =
+                findX64RuntimeFunctionRange(runtimeFunctionRanges, anchor);
+            const X64UnwindInfoSummary unwind = owner
+                ? inspectX64UnwindInfo(pid, module, *owner) : X64UnwindInfoSummary{};
+            lines << QStringLiteral("Âncora única em RVA +0x%1; início .pdata exato; assinatura completa=%2; UNWIND_INFO=%3")
+                         .arg(anchor - module.base, 0, 16)
+                         .arg(owner && anchor == owner->beginVa &&
+                              serverClientCountAnchorPatternSize <= owner->endVa - anchor
+                                  ? QStringLiteral("sim") : QStringLiteral("NAO"))
+                         .arg(unwind.structurallyValid
+                                  ? QStringLiteral("coerente") : QStringLiteral("não validado"));
+            uintptr_t countGlobal = 0;
+            uintptr_t clientsArrayBase = 0;
+            const bool countResolved =
+                anchor <= (std::numeric_limits<uintptr_t>::max)() - 10 &&
+                resolveRipRelativeOperand(pid, anchor + 10,
+                    QByteArray::fromHex("8B05"), 6, &countGlobal);
+            const bool clientsResolved =
+                anchor <= (std::numeric_limits<uintptr_t>::max)() - 16 &&
+                resolveRipRelativeOperand(pid, anchor + 16,
+                    QByteArray::fromHex("488D1D"), 7, &clientsArrayBase);
+            lines << QStringLiteral("g_svsClientCount global: %1")
+                         .arg(countResolved
+                             ? QStringLiteral("0x%1 (RVA %2)").arg(countGlobal, 0, 16)
+                                 .arg(countGlobal >= module.base && countGlobal - module.base < module.imageSize
+                                     ? QStringLiteral("+0x%1").arg(countGlobal - module.base, 0, 16)
+                                     : QStringLiteral("fora do módulo"))
+                             : QStringLiteral("RIP-relative não resolvido"));
+            lines << QStringLiteral("g_svsClients array base (sem leitura de slots): %1")
+                         .arg(clientsResolved
+                             ? QStringLiteral("0x%1 (RVA %2)").arg(clientsArrayBase, 0, 16)
+                                 .arg(clientsArrayBase >= module.base && clientsArrayBase - module.base < module.imageSize
+                                     ? QStringLiteral("+0x%1").arg(clientsArrayBase - module.base, 0, 16)
+                                     : QStringLiteral("fora do módulo"))
+                             : QStringLiteral("RIP-relative não resolvido"));
+            if (!owner || !unwind.structurallyValid || !countResolved) {
+                lines << QStringLiteral("Contador não lido: âncora/UNWIND_INFO/operando não passou nas verificações.");
+            } else {
+                MEMORY_BASIC_INFORMATION countInfo{};
+                if (!queryRemoteRange(pid, countGlobal, sizeof(int32_t), true, &countInfo)) {
+                    lines << QStringLiteral("Contador não lido: destino não está em uma região READWRITE legível.");
+                } else {
+                    QByteArray countBytes;
+                    if (!readProcessBytes(pid, countGlobal, sizeof(int32_t), &countBytes)) {
+                        lines << QStringLiteral("Contador não lido: ReadProcessMemory falhou.");
+                    } else {
+                        int32_t clientCount = -1;
+                        memcpy(&clientCount, countBytes.constData(), sizeof(clientCount));
+                        const bool plausible = clientCount >= 0 && clientCount <= 18;
+                        lines << QStringLiteral("Valor atual de g_svsClientCount: %1 | intervalo plausível 0..18=%2 | região=%3")
+                                     .arg(clientCount)
+                                     .arg(plausible ? QStringLiteral("sim") : QStringLiteral("não"))
+                                     .arg(memoryProtectionName(countInfo.Protect));
+                        lines << QStringLiteral("Leitura comunitária: gscr::IsHost() retorna (*g_svsClientCount > 0). Aqui isso é tratado apenas como candidato a servidor local ativo, não como prova isolada de que a máquina venceu a eleição do host.");
+                    }
+                }
+            }
+        }
 
         // The prior report showed a 0x0A .pdata range for a 14-byte
         // Dvar_FindVar signature. Print the bytes beyond that range and the
