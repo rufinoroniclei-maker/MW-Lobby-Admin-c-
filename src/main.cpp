@@ -3862,8 +3862,8 @@ QStringList buildIw4xDediResearchGuide() {
         QStringLiteral("2. IW4x x64 - party_hostmigration"),
         QStringLiteral("A fonte do IW4x informa que, em x64, a condicao foi compilada como sempre verdadeira e nao resta um DVAR equivalente para desligar a migracao. O projeto contorna comportamentos de migracao por alteracoes internas especificas dessa build. O antigo conselho x86 'party_hostmigration 0' nao deve ser transplantado para IW4x x64."),
         QStringLiteral(""),
-        QStringLiteral("3. Binarios diferentes"),
-        QStringLiteral("IW4x e o multiplayer Steam original (iw4mp.exe) sao alvos distintos. Assinaturas, enderecos, RVAs, ABI, estruturas e flags DVAR do IW4x nao sao perfil validado para o iw4mp.exe do usuario. A assinatura PartyHost_Frame e apenas uma referencia candidata; hash igual/semelhante ou hit unico nao prova funcao nem autoriza hook."),
+        QStringLiteral("3. IW4x x64 - correspondencia com o Steam x64"),
+        QStringLiteral("O IW4x atual foi portado para x64 (commit 9c71fabef3, 24/11/2026) e usa ImageBase preferida 0x140000000. O relatorio deste iw4mp.exe tambem encontra PartyHost_Frame em +0x10FE70 e confirma em +0x10EC64 o Jcc 0F 84 CD 00 00 00; a fonte IW4x altera exatamente o byte +0x10EC66 de CD para EB. Isso e correspondencia de codigo e pre-imagem no alvo, nao apenas semelhanca nominal. O perfil ainda exige SHA-256 exato e validacao de cada ponto antes da escrita."),
         QStringLiteral(""),
         QStringLiteral("4. Servidor dedicado IW4x versus lobby MW2 DEDI"),
         QStringLiteral("O IW4x documenta servidor dedicado iniciado pelo proprio iw4x.exe com -dedicated. Parametros como party_enable, sv_lanonly, net_port e sv_maxclients pertencem ao contexto de configuracao de servidor IW4x; sua presenca/ausencia no iw4mp.exe original nao prova equivalencia."),
@@ -3876,7 +3876,9 @@ QStringList buildIw4xDediResearchGuide() {
         QStringLiteral("O Force Host Steam x64 e um recurso separado deste guia: exige SHA-256 exato do iw4mp.exe, assinaturas unicas em funcoes executaveis e validacao .pdata antes de carregar o bridge. Este guia IW4x nao escreve na memoria, permanece somente leitura e nao aplica configuracoes. Builds diferentes sao recusadas."),
         QStringLiteral(""),
         QStringLiteral("Fontes de referencia:"),
+        QStringLiteral("IW4x x64 support commit: https://github.com/iw4x/iw4x-client/commit/9c71fabef3bba056863d8b9ac38f10224908ea1b"),
         QStringLiteral("IW4x Party.cpp: https://github.com/iw4x/iw4x-client/blob/main/src/Components/Modules/Party.cpp"),
+        QStringLiteral("IW4x Network.cpp: https://github.com/iw4x/iw4x-client/blob/main/src/Components/Modules/Network.cpp"),
         QStringLiteral("IW4x Dvar.cpp: https://github.com/iw4x/iw4x-client/blob/main/src/Components/Modules/Dvar.cpp"),
         QStringLiteral("IW4x Structs.hpp (flag DVAR_ROM): https://github.com/iw4x/iw4x-client/blob/main/src/Game/Structs.hpp"),
         QStringLiteral("IW4x README/dedicated: https://github.com/iw4x/iw4x-client"),
@@ -4056,6 +4058,14 @@ bool writeRemoteBytes(HANDLE process, uintptr_t address, const QByteArray& bytes
     return true;
 }
 
+bool isExpectedMw2SteamImageBase(std::uint64_t headerImageBase,
+                                  std::uintptr_t loadedImageBase) {
+    if (!loadedImageBase)
+        return false;
+    return headerImageBase == mw2steamprofile::kPreferredImageBase ||
+           headerImageBase == static_cast<std::uint64_t>(loadedImageBase);
+}
+
 bool verifyMw2SteamLoadedImageHeaders(DWORD pid, const MainModuleInfo& module,
                                       QString* error) {
     QByteArray dosBytes;
@@ -4080,22 +4090,28 @@ bool verifyMw2SteamLoadedImageHeaders(DWORD pid, const MainModuleInfo& module,
     IMAGE_NT_HEADERS64 nt{};
     memcpy(&nt, ntBytes.constData(), sizeof(nt));
 
-    // O arquivo em disco e validado pelo SHA-256 exato antes desta rotina.
-    // No processo em execucao, o carregador do Windows pode refletir a base
-    // efetiva no campo ImageBase do cabecalho mapeado. Portanto, compare com
-    // MODULEINFO.lpBaseOfDll, nao com a ImageBase preferida do arquivo.
+    // IMAGE_OPTIONAL_HEADER.ImageBase e a base preferida do PE, nao a VA
+    // escolhida pelo ASLR. Alguns loaders/fixtures podem refletir a base viva;
+    // aceitamos apenas a preferida do perfil ou a base viva informada por
+    // MODULEINFO. Todos os RVAs sao somados a module.base, nunca a VA fixa.
     const auto loadedImageBase = static_cast<std::uint64_t>(module.base);
+    const auto preferredImageBase =
+        static_cast<std::uint64_t>(mw2steamprofile::kPreferredImageBase);
     if (nt.Signature != IMAGE_NT_SIGNATURE ||
         nt.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
         nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
-        nt.OptionalHeader.ImageBase != loadedImageBase ||
-        nt.OptionalHeader.SizeOfImage != module.imageSize) {
+        !isExpectedMw2SteamImageBase(nt.OptionalHeader.ImageBase, module.base) ||
+        nt.OptionalHeader.SizeOfImage != module.imageSize ||
+        module.imageSize != mw2steamprofile::kExpectedSizeOfImage) {
         if (error) *error = QStringLiteral(
-            "Cabecalho PE em memoria inconsistente: base no PE=0x%1, "
-            "base carregada=0x%2, SizeOfImage PE=0x%3, modulo=0x%4.")
+            "Cabecalho PE em memoria inconsistente: ImageBase=0x%1 "
+            "(preferida=0x%2, carregada=0x%3), SizeOfImage PE=0x%4 "
+            "(esperado=0x%5), modulo=0x%6.")
             .arg(static_cast<qulonglong>(nt.OptionalHeader.ImageBase), 0, 16)
+            .arg(static_cast<qulonglong>(preferredImageBase), 0, 16)
             .arg(static_cast<qulonglong>(loadedImageBase), 0, 16)
             .arg(nt.OptionalHeader.SizeOfImage, 0, 16)
+            .arg(static_cast<qulonglong>(mw2steamprofile::kExpectedSizeOfImage), 0, 16)
             .arg(static_cast<qulonglong>(module.imageSize), 0, 16);
         return false;
     }
@@ -4305,10 +4321,24 @@ bool applyMw2SteamNatMigrationPattern(
             continue;
         }
 
-        const bool expectedOriginal =
-            site.originalInstruction == mw2steamprofile::OriginalInstruction::ShortConditionalJump
-                ? x64IsShortConditionalJumpAt(functionCode, functionRange.beginVa, address)
-                : x64IsDirectRelativeCall5At(functionCode, functionRange.beginVa, address);
+        bool expectedOriginal = false;
+        switch (site.originalInstruction) {
+        case mw2steamprofile::OriginalInstruction::ShortConditionalJump:
+            expectedOriginal = x64IsShortConditionalJumpAt(
+                functionCode, functionRange.beginVa, address);
+            break;
+        case mw2steamprofile::OriginalInstruction::DirectRelativeCall5:
+            expectedOriginal = x64IsDirectRelativeCall5At(
+                functionCode, functionRange.beginVa, address);
+            break;
+        case mw2steamprofile::OriginalInstruction::NearConditionalJumpRel32LowByte:
+            if (address >= 2) {
+                expectedOriginal = x64IsNearConditionalJumpRel32LowByteAt(
+                    functionCode, functionRange.beginVa, address - 2, address,
+                    QByteArray::fromHex("0F84CD000000"));
+            }
+            break;
+        }
         if (!expectedOriginal) {
             CloseHandle(process);
             if (error) *error = QStringLiteral(
@@ -4510,6 +4540,7 @@ bool runMw2SteamNatMigrationProfileSelfTests(QString* failure) {
         std::strcmp(mw2steamprofile::kTargetExeSha256,
             "926f8a47959f2b24420898d07f599883e0866050d42d5289f94eef546a4a3492") != 0 ||
         mw2steamprofile::kPreferredImageBase != 0x140000000 ||
+        mw2steamprofile::kExpectedSizeOfImage != 0x952C000 ||
         mw2steamprofile::kOpenNatPreferredVa != 0x140426830 ||
         mw2steamprofile::kOpenNatValue != 1 ||
         mw2steamprofile::kMigrationPatchCount != 3) {
@@ -4526,12 +4557,18 @@ bool runMw2SteamNatMigrationProfileSelfTests(QString* failure) {
         return fail(QStringLiteral("enderecos/bytes de migracao nao correspondem ao Party.cpp oficial"));
     }
     if (mw2steamprofile::kMigrationPatches[0].originalInstruction !=
-            mw2steamprofile::OriginalInstruction::ShortConditionalJump ||
+            mw2steamprofile::OriginalInstruction::NearConditionalJumpRel32LowByte ||
         mw2steamprofile::kMigrationPatches[1].originalInstruction !=
             mw2steamprofile::OriginalInstruction::DirectRelativeCall5 ||
         mw2steamprofile::kMigrationPatches[2].originalInstruction !=
             mw2steamprofile::OriginalInstruction::ShortConditionalJump) {
         return fail(QStringLiteral("guardas de pre-imagem dos tres patches inconsistentes"));
+    }
+    constexpr std::uintptr_t aslrBase = 0x00007FF6A8680000ULL;
+    if (!isExpectedMw2SteamImageBase(mw2steamprofile::kPreferredImageBase, aslrBase) ||
+        !isExpectedMw2SteamImageBase(aslrBase, aslrBase) ||
+        isExpectedMw2SteamImageBase(0x150000000ULL, aslrBase)) {
+        return fail(QStringLiteral("PE ImageBase deve aceitar a preferida ou a base ASLR real, e rejeitar outras"));
     }
     if (failure) failure->clear();
     return true;
@@ -5019,14 +5056,17 @@ QString buildMw2SteamNatMigrationReadOnlyScan(DWORD pid) {
     }
 
     report << QStringLiteral("");
-    report << QStringLiteral("FUNCOES QUE CONTEM OS ANTIGOS OFFSETS DE CODIGO:");
+    report << QStringLiteral("FUNCOES QUE CONTEM PONTOS IW4x x64 (DIAGNOSTICO SOMENTE LEITURA):");
     const struct LegacyCodeSite {
         const char* name;
         uintptr_t rva;
     } legacyCodeSites[] = {
-        {"Party migration branch", 0x10EC66},
+        {"Party migration branch rel32 byte", 0x10EC66},
         {"PartyMigrate_Frame", 0x109A69},
-        {"PartyClient_HostTimedOut", 0x10688D}
+        {"PartyClient_HostTimedOut", 0x10688D},
+        {"PartyHost_TimeoutMembers (inlined x64)", 0x110214},
+        {"Steam_JoinLobby migration CALL", 0x107310},
+        {"Steam_JoinLobby migration branch", 0x10731F}
     };
     for (const auto& site : legacyCodeSites) {
         const uintptr_t address = module.base + site.rva;
@@ -5084,12 +5124,15 @@ QString buildMw2SteamNatMigrationReadOnlyScan(DWORD pid) {
     // Keep the legacy addresses visible for comparison, but never interpret
     // these values as authorized write sites.
     report << QStringLiteral("");
-    report << QStringLiteral("ENDERECOS ANTIGOS DO PERFIL IW4x (REFERENCIA SOMENTE):");
+    report << QStringLiteral("PONTOS IW4x x64 (REFERENCIA FONTE; BYTES EM MEMORIA, SOMENTE LEITURA):");
     const struct LegacySite { const char* name; uintptr_t rva; size_t length; } legacySites[] = {
-        {"NAT", 0x426830, 4},
-        {"Party migration branch", 0x10EC66, 16},
+        {"NAT global", 0x426830, 4},
+        {"Party migration branch rel32 byte", 0x10EC66, 16},
         {"PartyMigrate_Frame", 0x109A69, 16},
-        {"PartyClient_HostTimedOut", 0x10688D, 16}
+        {"PartyClient_HostTimedOut", 0x10688D, 16},
+        {"PartyHost_TimeoutMembers (inlined x64)", 0x110214, 16},
+        {"Steam_JoinLobby migration CALL", 0x107310, 16},
+        {"Steam_JoinLobby migration branch", 0x10731F, 16}
     };
     for (const auto& site : legacySites) {
         QByteArray bytes;
@@ -5178,7 +5221,7 @@ public:
         layout->addLayout(controls);
 
         // Force Host
-        auto* fhBox = new QGroupBox(QStringLiteral("FORCE HOST — MW2 Steam x64"));
+        auto* fhBox = new QGroupBox(QStringLiteral("FORCE HOST DIRETO — EXPERIMENTAL / ELEIÇÃO AINDA NÃO VALIDADA"));
         auto* fh = new QVBoxLayout(fhBox);
         auto* r1 = new QHBoxLayout();
         r1->addWidget(new QLabel(QStringLiteral("Processo:")));
@@ -5208,7 +5251,7 @@ public:
         fh->addLayout(reportRow);
 
         auto* r3 = new QHBoxLayout();
-        forceHostButton_ = new QPushButton(QStringLiteral("Ativar Force Host x64"));
+        forceHostButton_ = new QPushButton(QStringLiteral("Force Host direto experimental"));
         forceHostButton_->setCheckable(true);
         forceHostButton_->setEnabled(false);
         forceHostButton_->setMinimumHeight(38);
@@ -5217,14 +5260,29 @@ public:
         forceHostStatus_->setWordWrap(true);
         r3->addWidget(forceHostStatus_, 1);
         fh->addLayout(r3);
-        layout->addWidget(fhBox);
-
-        // Perfil para o executavel original Steam: NAT + neutralizacao de migracao.
+        // A estratégia principal fica acima do controle direto experimental.
+        // Prioridade 1: reproduzir a elegibilidade positiva do CanHostServer.
+        // Prioridade 2: perfil NAT aberto + neutralização dos caminhos de migração.
         auto* iw4xBox = new QGroupBox(QStringLiteral(
-            "MW2 Steam x64 — Diagnostico NAT / Party / Migracao (somente leitura)"));
+            "ESTRATÉGIA PRINCIPAL — ELEGIBILIDADE DE HOST + NAT ABERTO + BLOQUEIO DE MIGRAÇÃO"));
         auto* iw4xLayout = new QVBoxLayout(iw4xBox);
+        auto* eligibilityRow = new QHBoxLayout();
+        auto* eligibilityButton = new QPushButton(QStringLiteral(
+            "PRIORIDADE 1 — Forçar elegibilidade para hospedar"));
+        eligibilityButton->setEnabled(false);
+        eligibilityButton->setToolTip(QStringLiteral(
+            "A referência Scoudcorp/Ultimate retorna true em Live_CanHostServer(int). "
+            "O equivalente x64 precisa ser localizado antes de habilitar este controle."));
+        eligibilityRow->addWidget(eligibilityButton);
+        auto* eligibilityStatus = new QLabel(QStringLiteral(
+            "Scoudcorp: Live_CanHostServer(int) -> true (fonte Win32/x86, VA 0x5C7430). "
+            "O endereço/ABI x64 ainda não foi confirmado; não será transplantado do x86."));
+        eligibilityStatus->setWordWrap(true);
+        eligibilityRow->addWidget(eligibilityStatus, 1);
+        iw4xLayout->addLayout(eligibilityRow);
         auto* iw4xRow = new QHBoxLayout();
-        steamNatMigrationButton_ = new QPushButton(QStringLiteral("Perfil de escrita bloqueado"));
+        steamNatMigrationButton_ = new QPushButton(QStringLiteral(
+            "PRIORIDADE 2 — Aplicar NAT aberto + bloquear migração"));
         steamNatMigrationButton_->setCheckable(true);
         steamNatMigrationButton_->setEnabled(false);
         steamNatMigrationButton_->setMinimumHeight(38);
@@ -5235,9 +5293,12 @@ public:
         iw4xRow->addWidget(steamNatMigrationStatus_, 1);
         iw4xLayout->addLayout(iw4xRow);
         auto* iw4xNote = new QLabel(QStringLiteral(
-            "Os enderecos copiados do IW4x nao correspondem as instrucoes desta build Steam. "
-            "A aplicacao de escrita permanece bloqueada. O scanner abaixo apenas le secoes PE, strings, "
-            "referencias e funcoes .pdata; nao altera a memoria nem garante eleicao inicial do host."));
+            "Perfil x64 derivado do IW4x funcional: NAT global=1 e três pontos de migração do Party.cpp. "
+            "O relatório deste iw4mp.exe confirma o pré-byte 0xCD em +0x10EC66 dentro do Jcc em +0x10EC64. "
+            "A aplicação exige SHA-256 exato, PE/ASLR, .pdata/UNWIND_INFO e pré-imagem das instruções. "
+            "Isto melhora a elegibilidade/estabilidade, mas não garante que seu PC seja eleito host inicial; "
+            "sem migração, se o host cair a sala pode terminar. Três pontos adicionais do IW4x x64 ficam "
+            "em diagnóstico somente leitura até a próxima validação."));
         iw4xNote->setWordWrap(true);
         iw4xLayout->addWidget(iw4xNote);
         auto* natScanRow = new QHBoxLayout();
@@ -5253,6 +5314,7 @@ public:
         natScanRow->addWidget(natMigrationScanStatus_, 1);
         iw4xLayout->addLayout(natScanRow);
         layout->addWidget(iw4xBox);
+        layout->addWidget(fhBox);
 
         // Monitor de coleta observacional: registra amostras sem escrever na memoria do jogo.
         auto* monitorBox = new QGroupBox(QStringLiteral("MONITOR DE COLETA EM TEMPO REAL (somente leitura)"));
@@ -5503,14 +5565,14 @@ private:
             const bool restorationPending = steamNatMigrationProcessId_ != 0;
             const bool profileCandidate = isRetailMw2Process && pid != 0 &&
                 steamProcessIs64 && *steamProcessIs64;
-            // The old IW4x hard-coded RVAs have already been shown not to
-            // match this Steam binary. Keep writes disabled until a build-specific
-            // profile is proven; allow only restoration of changes owned by this app.
-            steamNatMigrationButton_->setEnabled(restorationPending);
+            // IW4x x64 and this Steam image now have direct code-layout evidence
+            // (PartyHost_Frame signature and the +0x10EC66 pre-image). The runtime
+            // still enforces the exact SHA-256 and every patch-site pre-image.
+            steamNatMigrationButton_->setEnabled(restorationPending || profileCandidate);
             if (!restorationPending && steamNatMigrationStatus_) {
                 if (profileCandidate && steamNatMigrationProcessId_ == 0) {
                     steamNatMigrationStatus_->setText(QStringLiteral(
-                        "MW2 Steam x64 detectado (PID %1). Aplicacao bloqueada: offsets NAT/migracao ainda nao validados. Use o scanner somente leitura.")
+                        "MW2 Steam x64 detectado (PID %1). Perfil pronto para validar SHA-256 e todos os bytes antes de qualquer escrita.")
                         .arg(pid));
                 } else if (isRetailMw2Process && (!steamProcessIs64 || !*steamProcessIs64)) {
                     steamNatMigrationStatus_->setText(QStringLiteral(
@@ -8936,7 +8998,7 @@ private:
             if (steamNatMigrationButton_) {
                 QSignalBlocker blocker(steamNatMigrationButton_);
                 steamNatMigrationButton_->setChecked(false);
-                steamNatMigrationButton_->setText(QStringLiteral("Aplicar padrao MW2 Steam"));
+                steamNatMigrationButton_->setText(QStringLiteral("PRIORIDADE 2 — Aplicar NAT aberto + bloquear migração"));
             }
             if (steamNatMigrationStatus_)
                 steamNatMigrationStatus_->setText(reason);
@@ -8960,9 +9022,31 @@ private:
             return;
         }
 
+        const auto confirmation = QMessageBox::question(
+            this, QStringLiteral("Aplicar estratégia principal de host"),
+            QStringLiteral(
+                "O perfil vai abrir o estado NAT e aplicar três alterações x64 do IW4x "
+                "para neutralizar caminhos de migração. Isso NÃO escolhe seu PC como host inicial. "
+                "Como a migração será bloqueada, se o host atual desconectar a sala poderá terminar.\n\n"
+                "A aplicação só continua se o SHA-256 exato e todos os bytes/estruturas esperados forem confirmados.\n\n"
+                "Deseja aplicar?"),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (confirmation != QMessageBox::Yes) {
+            if (steamNatMigrationButton_) {
+                QSignalBlocker blocker(steamNatMigrationButton_);
+                steamNatMigrationButton_->setChecked(false);
+                steamNatMigrationButton_->setText(QStringLiteral(
+                    "PRIORIDADE 2 — Aplicar NAT aberto + bloquear migração"));
+            }
+            if (steamNatMigrationStatus_)
+                steamNatMigrationStatus_->setText(QStringLiteral(
+                    "Aplicação cancelada; nenhuma alteração foi feita."));
+            return;
+        }
+
         if (steamNatMigrationStatus_)
             steamNatMigrationStatus_->setText(QStringLiteral(
-                "Validando SHA-256 do iw4mp.exe, PE x64, .pdata e instrucoes pre-patch..."));
+                "Validando SHA-256, PE x64/ASLR, .pdata e pré-imagem das instruções..."));
         QApplication::setOverrideCursor(Qt::WaitCursor);
 
         std::vector<Mw2SteamSavedPatch> owned;
@@ -9004,8 +9088,8 @@ private:
         if (steamNatMigrationStatus_) {
             steamNatMigrationStatus_->setText(
                 summary + QStringLiteral(
-                    " NAT=aberto; tres pontos de migracao neutralizados. "
-                    "Isto nao forca a eleicao inicial do host."));
+                    " NAT=aberto; três pontos de migração neutralizados. "
+                    "A elegibilidade direta e a eleição inicial do host continuam sendo prioridades separadas."));
         }
     }
 
@@ -9015,7 +9099,7 @@ private:
             if (steamNatMigrationButton_) {
                 QSignalBlocker blocker(steamNatMigrationButton_);
                 steamNatMigrationButton_->setChecked(false);
-                steamNatMigrationButton_->setText(QStringLiteral("Aplicar padrao MW2 Steam"));
+                steamNatMigrationButton_->setText(QStringLiteral("PRIORIDADE 2 — Aplicar NAT aberto + bloquear migração"));
             }
             return;
         }
@@ -9029,7 +9113,7 @@ private:
             QSignalBlocker blocker(steamNatMigrationButton_);
             steamNatMigrationButton_->setChecked(!ok);
             steamNatMigrationButton_->setText(ok
-                ? QStringLiteral("Aplicar padrao MW2 Steam")
+                ? QStringLiteral("PRIORIDADE 2 — Aplicar NAT aberto + bloquear migração")
                 : QStringLiteral("Tentar restaurar alteracoes MW2 Steam"));
         }
         if (ok) {
