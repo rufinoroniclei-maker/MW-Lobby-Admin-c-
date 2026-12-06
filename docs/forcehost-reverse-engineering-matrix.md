@@ -198,3 +198,52 @@ Em vez de procurar apenas referências às strings, seguir o retorno dos helpers
 - O teste Capstone inclui uma sequencia sintetica de registro para validar o calculo do slot global.
 - O botao `SALVAR TXT` exporta o ultimo relatorio completo em UTF-8 com dialogo para escolher local e nome.
 - O Force Host x64 fica bloqueado em dois niveis (UI e DLL) enquanto nao houver validacao independente da ABI dos acessores DVAR, semantica/ABI de PartyHost_Frame e layout PartyData/SessionData no SHA-256 exato. O bloqueio impede a instalacao do hook e as escritas associadas.
+
+
+## 11. Referência x64 adicional — Croella/all-source (2026-12-06)
+
+Fonte consultada no commit [068af9a05514cc42d802f6067d779d0ddd2e5f12](https://github.com/Croella/all-source/commit/068af9a05514cc42d802f6067d779d0ddd2e5f12), em `IW4 CONTROLLER/iw4mp/iw4mp-lobbytools`. O projeto declara configurações x64 e contém uma implementação específica de IW4 multiplayer. Isso torna a fonte mais próxima do alvo do que ferramentas antigas Win32/x86, mas ela não publica o SHA-256 do executável do usuário nem comprova, por si só, que foi compilada contra o mesmo BuildID.
+
+### PartyHost_Frame: correspondência cruzada forte
+
+- [`symbols.h`](https://github.com/Croella/all-source/blob/068af9a05514cc42d802f6067d779d0ddd2e5f12/IW4%20CONTROLLER/iw4mp/iw4mp-lobbytools/common/game/symbols.h) declara a assinatura `44 89 44 24 ? 89 54 24 ? 57` como `PartyHost_Frame`, com protótipo `void(PartyData*, int localControllerIndex, int localClientNum)`.
+- O relatório Steam x64 de 2026-12-06 encontra a mesma assinatura uma única vez em RVA `+0x10FE70`, exatamente no início de uma entrada `.pdata` de `0x51` bytes, com `UNWIND_INFO` estruturalmente coerente; Capstone decodifica 81/81 bytes. A coincidência de assinatura, limite de função e tamanho de rotina dá sustentação forte à identificação do candidato e ao protótipo comunitário.
+- Ainda não é prova absoluta de identidade entre builds nem de todos os detalhes da ABI. A confirmação final exige observar argumentos/chamadores no alvo exato e comparar a assinatura completa em outra execução do hash conhecido.
+
+### Estratégia de matchmaking publicada (não é garantia de host)
+
+Em [`serenity/partyhost.cpp`](https://github.com/Croella/all-source/blob/068af9a05514cc42d802f6067d779d0ddd2e5f12/IW4%20CONTROLLER/iw4mp/iw4mp-lobbytools/serenity/partyhost.cpp), o wrapper do projeto altera os campos `current` dos DVARs antes de chamar o `PartyHost_Frame` original. No ramo ativado, a fonte define:
+
+- `party_connectTimeout = 0`
+- `party_matchedPlayerCount = party_maxplayers`
+- `party_searchPauseTime = 0x7FFFFFFF`
+- `party_maxTeamDiff = 18`
+- `party->session->dyn.publicSlots = party_maxplayers`
+
+No ramo desativado, a fonte atribui `party_connectTimeout = 1000`, `party_matchedPlayerCount = 4`, `party_searchPauseTime = 2000` e `party_maxTeamDiff = 1`. O trecho não restaura explicitamente `publicSlots` ao valor anterior. Esses valores são uma estratégia publicada para influenciar a busca/aceitação de lobby; não provam uma vitória garantida na eleição, e não foram aplicados ao executável do usuário.
+
+A mesma fonte registra `force_host` por `Dvar_RegisterBool` em [`renderer.cpp`](https://github.com/Croella/all-source/blob/068af9a05514cc42d802f6067d779d0ddd2e5f12/IW4%20CONTROLLER/iw4mp/iw4mp-lobbytools/serenity/renderer.cpp). Portanto, `force_host` é um DVAR privado criado pelo mod, não um nome de DVAR stock esperado no `iw4mp.exe`.
+
+### g_svsClientCount: novo sinal candidato, somente leitura
+
+A fonte declara em [`symbols.h`](https://github.com/Croella/all-source/blob/068af9a05514cc42d802f6067d779d0ddd2e5f12/IW4%20CONTROLLER/iw4mp/iw4mp-lobbytools/common/game/symbols.h) uma assinatura de código que contém duas instruções RIP-relative:
+- `mov eax, dword ptr [rip+disp32]` em `match+0xA`, resolvendo `g_svsClientCount` com deslocamento em `match+0xC` e fim da instrução em `match+0x10`;
+- `lea rdx, [rip+disp32]` em `match+0x10`, resolvendo a base de `g_svsClients` com deslocamento em `match+0x13` e fim em `match+0x17`.
+
+Em [`gscr.cpp`](https://github.com/Croella/all-source/blob/068af9a05514cc42d802f6067d779d0ddd2e5f12/IW4%20CONTROLLER/iw4mp/iw4mp-lobbytools/serenity/gscr.cpp), a função comunitária `gscr::IsHost()` simplesmente retorna `count && *count > 0`. Isso é uma pista de que, naquele projeto/build, o contador foi tratado como indicador de servidor local ativo. Não deve ser convertido automaticamente em “este computador é o host” sem confirmação empírica no MW2 Steam x64, em especial no estado de lobby e no estado de jogo.
+
+O scanner 2.1.0 acrescenta uma verificação read-only dessa âncora: exige ocorrência única, início exato de faixa `.pdata`, assinatura integral dentro da faixa, `UNWIND_INFO` coerente e destino do contador em memória `READWRITE` antes de ler o inteiro. O relatório também resolve e exibe a base de `g_svsClients`, mas não lê os slots da matriz. O contador é marcado como plausível apenas entre 0 e 18. A verificação não instala hooks, não executa funções do jogo e não escreve memória.
+
+### Referências comunitárias rejeitadas ou ainda não validadas
+
+- A assinatura comunitária de `Dvar_FindVar` aparece como hit bruto no alvo, mas começa 10 bytes antes da entrada .pdata seguinte e só tem `0x0A` bytes disponíveis dentro da faixa, enquanto o padrão exige 14. É uma concatenação de duas entradas .pdata e permanece rejeitada; não usar esse endereço nem inferir ABI dele.
+- A assinatura comunitária `g_lobbyData` resolve, no relatório do alvo, um slot cujo primeiro campo aponta para a string somente leitura `gameSession`. A cadeia `g_lobbyData -> PartyData -> SessionData` não foi validada; o offset comunitário `SessionData +0x22C` para `publicSlots` está invalidado nessa cadeia e não pode ser lido ou escrito.
+- A estrutura `dvar_t` da referência comunitária coloca `current` em `+0x10`, mas a estrutura local não tem prova independente suficiente para esse hash. Nenhum offset de `dvar_t`, `PartyData` ou `SessionData` será usado para escrita até haver confirmação por disassembly e leitura dinâmica controlada.
+
+### Próxima validação
+
+1. Executar o scanner 2.1.0 com `iw4mp.exe` na tela inicial, dentro de um lobby e durante a partida, mantendo o SHA-256 do executável confirmado.
+2. Comparar quantidade de ocorrências, proprietário `.pdata`, UNWIND_INFO e valor read-only de `g_svsClientCount` entre os três estados.
+3. Usar a nova seção de slots DVAR para mapear referências de runtime de `party_connectTimeout`, `party_matchedPlayerCount`, `party_searchPauseTime` e `party_maxTeamDiff`; distinguir referências de registro de leituras do valor `current`.
+4. Só então reavaliar layout/ABI e o caminho de eleição inicial do host. O gate Force Host continua fechado.
+
