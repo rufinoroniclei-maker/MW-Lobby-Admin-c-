@@ -6917,8 +6917,8 @@ private:
         QStringList lines;
         lines << QStringLiteral("MW2 FORCE HOST - REFERENCIAS RIP-RELATIVAS x64");
         lines << QStringLiteral("IDENTIFICACAO DO SCANNER:");
-        lines << QStringLiteral("Versao do scanner: 2.1.0 (Capstone + slots DVAR + g_svsClientCount)");
-        lines << QStringLiteral("Formato do relatorio: 3");
+        lines << QStringLiteral("Versao do scanner: 2.2.0 (Capstone + corpos consumidores DVAR + chamadas)");
+        lines << QStringLiteral("Formato do relatorio: 4");
         lines << QStringLiteral("Commit fonte: %1").arg(QString::fromLatin1(MW2_LOBBY_ADMIN_GIT_COMMIT));
         lines << QStringLiteral("Executavel do scanner: %1").arg(scannerPath.isEmpty()
             ? QStringLiteral("(indisponivel)") : scannerPath);
@@ -7820,6 +7820,155 @@ private:
                             .arg(ref.instruction);
                     }
                     lines << QStringLiteral("Um XREF identifica acesso ao slot; nao prova sozinho uso do valor na eleicao de host.");
+
+                    lines << QStringLiteral("");
+                    lines << QStringLiteral("FUNCOES CONSUMIDORAS DE DVARS - DISASSEMBLY DOS CORPOS .pdata (SOMENTE LEITURA):");
+                    QMap<qulonglong, QSet<QString>> consumerDvars;
+                    QMap<qulonglong, QMap<QString, int>> consumerDvarReferenceCounts;
+                    for (const X64RipReference& ref : refsToSlots) {
+                        if (ref.instructionAddress >= dvarRegistrationRange->beginVa &&
+                            ref.instructionAddress < dvarRegistrationRange->endVa)
+                            continue;
+                        const X64RuntimeFunctionRange* owner =
+                            findX64RuntimeFunctionRange(runtimeFunctionRanges, ref.instructionAddress);
+                        if (!owner || owner->endVa <= owner->beginVa)
+                            continue;
+                        const qulonglong functionKey = static_cast<qulonglong>(owner->beginVa);
+                        const QString dvarName = dvarBySlot.value(
+                            ref.targetAddress, QStringLiteral("(DVAR sem nome)"));
+                        consumerDvars[functionKey].insert(dvarName);
+                        ++consumerDvarReferenceCounts[functionKey][dvarName];
+                    }
+
+                    QList<qulonglong> consumerFunctionKeys = consumerDvars.keys();
+                    std::sort(consumerFunctionKeys.begin(), consumerFunctionKeys.end(),
+                        [&](qulonglong left, qulonglong right) {
+                            const int leftNames = consumerDvars.value(left).size();
+                            const int rightNames = consumerDvars.value(right).size();
+                            if (leftNames != rightNames)
+                                return leftNames > rightNames;
+                            int leftReferences = 0;
+                            int rightReferences = 0;
+                            for (auto it = consumerDvarReferenceCounts.value(left).cbegin();
+                                 it != consumerDvarReferenceCounts.value(left).cend(); ++it)
+                                leftReferences += it.value();
+                            for (auto it = consumerDvarReferenceCounts.value(right).cbegin();
+                                 it != consumerDvarReferenceCounts.value(right).cend(); ++it)
+                                rightReferences += it.value();
+                            if (leftReferences != rightReferences)
+                                return leftReferences > rightReferences;
+                            return left < right;
+                        });
+
+                    lines << QStringLiteral("Funcoes consumidoras unicas fora do registro: %1")
+                        .arg(static_cast<qulonglong>(consumerFunctionKeys.size()));
+                    lines << QStringLiteral("Ordenacao: quantidade de nomes DVAR distintos, depois referencias RIP ao slot; limite de 20 funcoes.");
+                    constexpr int kMaximumDvarConsumerFunctions = 20;
+                    constexpr size_t kMaximumDvarConsumerInstructions = 48;
+                    constexpr size_t kMaximumDvarConsumerCalls = 20;
+                    int emittedConsumerFunctions = 0;
+                    for (const qulonglong functionKey : consumerFunctionKeys) {
+                        if (emittedConsumerFunctions >= kMaximumDvarConsumerFunctions)
+                            break;
+                        const uintptr_t functionStart = static_cast<uintptr_t>(functionKey);
+                        const X64RuntimeFunctionRange* consumerRange =
+                            findX64RuntimeFunctionRange(runtimeFunctionRanges, functionStart);
+                        if (!consumerRange) {
+                            lines << QStringLiteral("Funcao +0x%1: faixa .pdata ausente/ambigua; ignorada.")
+                                .arg(functionStart >= module.base
+                                    ? functionStart - module.base : 0, 0, 16);
+                            continue;
+                        }
+
+                        const size_t functionSize = static_cast<size_t>(
+                            consumerRange->endVa - consumerRange->beginVa);
+                        const QSet<QString> names = consumerDvars.value(functionKey);
+                        int referenceCount = 0;
+                        const QMap<QString, int> perNameCounts =
+                            consumerDvarReferenceCounts.value(functionKey);
+                        QStringList nameSummaries;
+                        for (auto it = perNameCounts.cbegin(); it != perNameCounts.cend(); ++it) {
+                            referenceCount += it.value();
+                            nameSummaries.append(QStringLiteral("%1 (%2)")
+                                .arg(it.key()).arg(it.value()));
+                        }
+
+                        lines << QStringLiteral("");
+                        lines << QStringLiteral("=== CONSUMIDOR DVAR %1 ===")
+                            .arg(++emittedConsumerFunctions);
+                        lines << QStringLiteral("Funcao RVA=+0x%1 ate +0x%2 | tamanho=0x%3 | DVARs distintos=%4 | XREFs=%5")
+                            .arg(consumerRange->beginVa - module.base, 0, 16)
+                            .arg(consumerRange->endVa - module.base, 0, 16)
+                            .arg(static_cast<qulonglong>(functionSize), 0, 16)
+                            .arg(names.size())
+                            .arg(referenceCount);
+                        lines << QStringLiteral("Slots referenciados: %1")
+                            .arg(nameSummaries.join(QStringLiteral(", ")));
+
+                        if (functionSize == 0 || functionSize > 64 * 1024) {
+                            lines << QStringLiteral("Disassembly omitido: tamanho da funcao fora do limite de 64 KiB.");
+                            continue;
+                        }
+                        const X64UnwindInfoSummary consumerUnwind =
+                            inspectX64UnwindInfo(pid, module, *consumerRange);
+                        lines << QStringLiteral("UNWIND_INFO: legivel=%1 | estruturalmente_coerente=%2%3")
+                            .arg(consumerUnwind.readable ? QStringLiteral("sim") : QStringLiteral("nao"))
+                            .arg(consumerUnwind.structurallyValid ? QStringLiteral("sim") : QStringLiteral("nao"))
+                            .arg(consumerUnwind.issue.isEmpty()
+                                ? QString() : QStringLiteral(" | motivo=%1").arg(consumerUnwind.issue));
+                        if (!consumerUnwind.readable || !consumerUnwind.structurallyValid) {
+                            lines << QStringLiteral("Disassembly omitido: UNWIND_INFO nao passou na verificacao estrutural.");
+                            continue;
+                        }
+
+                        QByteArray consumerCode;
+                        if (!readProcessBytes(pid, consumerRange->beginVa, functionSize, &consumerCode)) {
+                            lines << QStringLiteral("Disassembly omitido: leitura integral da funcao falhou.");
+                            continue;
+                        }
+                        const X64DisassemblySummary consumerDisassembly =
+                            disassembleX64ReadOnly(consumerCode, consumerRange->beginVa,
+                                slotLabels, kMaximumDvarConsumerInstructions);
+                        lines << QStringLiteral("Capstone x64: disponivel=%1 | completo=%2 | instrucoes=%3 | bytes=%4/%5")
+                            .arg(consumerDisassembly.available ? QStringLiteral("sim") : QStringLiteral("nao"))
+                            .arg(consumerDisassembly.complete ? QStringLiteral("sim") : QStringLiteral("nao"))
+                            .arg(static_cast<qulonglong>(consumerDisassembly.instructionCount))
+                            .arg(static_cast<qulonglong>(consumerDisassembly.bytesDecoded))
+                            .arg(static_cast<qulonglong>(functionSize));
+                        if (!consumerDisassembly.available) {
+                            lines << QStringLiteral("Capstone: %1").arg(consumerDisassembly.error);
+                        } else {
+                            for (const QString& instruction : consumerDisassembly.relevantInstructions)
+                                lines << QStringLiteral("  %1").arg(instruction);
+                        }
+
+                        size_t decodedConsumerInstructions = 0;
+                        size_t decodedConsumerBytes = 0;
+                        const auto consumerCalls = decodeRuntimeFunctionDirectCalls(
+                            pid, *consumerRange, kMaximumDvarConsumerCalls,
+                            &decodedConsumerInstructions, &decodedConsumerBytes);
+                        lines << QStringLiteral("CALLs diretos decodificados sequencialmente: %1 | instrucoes=%2 | bytes=%3/%4")
+                            .arg(static_cast<qulonglong>(consumerCalls.size()))
+                            .arg(static_cast<qulonglong>(decodedConsumerInstructions))
+                            .arg(static_cast<qulonglong>(decodedConsumerBytes))
+                            .arg(static_cast<qulonglong>(functionSize));
+                        for (const RelativeCallCandidate& call : consumerCalls) {
+                            const X64RuntimeFunctionRange* calleeRange =
+                                findX64RuntimeFunctionRange(runtimeFunctionRanges, call.targetVa);
+                            lines << QStringLiteral("  CALL instrRVA=+0x%1 -> alvo=%2 | .pdata_unica=%3")
+                                .arg(call.instructionVa - module.base, 0, 16)
+                                .arg(call.targetVa >= module.base
+                                    ? QStringLiteral("+0x%1").arg(call.targetVa - module.base, 0, 16)
+                                    : QStringLiteral("fora do modulo"))
+                                .arg(calleeRange ? QStringLiteral("sim") : QStringLiteral("nao"));
+                        }
+                    }
+                    if (consumerFunctionKeys.size() > kMaximumDvarConsumerFunctions) {
+                        lines << QStringLiteral("Funcoes consumidoras adicionais omitidas pelo limite: %1")
+                            .arg(consumerFunctionKeys.size() - kMaximumDvarConsumerFunctions);
+                    }
+                    lines << QStringLiteral("A leitura do slot e do corpo da funcao continua sendo evidencia de referencia; nao atribui semantica ao DVAR nem prova participacao na eleicao do host.");
+
                 }
             }
         }
