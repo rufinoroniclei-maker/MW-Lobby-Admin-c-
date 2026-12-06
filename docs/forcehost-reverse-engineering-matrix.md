@@ -242,8 +242,41 @@ O scanner 2.1.0 acrescenta uma verificação read-only dessa âncora: exige ocor
 
 ### Próxima validação
 
-1. Executar o scanner 2.1.0 com `iw4mp.exe` na tela inicial, dentro de um lobby e durante a partida, mantendo o SHA-256 do executável confirmado.
+1. Executar o scanner 2.2.0 com `iw4mp.exe` em estados distintos (jogo em execução sem roster, dentro de uma sala com jogadores e lobby com roster completo), mantendo o SHA-256 do executável confirmado.
 2. Comparar quantidade de ocorrências, proprietário `.pdata`, UNWIND_INFO e valor read-only de `g_svsClientCount` entre os três estados.
-3. Usar a nova seção de slots DVAR para mapear referências de runtime de `party_connectTimeout`, `party_matchedPlayerCount`, `party_searchPauseTime` e `party_maxTeamDiff`; distinguir referências de registro de leituras do valor `current`.
+3. Usar a análise de corpos consumidores da versão 2.2.0 para seguir as referências de `party_minplayers`, `party_matchedPlayerCount`, `party_searchPauseTime`, `party_maxTeamDiff` e `party_connectTimeout`; verificar quais instruções realmente desreferenciam o objeto DVAR e quais condições controlam os caminhos.
 4. Só então reavaliar layout/ABI e o caminho de eleição inicial do host. O gate Force Host continua fechado.
 
+
+
+## 12. Scanner 2.2.0 — disassembly das funções consumidoras de DVAR
+
+A versão 2.2.0 avança do inventário de XREFs para o contexto do código que acessa os slots globais dos DVARs. O scanner continua estritamente read-only e acrescenta estas etapas:
+
+- Agrupa referências RIP-relative a slots DVAR que estejam fora da rotina de registro, usando o início da faixa .pdata proprietária como identidade da função.
+- Ordena as funções pelo número de nomes DVAR distintos referenciados e, em seguida, pela quantidade de referências ao slot. O relatório limita a saída às 20 primeiras funções para manter o tamanho controlado.
+- Para cada função selecionada, valida a faixa .pdata, o limite de tamanho de 64 KiB e a coerência estrutural do UNWIND_INFO antes de ler e decodificar o corpo completo com Capstone.
+- Exibe instruções RIP-relative que apontam aos slots DVAR, instruções relevantes adjacentes e chamadas diretas decodificadas sequencialmente. Cada destino de CALL é marcado apenas quanto à existência de uma faixa .pdata única.
+- Limita a saída a 48 instruções relevantes e 20 chamadas diretas por função. Falhas de leitura, disassembly incompleto e UNWIND_INFO inválido são reportados, não tratados como sucesso.
+
+### Funções prioritárias já identificadas pelos XREFs do relatório anterior
+
+Os seguintes pontos são inícios de funções .pdata que referenciam slots DVAR, ainda sem semântica atribuída:
+
+| RVA da função | DVARs associados pelos slots |
+|---|---|
+| +0x10FEE9 | party_minplayers, party_matchedPlayerCount |
+| +0x10EBBD | party_minplayers, party_maxTeamDiff |
+| +0x111793 | party_searchPauseTime |
+| +0x10439D, +0x109B40 | party_connectTimeout |
+| +0x261FD0 | party_IAmSelected |
+
+A presença desses XREFs mostra que o código alcança o slot que guarda um ponteiro DVAR. A nova etapa precisa mostrar, no corpo da função, se esse ponteiro é desreferenciado, qual campo é consultado e quais branches/calls são dependentes do valor. Mesmo uma leitura confirmada do campo current não prova, isoladamente, que a rotina decide o vencedor da eleição de host: pode fazer parte de timeout, filtragem, composição de lobby, matchmaking ou migração.
+
+### Interpretação e bloqueios mantidos
+
+- O nome do campo current não é presumido a partir de layouts de IW4x ou de projetos x86. Até a estrutura ser validada no hash exato, o relatório só classifica instruções e offsets observados.
+- Um CALL direto identificado por limites de instrução e uma entrada .pdata é uma relação de fluxo estático; não é prova de que aquele callee execute sempre ou tome uma decisão de host.
+- A ordem de prioridade serve para escolher quais corpos inspecionar, não é uma classificação funcional automática.
+- O scanner não lê nem escreve objetos DVAR por offsets presumidos, não invoca funções do jogo, não instala hook e não altera memória.
+- Permanecem pendentes a validação independente da ABI dos acessores DVAR, o layout efetivo PartyData/SessionData/Dvar e o algoritmo de eleição inicial do host. O gate Force Host continua fechado.
