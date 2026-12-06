@@ -70,5 +70,10 @@ bool x64IsNearConditionalJumpRel32LowByteAt(
     const QByteArray& functionCode, uintptr_t functionBase,
     uintptr_t instructionAddress, uintptr_t patchAddress,
     const QByteArray& expectedInstructionBytes);
+// Ensures an exact byte span from an instruction boundary contains only
+// complete x64 instructions; useful before replacing a short function body.
+bool x64HasCompleteInstructionSpanAt(
+    const QByteArray& functionCode, uintptr_t functionBase,
+    uintptr_t instructionAddress, std::size_t spanBytes);
 bool x64IsDirectRelativeCall5At(
     const QByteArray& functionCode, uintptr_t functionBase, uintptr_t instructionAddress);
