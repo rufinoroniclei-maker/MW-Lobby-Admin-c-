@@ -7186,9 +7186,25 @@ private:
         lines << QStringLiteral("Referencias RIP indiretas encontradas: %1").arg(indirectReferenceCount);
 
         lines << QStringLiteral("");
-        lines << QStringLiteral("DVARs DE NAT / MIGRACAO SEM XREF RIP DIRETO:");
-        const QStringList migrationDvars = {
+        lines << QStringLiteral("RESUMO DE REFERENCIAS RIP PARA DVARS DE HOST / NAT / PARTY / MIGRACAO:");
+        lines << QStringLiteral("A tabela mede referencias ao nome da string, nao prova que o valor do DVAR seja consultado em tempo de execucao ou altere a eleicao do host.");
+        const QStringList trackedDvars = {
+            QStringLiteral("party_host"),
+            QStringLiteral("party_hostmigration"),
+            QStringLiteral("party_IAmSelected"),
             QStringLiteral("requireOpenNat"),
+            QStringLiteral("xblive_hostingprivateparty"),
+            QStringLiteral("xblive_privatematch"),
+            QStringLiteral("Live_CanHostServer"),
+            QStringLiteral("CanHostServer"),
+            QStringLiteral("party_connectTimeout"),
+            QStringLiteral("party_minplayers"),
+            QStringLiteral("party_maxplayers"),
+            QStringLiteral("party_matchedPlayerCount"),
+            QStringLiteral("party_searchPauseTime"),
+            QStringLiteral("party_maxTeamDiff"),
+            QStringLiteral("bandwidthtest_enable"),
+            QStringLiteral("party_autoTeams"),
             QStringLiteral("partymigrate_pingtest_retry"),
             QStringLiteral("partymigrate_pingtest_timeout"),
             QStringLiteral("partymigrate_selectiontime"),
@@ -7198,8 +7214,8 @@ private:
             QStringLiteral("partymigrate_timeout"),
             QStringLiteral("partymigrate_timeoutmax")
         };
-        for (const QString& dvarName : migrationDvars) {
-            const bool hasString = !stringHits.value(dvarName).isEmpty();
+        for (const QString& dvarName : trackedDvars) {
+            const int stringCount = stringHits.value(dvarName).size();
             const int directCount = static_cast<int>(std::count_if(
                 references.cbegin(), references.cend(),
                 [&](const RipStringReference& reference) {
@@ -7210,17 +7226,18 @@ private:
                 [&](const RipStringReference& reference) {
                     return reference.label == dvarName && reference.viaPointerTable;
                 }));
-            if (hasString && directCount == 0 && indirectCount > 0) {
-                lines << QStringLiteral("%1: nenhum XREF RIP direto; %2 referencia(s) RIP indireta(s) via slot de ponteiro.")
-                             .arg(dvarName).arg(indirectCount);
-            } else if (hasString && directCount == 0) {
-                lines << QStringLiteral("%1: string presente, nenhum XREF RIP direto ou indireto encontrado nas regioes e no limite varridos.")
-                             .arg(dvarName);
-            } else if (!hasString) {
-                lines << QStringLiteral("%1: string nao encontrada nesta build.").arg(dvarName);
-            }
+            QString state;
+            if (stringCount == 0)
+                state = QStringLiteral("NOME NAO ENCONTRADO");
+            else if (directCount > 0 || indirectCount > 0)
+                state = QStringLiteral("REFERENCIA ENCONTRADA; SEMANTICA PENDENTE");
+            else
+                state = QStringLiteral("STRING PRESENTE; XREF NAO ENCONTRADO");
+            lines << QStringLiteral("%1 | strings=%2 | RIP direto=%3 | RIP indireto=%4 | %5")
+                .arg(dvarName).arg(stringCount).arg(directCount).arg(indirectCount).arg(state);
         }
-        lines << QStringLiteral("IMPORTANTE: ausencia de referencias diretas ou desta forma simples de indirecao nao exclui lookup por hash, ponteiros codificados, acesso por registrador, cadeias mais profundas ou construcao dinamica de nomes.");
+        lines << QStringLiteral("IMPORTANTE: referencias na rotina +0x10A740 e na rotina +0x292600 podem pertencer ao registro/inicializacao dos DVARs; nao devem ser interpretadas como leitura do valor em uma decisao de host.");
+        lines << QStringLiteral("Ausencia de referencia direta ou desta forma simples de indirecao nao exclui lookup por hash, ponteiros codificados, acesso por registrador, cadeias mais profundas ou construcao dinamica de nomes.");
 
         lines << QStringLiteral("FUNCOES .pdata QUE CONTEM REFERENCIAS RIP AOS NOMES/DVARS:");
         lines << QStringLiteral("Funcoes com faixa .pdata unica: %1 | referencias sem faixa unica: %2")
@@ -7324,6 +7341,8 @@ private:
                 lines << QStringLiteral("(nenhuma sequencia E8 rel32 encontrada)");
             if (indirectControls.empty())
                 lines << QStringLiteral("(nenhum padrao FF 15/FF 25 encontrado)");
+            lines << QStringLiteral("Campos observados em PartyHost_Frame: cmp qword ptr [RDI+0x1800], RAX e cmp dword ptr [RDI+0x1870], 0, apos chamadas auxiliares.");
+            lines << QStringLiteral("Os papeis desses campos e a estrutura apontada por RDI ainda nao foram identificados para este hash x64. A coincidencia de +0x1800 com campo de layout comunitario x86 nao valida o layout.");
             lines << QStringLiteral("");
             lines << QStringLiteral("FUNCOES-ALVO DAS CHAMADAS DE PartyHost_Frame:");
             QSet<uintptr_t> inspectedCallTargets;
@@ -7631,6 +7650,7 @@ private:
         int passed = 0;
         int failed = 0;
         int warnings = 0;
+        int information = 0;
         auto addCheck = [&](const QString& label, bool ok, const QString& detail) {
             report << QStringLiteral("[%1] %2 - %3")
                 .arg(ok ? QStringLiteral("PASSOU") : QStringLiteral("FALHOU"), label, detail);
@@ -7639,6 +7659,10 @@ private:
         auto addWarning = [&](const QString& label, const QString& detail) {
             report << QStringLiteral("[ATENCAO] %1 - %2").arg(label, detail);
             ++warnings;
+        };
+        auto addInformation = [&](const QString& label, const QString& detail) {
+            report << QStringLiteral("[INFO] %1 - %2").arg(label, detail);
+            ++information;
         };
 
         QString testFailure;
@@ -7654,9 +7678,8 @@ private:
         addCheck(QStringLiteral("Processo MW2 x64"),
                  bitness.has_value() && *bitness,
                  QStringLiteral("iw4mp.exe localizado e arquitetura x64 confirmada"));
-        addCheck(QStringLiteral("Force Host automatico bloqueado"),
-                 forceHostButton_ && !forceHostButton_->isEnabled(),
-                 QStringLiteral("nenhuma escrita automatica esta habilitada"));
+        addInformation(QStringLiteral("Force Host automatico"),
+            QStringLiteral("nao ha escrita automatica; a ativacao do Force Host x64 exige acao manual e passa pelas validacoes do perfil"));
 
         const QString exeHash = processSha256(pid).toLower();
         const QString expectedHash = QStringLiteral("926f8a47959f2b24420898d07f599883e0866050d42d5289f94eef546a4a3492");
@@ -7739,8 +7762,8 @@ private:
         report << QStringLiteral("========== INVENTARIO DE PROCESSOS / REDE / SERVICOS ==========");
         report << processEcosystem.report;
         report << QStringLiteral("");
-        report << QStringLiteral("RESUMO DOS TESTES: %1 aprovados | %2 falharam | %3 avisos/validacoes de campo pendentes")
-            .arg(passed).arg(failed).arg(warnings);
+        report << QStringLiteral("RESUMO DOS TESTES: %1 aprovados | %2 falharam | %3 avisos/validacoes de campo pendentes | %4 informacoes")
+            .arg(passed).arg(failed).arg(warnings).arg(information);
         report << QStringLiteral("Avisos de campo dependem de jogo aberto, Npcap, interface Realtek selecionada e trafego real.");
         report << QStringLiteral("");
         report << QStringLiteral("========== DIAGNOSTICO DO PERFIL LEGADO x86 (SOMENTE LEITURA) ==========");
@@ -7753,13 +7776,13 @@ private:
 
         lastForceHostReport_ = report.join(QLatin1Char('\n'));
         QApplication::clipboard()->setText(lastForceHostReport_);
-        forceHostStatus_->setText(QStringLiteral("Relatorio completo copiado | %1 aprovados | %2 falhas | %3 avisos")
-            .arg(passed).arg(failed).arg(warnings));
+        forceHostStatus_->setText(QStringLiteral("Relatorio completo copiado | %1 aprovados | %2 falhas | %3 avisos | %4 informacoes")
+            .arg(passed).arg(failed).arg(warnings).arg(information));
         QMessageBox box(this);
         box.setIcon(failed == 0 ? QMessageBox::Information : QMessageBox::Warning);
         box.setWindowTitle(QStringLiteral("Relatorio automatico completo"));
-        box.setText(QStringLiteral("Relatorio gerado e copiado. %1 testes aprovados, %2 falhas e %3 avisos.")
-            .arg(passed).arg(failed).arg(warnings));
+        box.setText(QStringLiteral("Relatorio gerado e copiado. %1 testes aprovados, %2 falhas, %3 avisos e %4 informacoes.")
+            .arg(passed).arg(failed).arg(warnings).arg(information));
         box.setDetailedText(lastForceHostReport_);
         box.exec();
     }
