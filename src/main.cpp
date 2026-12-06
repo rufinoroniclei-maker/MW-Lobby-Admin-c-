@@ -286,12 +286,6 @@ DWORD findProcessId(const QString& processName) {
 }
 
 GameKind detectGame(QString* processNameOut = nullptr) {
-    // IW4x has its own game executable. Detect it before the retail Steam binary.
-    if (findProcessId(QStringLiteral("iw4x.exe"))) {
-        if (processNameOut)
-            *processNameOut = QStringLiteral("iw4x.exe");
-        return GameKind::MW2;
-    }
     if (findProcessId(QStringLiteral("iw4mp.exe"))) {
         if (processNameOut)
             *processNameOut = QStringLiteral("iw4mp.exe");
@@ -3854,7 +3848,7 @@ bool runResearchGuardSelfTests(QString* failure) {
 }
 
 
-struct Iw4xSavedPatch {
+struct Mw2SteamSavedPatch {
     uintptr_t address = 0;
     QByteArray original;
     QByteArray replacement;
@@ -3969,7 +3963,7 @@ bool writeRemoteBytes(HANDLE process, uintptr_t address, const QByteArray& bytes
     return true;
 }
 
-bool verifyIw4xPreferredImageBase(DWORD pid, const MainModuleInfo& module,
+bool verifyMw2SteamPreferredImageBase(DWORD pid, const MainModuleInfo& module,
                                  QString* error) {
     QByteArray dosBytes;
     if (!readProcessBytes(pid, module.base, sizeof(IMAGE_DOS_HEADER), &dosBytes)) {
@@ -3995,7 +3989,7 @@ bool verifyIw4xPreferredImageBase(DWORD pid, const MainModuleInfo& module,
     if (nt.Signature != IMAGE_NT_SIGNATURE ||
         nt.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
         nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
-        nt.OptionalHeader.ImageBase != iw4xprofile::kPreferredImageBase ||
+        nt.OptionalHeader.ImageBase != mw2steamprofile::kPreferredImageBase ||
         nt.OptionalHeader.SizeOfImage != module.imageSize) {
         if (error) *error = QStringLiteral(
             "O PE nao corresponde ao perfil x64: imagem-base preferida/tamanho/arquitetura diferentes.");
@@ -4052,8 +4046,8 @@ bool findUniqueRuntimeRangeForPatch(
     return true;
 }
 
-bool applyIw4xNatMigrationPattern(
-    DWORD pid, std::vector<Iw4xSavedPatch>* ownedPatches,
+bool applyMw2SteamNatMigrationPattern(
+    DWORD pid, std::vector<Mw2SteamSavedPatch>* ownedPatches,
     uintptr_t* outModuleBase, QString* outSummary, QString* error) {
     if (ownedPatches) ownedPatches->clear();
     if (outModuleBase) *outModuleBase = 0;
@@ -4070,30 +4064,34 @@ bool applyIw4xNatMigrationPattern(
 
     const QString executableName = QFileInfo(processImagePath(pid)).fileName();
     if (executableName.compare(
-            QString::fromLatin1(iw4xprofile::kTargetExecutableName),
+            QString::fromLatin1(mw2steamprofile::kTargetExecutableName),
             Qt::CaseInsensitive) != 0) {
         if (error) *error = QStringLiteral(
-            "O perfil IW4x exige o processo iw4x.exe; processo detectado: %1.")
+            "O perfil exige o iw4mp.exe original; processo detectado: %1.")
             .arg(executableName.isEmpty() ? QStringLiteral("(indisponivel)") : executableName);
         return false;
     }
 
-    if (!remoteModuleBase(pid, QString::fromLatin1(iw4xprofile::kRequiredModuleName))) {
+    const QString observedHash = processSha256(pid);
+    const QString expectedHash = QString::fromLatin1(mw2steamprofile::kTargetExeSha256);
+    if (observedHash.compare(expectedHash, Qt::CaseInsensitive) != 0) {
         if (error) *error = QStringLiteral(
-            "iw4x.dll nao esta carregada. O perfil IW4x nao sera aplicado ao MW2 Steam puro.");
+            "SHA-256 do iw4mp.exe nao reconhecido. Detectado: %1 | esperado: %2. Nenhuma escrita foi feita.")
+            .arg(observedHash.isEmpty() ? QStringLiteral("(indisponivel)") : observedHash,
+                 expectedHash);
         return false;
     }
 
     MainModuleInfo module;
     if (!getMainModuleInfo(pid, &module) ||
-        !verifyIw4xPreferredImageBase(pid, module, error)) {
+        !verifyMw2SteamPreferredImageBase(pid, module, error)) {
         if (error && error->isEmpty())
             *error = QStringLiteral("Nao foi possivel validar a imagem principal x64.");
         return false;
     }
 
     const uintptr_t natRva =
-        iw4xprofile::kOpenNatPreferredVa - iw4xprofile::kPreferredImageBase;
+        mw2steamprofile::kOpenNatPreferredVa - mw2steamprofile::kPreferredImageBase;
     if (natRva > module.imageSize || sizeof(std::int32_t) > module.imageSize - natRva ||
         module.base > (std::numeric_limits<uintptr_t>::max)() - natRva) {
         if (error) *error = QStringLiteral("RVA do ajuste de NAT fora da imagem principal.");
@@ -4118,7 +4116,7 @@ bool applyIw4xNatMigrationPattern(
         QString label;
     };
     std::vector<PendingPatch> pending;
-    pending.reserve(1 + iw4xprofile::kMigrationPatchCount);
+    pending.reserve(1 + mw2steamprofile::kMigrationPatchCount);
 
     QString regionError;
     if (!isCommittedRemoteImageRange(process, module.base, natAddress,
@@ -4137,9 +4135,9 @@ bool applyIw4xNatMigrationPattern(
     std::int32_t natValue = 0;
     memcpy(&natValue, natOriginal.constData(), sizeof(natValue));
     QByteArray natReplacement(static_cast<qsizetype>(sizeof(std::int32_t)), '\0');
-    const std::int32_t openNat = iw4xprofile::kOpenNatValue;
+    const std::int32_t openNat = mw2steamprofile::kOpenNatValue;
     memcpy(natReplacement.data(), &openNat, sizeof(openNat));
-    if (natValue == iw4xprofile::kOpenNatValue) {
+    if (natValue == mw2steamprofile::kOpenNatValue) {
         // IW4x already applied this part. Do not claim ownership or restore it.
     } else if (natValue == 0) {
         pending.push_back({natAddress, natOriginal, natReplacement,
@@ -4159,10 +4157,10 @@ bool applyIw4xNatMigrationPattern(
         return false;
     }
 
-    std::size_t alreadyApplied = natValue == iw4xprofile::kOpenNatValue ? 1 : 0;
-    for (std::size_t i = 0; i < iw4xprofile::kMigrationPatchCount; ++i) {
-        const auto& site = iw4xprofile::kMigrationPatches[i];
-        const uintptr_t rva = site.preferredVa - iw4xprofile::kPreferredImageBase;
+    std::size_t alreadyApplied = natValue == mw2steamprofile::kOpenNatValue ? 1 : 0;
+    for (std::size_t i = 0; i < mw2steamprofile::kMigrationPatchCount; ++i) {
+        const auto& site = mw2steamprofile::kMigrationPatches[i];
+        const uintptr_t rva = site.preferredVa - mw2steamprofile::kPreferredImageBase;
         if (rva > module.imageSize || site.length > module.imageSize - rva ||
             module.base > (std::numeric_limits<uintptr_t>::max)() - rva) {
             CloseHandle(process);
@@ -4204,7 +4202,7 @@ bool applyIw4xNatMigrationPattern(
         }
 
         const bool expectedOriginal =
-            site.originalInstruction == iw4xprofile::OriginalInstruction::ShortConditionalJump
+            site.originalInstruction == mw2steamprofile::OriginalInstruction::ShortConditionalJump
                 ? x64IsShortConditionalJumpAt(functionCode, functionRange.beginVa, address)
                 : x64IsDirectRelativeCall5At(functionCode, functionRange.beginVa, address);
         if (!expectedOriginal) {
@@ -4218,14 +4216,14 @@ bool applyIw4xNatMigrationPattern(
         pending.push_back({address, current, desired, QString::fromLatin1(site.name)});
     }
 
-    std::vector<Iw4xSavedPatch> applied;
+    std::vector<Mw2SteamSavedPatch> applied;
     applied.reserve(pending.size());
     for (const auto& item : pending) {
         QString writeError;
         if (!writeRemoteBytes(process, item.address, item.replacement, &writeError)) {
             bool rollbackOk = true;
             QString rollbackError;
-            std::vector<Iw4xSavedPatch> stillApplied;
+            std::vector<Mw2SteamSavedPatch> stillApplied;
             auto rememberIfChanged = [&](uintptr_t address,
                                          const QByteArray& original,
                                          const QString& label) {
@@ -4279,9 +4277,9 @@ bool applyIw4xNatMigrationPattern(
     *ownedPatches = std::move(applied);
     *outModuleBase = module.base;
     const std::size_t changedCount = ownedPatches->size();
-    const std::size_t total = 1 + iw4xprofile::kMigrationPatchCount;
+    const std::size_t total = 1 + mw2steamprofile::kMigrationPatchCount;
     *outSummary = QStringLiteral(
-        "Perfil IW4x verificado: %1/%2 pontos ja estavam no estado desejado; %3 alterados por este aplicativo.")
+        "Perfil MW2 Steam verificado: %1/%2 pontos ja estavam no estado desejado; %3 alterados por este aplicativo.")
         .arg(static_cast<qulonglong>(alreadyApplied))
         .arg(static_cast<qulonglong>(total))
         .arg(static_cast<qulonglong>(changedCount));
@@ -4289,9 +4287,9 @@ bool applyIw4xNatMigrationPattern(
     return true;
 }
 
-bool restoreIw4xNatMigrationPattern(
+bool restoreMw2SteamNatMigrationPattern(
     DWORD pid, uintptr_t expectedModuleBase,
-    std::vector<Iw4xSavedPatch>* ownedPatches, QString* summary, QString* error) {
+    std::vector<Mw2SteamSavedPatch>* ownedPatches, QString* summary, QString* error) {
     if (!ownedPatches || !summary) {
         if (error) *error = QStringLiteral("Estado de restauracao IW4x invalido.");
         return false;
@@ -4310,7 +4308,7 @@ bool restoreIw4xNatMigrationPattern(
     if (!process) {
         if (GetLastError() == ERROR_INVALID_PARAMETER) {
             ownedPatches->clear(); // The target process no longer exists.
-            *summary = QStringLiteral("O processo IW4x terminou; nao ha memoria ativa para restaurar.");
+            *summary = QStringLiteral("O processo MW2 Steam terminou; nao ha memoria ativa para restaurar.");
             if (error) error->clear();
             return true;
         }
@@ -4323,18 +4321,22 @@ bool restoreIw4xNatMigrationPattern(
     if (!GetExitCodeProcess(process, &exitCode) || exitCode != STILL_ACTIVE) {
         CloseHandle(process);
         ownedPatches->clear();
-        *summary = QStringLiteral("O processo IW4x terminou; memoria liberada pelo Windows.");
+        *summary = QStringLiteral("O processo MW2 Steam terminou; memoria liberada pelo Windows.");
         if (error) error->clear();
         return true;
     }
 
     const QString executableName = QFileInfo(processImagePath(pid)).fileName();
+    const QString currentHash = processSha256(pid);
     if (executableName.compare(
-            QString::fromLatin1(iw4xprofile::kTargetExecutableName),
+            QString::fromLatin1(mw2steamprofile::kTargetExecutableName),
+            Qt::CaseInsensitive) != 0 ||
+        currentHash.compare(
+            QString::fromLatin1(mw2steamprofile::kTargetExeSha256),
             Qt::CaseInsensitive) != 0) {
         CloseHandle(process);
         if (error) *error = QStringLiteral(
-            "O PID nao corresponde mais ao iw4x.exe; restauracao recusada para evitar escrever em outro processo.");
+            "O PID deixou de corresponder ao iw4mp.exe Steam perfilado; restauracao remota recusada para evitar escrever em outro processo.");
         return false;
     }
 
@@ -4394,36 +4396,36 @@ bool restoreIw4xNatMigrationPattern(
     return true;
 }
 
-bool runIw4xNatMigrationProfileSelfTests(QString* failure) {
+bool runMw2SteamNatMigrationProfileSelfTests(QString* failure) {
     const auto fail = [failure](const QString& message) {
         if (failure)
-            *failure = QStringLiteral("IW4x NAT/migration self-test: ") + message;
+            *failure = QStringLiteral("MW2 Steam NAT/migration self-test: ") + message;
         return false;
     };
-    if (std::strcmp(iw4xprofile::kTargetExecutableName, "iw4x.exe") != 0 ||
-        std::strcmp(iw4xprofile::kRequiredModuleName, "iw4x.dll") != 0 ||
-        iw4xprofile::kPreferredImageBase != 0x140000000 ||
-        iw4xprofile::kOpenNatPreferredVa != 0x140426830 ||
-        iw4xprofile::kOpenNatValue != 1 ||
-        iw4xprofile::kMigrationPatchCount != 3) {
+    if (std::strcmp(mw2steamprofile::kTargetExecutableName, "iw4mp.exe") != 0 ||
+        std::strlen(mw2steamprofile::kTargetExeSha256) != 64 ||
+        mw2steamprofile::kPreferredImageBase != 0x140000000 ||
+        mw2steamprofile::kOpenNatPreferredVa != 0x140426830 ||
+        mw2steamprofile::kOpenNatValue != 1 ||
+        mw2steamprofile::kMigrationPatchCount != 3) {
         return fail(QStringLiteral("perfil fixo x64 incompleto ou alterado"));
     }
-    if (iw4xprofile::kMigrationPatches[0].preferredVa != 0x14010EC66 ||
-        iw4xprofile::kMigrationPatches[1].preferredVa != 0x140109A69 ||
-        iw4xprofile::kMigrationPatches[2].preferredVa != 0x14010688D ||
-        iw4xprofile::kMigrationPatches[0].replacement[0] != 0xEB ||
-        iw4xprofile::kMigrationPatches[1].length != 5 ||
-        iw4xprofile::kMigrationPatches[1].replacement[0] != 0x90 ||
-        iw4xprofile::kMigrationPatches[1].replacement[4] != 0x90 ||
-        iw4xprofile::kMigrationPatches[2].replacement[0] != 0xEB) {
+    if (mw2steamprofile::kMigrationPatches[0].preferredVa != 0x14010EC66 ||
+        mw2steamprofile::kMigrationPatches[1].preferredVa != 0x140109A69 ||
+        mw2steamprofile::kMigrationPatches[2].preferredVa != 0x14010688D ||
+        mw2steamprofile::kMigrationPatches[0].replacement[0] != 0xEB ||
+        mw2steamprofile::kMigrationPatches[1].length != 5 ||
+        mw2steamprofile::kMigrationPatches[1].replacement[0] != 0x90 ||
+        mw2steamprofile::kMigrationPatches[1].replacement[4] != 0x90 ||
+        mw2steamprofile::kMigrationPatches[2].replacement[0] != 0xEB) {
         return fail(QStringLiteral("enderecos/bytes de migracao nao correspondem ao Party.cpp oficial"));
     }
-    if (iw4xprofile::kMigrationPatches[0].originalInstruction !=
-            iw4xprofile::OriginalInstruction::ShortConditionalJump ||
-        iw4xprofile::kMigrationPatches[1].originalInstruction !=
-            iw4xprofile::OriginalInstruction::DirectRelativeCall5 ||
-        iw4xprofile::kMigrationPatches[2].originalInstruction !=
-            iw4xprofile::OriginalInstruction::ShortConditionalJump) {
+    if (mw2steamprofile::kMigrationPatches[0].originalInstruction !=
+            mw2steamprofile::OriginalInstruction::ShortConditionalJump ||
+        mw2steamprofile::kMigrationPatches[1].originalInstruction !=
+            mw2steamprofile::OriginalInstruction::DirectRelativeCall5 ||
+        mw2steamprofile::kMigrationPatches[2].originalInstruction !=
+            mw2steamprofile::OriginalInstruction::ShortConditionalJump) {
         return fail(QStringLiteral("guardas de pre-imagem dos tres patches inconsistentes"));
     }
     if (failure) failure->clear();
@@ -4532,22 +4534,23 @@ public:
 
         // Perfil IW4x independente: NAT aberto + neutralizacao dos tres pontos de migracao.
         auto* iw4xBox = new QGroupBox(QStringLiteral(
-            "IW4x x64 — NAT aberto + sem migracao (nao garante host inicial)"));
+            "MW2 Steam x64 — NAT aberto + sem migracao (nao garante host inicial)"));
         auto* iw4xLayout = new QVBoxLayout(iw4xBox);
         auto* iw4xRow = new QHBoxLayout();
-        iw4xPatternButton_ = new QPushButton(QStringLiteral("Aplicar padrao IW4x"));
-        iw4xPatternButton_->setCheckable(true);
-        iw4xPatternButton_->setEnabled(false);
-        iw4xPatternButton_->setMinimumHeight(38);
-        iw4xRow->addWidget(iw4xPatternButton_);
-        iw4xPatternStatus_ = new QLabel(QStringLiteral(
-            "Aguardando iw4x.exe x64 com iw4x.dll carregada."));
-        iw4xPatternStatus_->setWordWrap(true);
-        iw4xRow->addWidget(iw4xPatternStatus_, 1);
+        steamNatMigrationButton_ = new QPushButton(QStringLiteral("Aplicar padrao MW2 Steam"));
+        steamNatMigrationButton_->setCheckable(true);
+        steamNatMigrationButton_->setEnabled(false);
+        steamNatMigrationButton_->setMinimumHeight(38);
+        iw4xRow->addWidget(steamNatMigrationButton_);
+        steamNatMigrationStatus_ = new QLabel(QStringLiteral(
+            "Aguardando iw4mp.exe Steam x64."));
+        steamNatMigrationStatus_->setWordWrap(true);
+        iw4xRow->addWidget(steamNatMigrationStatus_, 1);
         iw4xLayout->addLayout(iw4xRow);
         auto* iw4xNote = new QLabel(QStringLiteral(
-            "O perfil abre o NAT e neutraliza os tres pontos de migracao identificados no Party.cpp x64. "
-            "Ele nao controla a eleicao inicial do matchmaking e nao promete que este computador sera escolhido como host."));
+            "O perfil altera somente a memoria do processo iw4mp.exe em execucao; nao modifica o arquivo no disco. "
+            "Exige o SHA-256 perfilado e valida PE x64, .pdata, UNWIND_INFO e instrucoes originais antes de escrever. "
+            "Aplica o estado NAT e neutraliza tres pontos de migracao; nao garante a eleicao inicial do host."));
         iw4xNote->setWordWrap(true);
         iw4xLayout->addWidget(iw4xNote);
         layout->addWidget(iw4xBox);
@@ -4627,8 +4630,8 @@ public:
         connect(forceHostButton_, &QPushButton::toggled, this, [this](bool on) {
             if (on) startForceHost(); else stopForceHost();
         });
-        connect(iw4xPatternButton_, &QPushButton::toggled, this, [this](bool on) {
-            if (on) startIw4xNatMigrationPattern(); else stopIw4xNatMigrationPattern();
+        connect(steamNatMigrationButton_, &QPushButton::toggled, this, [this](bool on) {
+            if (on) startMw2SteamNatMigrationPattern(); else stopMw2SteamNatMigrationPattern();
         });
 
         loadAdapters();
@@ -4649,7 +4652,7 @@ public:
     ~MainWindow() override {
         stopTelemetryCollection();
         stopForceHost();
-        stopIw4xNatMigrationPattern();
+        stopMw2SteamNatMigrationPattern();
         stopCapture(false);
     }
 
@@ -4664,11 +4667,11 @@ private:
     QPushButton *blockButton_{}, *unblockButton_{}, *exportButton_{};
     QPushButton *copyPartyDiagnosticButton_{};
     QPushButton *forceHostButton_{}, *scanButton_{}, *forceHostXrefButton_{};
-    QPushButton* iw4xPatternButton_{};
-    QLabel* iw4xPatternStatus_{};
-    DWORD iw4xPatternProcessId_ = 0;
-    uintptr_t iw4xPatternModuleBase_ = 0;
-    std::vector<Iw4xSavedPatch> iw4xOwnedPatches_;
+    QPushButton* steamNatMigrationButton_{};
+    QLabel* steamNatMigrationStatus_{};
+    DWORD steamNatMigrationProcessId_ = 0;
+    uintptr_t steamNatMigrationModuleBase_ = 0;
+    std::vector<Mw2SteamSavedPatch> steamOwnedNatMigrationPatches_;
     QPushButton *legacyDiagnosticButton_{};
     QPushButton *iw4xDediGuideButton_{}, *generateReportButton_{};
     QLineEdit *search_{}, *processNameEdit_{}, *offsetEdit_{}, *patternEdit_{};
@@ -4721,13 +4724,8 @@ private:
     void updateDetectedGameUi(GameKind detected, const QString& proc) {
         game_ = detected;
         if (game_ == GameKind::MW2) {
-            if (proc.compare(QStringLiteral("iw4x.exe"), Qt::CaseInsensitive) == 0) {
-                gameLabel_->setText(QStringLiteral("Jogo: MW2 IW4x (iw4x.exe) | portas 28960+ / 30000+"));
-                processNameEdit_->setText(QStringLiteral("iw4x.exe"));
-            } else {
-                gameLabel_->setText(QStringLiteral("Jogo: MW2 Steam (iw4mp.exe) | portas 28960+ / 30000+"));
-                processNameEdit_->setText(QStringLiteral("iw4mp.exe"));
-            }
+            gameLabel_->setText(QStringLiteral("Jogo: MW2 Steam (iw4mp.exe) | portas 28960+ / 30000+"));
+            processNameEdit_->setText(QStringLiteral("iw4mp.exe"));
         } else if (game_ == GameKind::MW3) {
             gameLabel_->setText(QStringLiteral("Jogo: MW3 (iw5mp.exe) | portas 3074+ / 30000+"));
             processNameEdit_->setText(QStringLiteral("iw5mp.exe"));
@@ -4735,7 +4733,7 @@ private:
             gameLabel_->setText(QStringLiteral("Jogo: nao detectado - abra MW2 ou MW3"));
         }
         status_->setText(game_ == GameKind::Unknown
-                             ? QStringLiteral("Aguardando iw4x.exe, iw4mp.exe ou iw5mp.exe...")
+                             ? QStringLiteral("Aguardando iw4mp.exe Steam ou iw5mp.exe...")
                              : QStringLiteral("Jogo detectado: %1").arg(proc));
     }
 
@@ -4771,39 +4769,31 @@ private:
         const bool isRetailMw2Process =
             detected == GameKind::MW2 &&
             proc.compare(QStringLiteral("iw4mp.exe"), Qt::CaseInsensitive) == 0;
-        const bool isIw4xProcess =
-            detected == GameKind::MW2 &&
-            proc.compare(QStringLiteral("iw4x.exe"), Qt::CaseInsensitive) == 0;
         if (forceHostButton_)
             forceHostButton_->setEnabled(isRetailMw2Process && pid != 0);
 
-        const auto iw4xIs64 = isIw4xProcess && pid != 0
+        const auto steamProcessIs64 = isRetailMw2Process && pid != 0
             ? processIs64Bit(pid) : std::optional<bool>{};
-        const bool iw4xModuleLoaded =
-            isIw4xProcess && pid != 0 && iw4xIs64 && *iw4xIs64 &&
-            remoteModuleBase(pid, QString::fromLatin1(iw4xprofile::kRequiredModuleName)) != 0;
-        if (iw4xPatternButton_) {
-            const bool restorationPending = iw4xPatternProcessId_ != 0;
-            iw4xPatternButton_->setEnabled(iw4xModuleLoaded || restorationPending);
-            if (!restorationPending && iw4xPatternStatus_) {
-                if (iw4xModuleLoaded && iw4xPatternProcessId_ == 0) {
-                    iw4xPatternStatus_->setText(QStringLiteral(
-                        "IW4x detectado: iw4x.exe x64 (PID %1); iw4x.dll carregada. Perfil pronto para validar.")
+        if (steamNatMigrationButton_) {
+            const bool restorationPending = steamNatMigrationProcessId_ != 0;
+            const bool profileCandidate = isRetailMw2Process && pid != 0 &&
+                steamProcessIs64 && *steamProcessIs64;
+            steamNatMigrationButton_->setEnabled(profileCandidate || restorationPending);
+            if (!restorationPending && steamNatMigrationStatus_) {
+                if (profileCandidate && steamNatMigrationProcessId_ == 0) {
+                    steamNatMigrationStatus_->setText(QStringLiteral(
+                        "MW2 Steam x64 detectado (PID %1). Pronto para validar SHA-256 e bytes do perfil.")
                         .arg(pid));
-                } else if (isIw4xProcess && (!iw4xIs64 || !*iw4xIs64)) {
-                    iw4xPatternStatus_->setText(QStringLiteral(
-                        "iw4x.exe detectado (PID %1), mas a arquitetura x64 nao foi confirmada.")
+                } else if (isRetailMw2Process && (!steamProcessIs64 || !*steamProcessIs64)) {
+                    steamNatMigrationStatus_->setText(QStringLiteral(
+                        "iw4mp.exe detectado (PID %1), mas a arquitetura x64 nao foi confirmada.")
                         .arg(pid));
-                } else if (isIw4xProcess && !iw4xModuleLoaded) {
-                    iw4xPatternStatus_->setText(QStringLiteral(
-                        "iw4x.exe detectado (PID %1); aguardando iw4x.dll carregar nesse processo.")
-                        .arg(pid));
-                } else if (detected == GameKind::MW2 && !isIw4xProcess) {
-                    iw4xPatternStatus_->setText(QStringLiteral(
-                        "A Steam iniciou o MW2 original (iw4mp.exe). Sem usar launcher: adicione iw4x.exe como jogo nao-Steam na biblioteca Steam e inicie por essa entrada."));
+                } else if (detected == GameKind::MW2) {
+                    steamNatMigrationStatus_->setText(QStringLiteral(
+                        "O perfil exige o iw4mp.exe original da Steam."));
                 } else {
-                    iw4xPatternStatus_->setText(QStringLiteral(
-                        "Aguardando iw4x.exe x64 com iw4x.dll carregada."));
+                    steamNatMigrationStatus_->setText(QStringLiteral(
+                        "Aguardando iw4mp.exe Steam x64."));
                 }
             }
         }
@@ -4811,8 +4801,8 @@ private:
         if (detected == GameKind::Unknown || pid == 0) {
             if (forceHostProcessId_ != 0)
                 stopForceHost();
-            if (iw4xPatternProcessId_ != 0)
-                stopIw4xNatMigrationPattern();
+            if (steamNatMigrationProcessId_ != 0)
+                stopMw2SteamNatMigrationPattern();
             if (forceHostButton_)
                 forceHostButton_->setEnabled(false);
             if (running_ || captureThread_.joinable())
@@ -4835,8 +4825,8 @@ private:
         if (detected != game_ || pid != monitoredProcessId_) {
             if (forceHostProcessId_ != 0)
                 stopForceHost();
-            if (iw4xPatternProcessId_ != 0)
-                stopIw4xNatMigrationPattern();
+            if (steamNatMigrationProcessId_ != 0)
+                stopMw2SteamNatMigrationPattern();
             if (running_ || captureThread_.joinable())
                 stopCapture(false);
             resetPlayerSessionUi();
@@ -7542,21 +7532,21 @@ private:
     }
 
 
-    void startIw4xNatMigrationPattern() {
+    void startMw2SteamNatMigrationPattern() {
         auto fail = [this](const QString& reason) {
-            if (iw4xPatternButton_) {
-                QSignalBlocker blocker(iw4xPatternButton_);
-                iw4xPatternButton_->setChecked(false);
-                iw4xPatternButton_->setText(QStringLiteral("Aplicar padrao IW4x"));
+            if (steamNatMigrationButton_) {
+                QSignalBlocker blocker(steamNatMigrationButton_);
+                steamNatMigrationButton_->setChecked(false);
+                steamNatMigrationButton_->setText(QStringLiteral("Aplicar padrao MW2 Steam"));
             }
-            if (iw4xPatternStatus_)
-                iw4xPatternStatus_->setText(reason);
-            QMessageBox::warning(this, QStringLiteral("Perfil IW4x x64"), reason);
+            if (steamNatMigrationStatus_)
+                steamNatMigrationStatus_->setText(reason);
+            QMessageBox::warning(this, QStringLiteral("Perfil MW2 Steam x64"), reason);
         };
 
-        if (iw4xPatternProcessId_ != 0) {
+        if (steamNatMigrationProcessId_ != 0) {
             fail(QStringLiteral(
-                "Ja existe um perfil IW4x aplicado ou uma restauracao pendente. "
+                "Ja existe um perfil MW2 Steam aplicado ou uma restauracao pendente. "
                 "Finalize essa operacao antes de iniciar outra."));
             return;
         }
@@ -7565,91 +7555,91 @@ private:
         const QString executableName = QFileInfo(processImagePath(pid)).fileName();
         if (game_ != GameKind::MW2 || pid == 0 ||
             executableName.compare(
-                QString::fromLatin1(iw4xprofile::kTargetExecutableName),
+                QString::fromLatin1(mw2steamprofile::kTargetExecutableName),
                 Qt::CaseInsensitive) != 0) {
-            fail(QStringLiteral("O perfil exige o processo IW4x iw4x.exe em execucao."));
+            fail(QStringLiteral("O perfil exige o processo MW2 Steam iw4mp.exe em execucao."));
             return;
         }
 
-        if (iw4xPatternStatus_)
-            iw4xPatternStatus_->setText(QStringLiteral(
-                "Validando iw4x.exe x64, iw4x.dll, PE, .pdata e instrucoes pre-patch..."));
+        if (steamNatMigrationStatus_)
+            steamNatMigrationStatus_->setText(QStringLiteral(
+                "Validando SHA-256 do iw4mp.exe, PE x64, .pdata e instrucoes pre-patch..."));
         QApplication::setOverrideCursor(Qt::WaitCursor);
 
-        std::vector<Iw4xSavedPatch> owned;
+        std::vector<Mw2SteamSavedPatch> owned;
         uintptr_t moduleBase = 0;
         QString summary;
         QString error;
-        const bool ok = applyIw4xNatMigrationPattern(
+        const bool ok = applyMw2SteamNatMigrationPattern(
             pid, &owned, &moduleBase, &summary, &error);
 
         QApplication::restoreOverrideCursor();
         if (!ok) {
             if (!owned.empty() && moduleBase != 0) {
-                iw4xPatternProcessId_ = pid;
-                iw4xPatternModuleBase_ = moduleBase;
-                iw4xOwnedPatches_ = std::move(owned);
-                if (iw4xPatternButton_) {
-                    QSignalBlocker blocker(iw4xPatternButton_);
-                    iw4xPatternButton_->setChecked(true);
-                    iw4xPatternButton_->setText(QStringLiteral("Tentar restaurar alteracoes IW4x"));
+                steamNatMigrationProcessId_ = pid;
+                steamNatMigrationModuleBase_ = moduleBase;
+                steamOwnedNatMigrationPatches_ = std::move(owned);
+                if (steamNatMigrationButton_) {
+                    QSignalBlocker blocker(steamNatMigrationButton_);
+                    steamNatMigrationButton_->setChecked(true);
+                    steamNatMigrationButton_->setText(QStringLiteral("Tentar restaurar alteracoes MW2 Steam"));
                 }
                 const QString reason = QStringLiteral(
                     "A aplicacao falhou e o rollback automatico foi parcial. As alteracoes restantes estao registradas para restauracao.\\n%1")
                     .arg(error);
-                if (iw4xPatternStatus_)
-                    iw4xPatternStatus_->setText(reason);
-                QMessageBox::warning(this, QStringLiteral("Perfil IW4x x64"), reason);
+                if (steamNatMigrationStatus_)
+                    steamNatMigrationStatus_->setText(reason);
+                QMessageBox::warning(this, QStringLiteral("Perfil MW2 Steam x64"), reason);
             } else {
                 fail(QStringLiteral(
-                    "Perfil IW4x recusado; nenhuma alteracao foi mantida.\\n%1").arg(error));
+                    "Perfil MW2 Steam recusado; nenhuma alteracao foi mantida.\\n%1").arg(error));
             }
             return;
         }
 
-        iw4xPatternProcessId_ = pid;
-        iw4xPatternModuleBase_ = moduleBase;
-        iw4xOwnedPatches_ = std::move(owned);
-        if (iw4xPatternButton_)
-            iw4xPatternButton_->setText(QStringLiteral("Restaurar alteracoes deste app"));
-        if (iw4xPatternStatus_) {
-            iw4xPatternStatus_->setText(
+        steamNatMigrationProcessId_ = pid;
+        steamNatMigrationModuleBase_ = moduleBase;
+        steamOwnedNatMigrationPatches_ = std::move(owned);
+        if (steamNatMigrationButton_)
+            steamNatMigrationButton_->setText(QStringLiteral("Restaurar alteracoes deste app"));
+        if (steamNatMigrationStatus_) {
+            steamNatMigrationStatus_->setText(
                 summary + QStringLiteral(
                     " NAT=aberto; tres pontos de migracao neutralizados. "
                     "Isto nao forca a eleicao inicial do host."));
         }
     }
 
-    void stopIw4xNatMigrationPattern() {
-        const DWORD pid = iw4xPatternProcessId_;
+    void stopMw2SteamNatMigrationPattern() {
+        const DWORD pid = steamNatMigrationProcessId_;
         if (pid == 0) {
-            if (iw4xPatternButton_) {
-                QSignalBlocker blocker(iw4xPatternButton_);
-                iw4xPatternButton_->setChecked(false);
-                iw4xPatternButton_->setText(QStringLiteral("Aplicar padrao IW4x"));
+            if (steamNatMigrationButton_) {
+                QSignalBlocker blocker(steamNatMigrationButton_);
+                steamNatMigrationButton_->setChecked(false);
+                steamNatMigrationButton_->setText(QStringLiteral("Aplicar padrao MW2 Steam"));
             }
             return;
         }
 
         QString summary;
         QString error;
-        const bool ok = restoreIw4xNatMigrationPattern(
-            pid, iw4xPatternModuleBase_, &iw4xOwnedPatches_, &summary, &error);
+        const bool ok = restoreMw2SteamNatMigrationPattern(
+            pid, steamNatMigrationModuleBase_, &steamOwnedNatMigrationPatches_, &summary, &error);
 
-        if (iw4xPatternButton_) {
-            QSignalBlocker blocker(iw4xPatternButton_);
-            iw4xPatternButton_->setChecked(!ok);
-            iw4xPatternButton_->setText(ok
-                ? QStringLiteral("Aplicar padrao IW4x")
-                : QStringLiteral("Tentar restaurar alteracoes IW4x"));
+        if (steamNatMigrationButton_) {
+            QSignalBlocker blocker(steamNatMigrationButton_);
+            steamNatMigrationButton_->setChecked(!ok);
+            steamNatMigrationButton_->setText(ok
+                ? QStringLiteral("Aplicar padrao MW2 Steam")
+                : QStringLiteral("Tentar restaurar alteracoes MW2 Steam"));
         }
         if (ok) {
-            iw4xPatternProcessId_ = 0;
-            iw4xPatternModuleBase_ = 0;
-            if (iw4xPatternStatus_)
-                iw4xPatternStatus_->setText(summary);
-        } else if (iw4xPatternStatus_) {
-            iw4xPatternStatus_->setText(
+            steamNatMigrationProcessId_ = 0;
+            steamNatMigrationModuleBase_ = 0;
+            if (steamNatMigrationStatus_)
+                steamNatMigrationStatus_->setText(summary);
+        } else if (steamNatMigrationStatus_) {
+            steamNatMigrationStatus_->setText(
                 QStringLiteral("Restauracao nao concluida; os bytes em conflito foram preservados. %1")
                     .arg(error));
         }
@@ -7716,7 +7706,7 @@ int main(int argc, char* argv[]) {
             runProcessDiagnosticSelfTests(&failure) &&
             runCapstoneX64SelfTests(&failure) &&
             runForceHostProfileSelfTests(&failure) &&
-            runIw4xNatMigrationProfileSelfTests(&failure)) {
+            runMw2SteamNatMigrationProfileSelfTests(&failure)) {
             QFile::remove(QStringLiteral("partystate-self-test-failure.txt"));
             return 0;
         }
