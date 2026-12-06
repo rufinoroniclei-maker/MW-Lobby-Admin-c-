@@ -6917,8 +6917,8 @@ private:
         QStringList lines;
         lines << QStringLiteral("MW2 FORCE HOST - REFERENCIAS RIP-RELATIVAS x64");
         lines << QStringLiteral("IDENTIFICACAO DO SCANNER:");
-        lines << QStringLiteral("Versao do scanner: 2.3.0 (DVAR current + probes de helpers de registro corrigidos)");
-        lines << QStringLiteral("Formato do relatorio: 5");
+        lines << QStringLiteral("Versao do scanner: 2.4.0 (probes de capacidade de sessao e fluxo PartyHost)");
+        lines << QStringLiteral("Formato do relatorio: 6");
         lines << QStringLiteral("Commit fonte: %1").arg(QString::fromLatin1(MW2_LOBBY_ADMIN_GIT_COMMIT));
         lines << QStringLiteral("Executavel do scanner: %1").arg(scannerPath.isEmpty()
             ? QStringLiteral("(indisponivel)") : scannerPath);
@@ -7675,6 +7675,10 @@ private:
             static const KnownProbe probes[] = {
                 {0x10FE70, "PartyHost_Frame - rotina candidata de host"},
                 {0x1106D0, "Destino de branch condicional de PartyHost_Frame"},
+                {0x1106E0, "CALL alvo de consumidor DVAR +0x10EBBD"},
+                {0xFC2DF, "Inicializador que grava campos +0x228/+0x22C do objeto global +0x94DAAB0"},
+                {0xFE232, "Segundo inicializador dos campos +0x228/+0x22C do objeto global +0x94DAAB0"},
+                {0x111260, "Consumidor que soma os campos +0x228 e +0x22C"},
                 {0x23CA40, "CALL alvo 0x23CA40 - funcao de interesse"},
                 {0x23AAB0, "CALL aninhado 0x23AAB0"},
                 {0x10A740, "Rotina candidata de registro/inicializacao de DVARs"},
