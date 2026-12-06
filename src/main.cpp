@@ -7825,6 +7825,7 @@ private:
                     lines << QStringLiteral("FUNCOES CONSUMIDORAS DE DVARS - DISASSEMBLY DOS CORPOS .pdata (SOMENTE LEITURA):");
                     QMap<qulonglong, QSet<QString>> consumerDvars;
                     QMap<qulonglong, QMap<QString, int>> consumerDvarReferenceCounts;
+                    QMap<qulonglong, int> consumerReferenceTotals;
                     for (const X64RipReference& ref : refsToSlots) {
                         if (ref.instructionAddress >= dvarRegistrationRange->beginVa &&
                             ref.instructionAddress < dvarRegistrationRange->endVa)
@@ -7838,6 +7839,7 @@ private:
                             ref.targetAddress, QStringLiteral("(DVAR sem nome)"));
                         consumerDvars[functionKey].insert(dvarName);
                         ++consumerDvarReferenceCounts[functionKey][dvarName];
+                        ++consumerReferenceTotals[functionKey];
                     }
 
                     QList<qulonglong> consumerFunctionKeys = consumerDvars.keys();
@@ -7847,14 +7849,8 @@ private:
                             const int rightNames = consumerDvars.value(right).size();
                             if (leftNames != rightNames)
                                 return leftNames > rightNames;
-                            int leftReferences = 0;
-                            int rightReferences = 0;
-                            for (auto it = consumerDvarReferenceCounts.value(left).cbegin();
-                                 it != consumerDvarReferenceCounts.value(left).cend(); ++it)
-                                leftReferences += it.value();
-                            for (auto it = consumerDvarReferenceCounts.value(right).cbegin();
-                                 it != consumerDvarReferenceCounts.value(right).cend(); ++it)
-                                rightReferences += it.value();
+                            const int leftReferences = consumerReferenceTotals.value(left);
+                            const int rightReferences = consumerReferenceTotals.value(right);
                             if (leftReferences != rightReferences)
                                 return leftReferences > rightReferences;
                             return left < right;
