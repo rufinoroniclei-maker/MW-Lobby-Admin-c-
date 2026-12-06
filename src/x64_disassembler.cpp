@@ -190,6 +190,76 @@ X64DisassemblySummary disassembleX64ReadOnly(
 }
 
 
+std::vector<X64RipReference> findX64RipRelativeReferences(
+    const QByteArray& code,
+    uintptr_t baseAddress,
+    const QMap<uintptr_t, QString>& targetLabels,
+    size_t maxReferences) {
+    std::vector<X64RipReference> references;
+    if (code.isEmpty() || !baseAddress || targetLabels.isEmpty() || maxReferences == 0)
+        return references;
+
+    csh handle = 0;
+    if (cs_open(CS_ARCH_X86, CS_MODE_64, &handle) != CS_ERR_OK)
+        return references;
+    if (cs_option(handle, CS_OPT_DETAIL, CS_OPT_ON) != CS_ERR_OK) {
+        cs_close(&handle);
+        return references;
+    }
+
+    cs_insn* instruction = cs_malloc(handle);
+    if (!instruction) {
+        cs_close(&handle);
+        return references;
+    }
+
+    const uint8_t* cursor = reinterpret_cast<const uint8_t*>(code.constData());
+    size_t remaining = static_cast<size_t>(code.size());
+    uint64_t address = static_cast<uint64_t>(baseAddress);
+
+    while (remaining > 0 &&
+           cs_disasm_iter(handle, &cursor, &remaining, &address, instruction)) {
+        if (!instruction->detail)
+            continue;
+
+        const cs_x86& x86 = instruction->detail->x86;
+        for (uint8_t index = 0; index < x86.op_count; ++index) {
+            const cs_x86_op& operand = x86.operands[index];
+            if (operand.type != X86_OP_MEM || operand.mem.base != X86_REG_RIP)
+                continue;
+
+            if (instruction->address >
+                (std::numeric_limits<uintptr_t>::max)() - instruction->size)
+                continue;
+            const uintptr_t nextAddress =
+                static_cast<uintptr_t>(instruction->address + instruction->size);
+            uintptr_t target = 0;
+            if (!addSignedDisplacement(nextAddress, operand.mem.disp, &target) ||
+                !targetLabels.contains(target))
+                continue;
+
+            X64RipReference reference;
+            reference.instructionAddress =
+                static_cast<uintptr_t>(instruction->address);
+            reference.targetAddress = target;
+            reference.instruction = QStringLiteral("%1  %2  %3 %4")
+                .arg(formatAddress(reference.instructionAddress))
+                .arg(hexBytes(instruction->bytes, instruction->size))
+                .arg(QString::fromLatin1(instruction->mnemonic))
+                .arg(QString::fromLatin1(instruction->op_str)).trimmed();
+            references.push_back(std::move(reference));
+            if (references.size() >= maxReferences)
+                break;
+        }
+        if (references.size() >= maxReferences)
+            break;
+    }
+
+    cs_free(instruction, 1);
+    cs_close(&handle);
+    return references;
+}
+
 namespace {
 
 bool x64InstructionAt(const QByteArray& functionCode,
