@@ -286,6 +286,12 @@ DWORD findProcessId(const QString& processName) {
 }
 
 GameKind detectGame(QString* processNameOut = nullptr) {
+    // IW4x has its own game executable. Detect it before the retail Steam binary.
+    if (findProcessId(QStringLiteral("iw4x.exe"))) {
+        if (processNameOut)
+            *processNameOut = QStringLiteral("iw4x.exe");
+        return GameKind::MW2;
+    }
     if (findProcessId(QStringLiteral("iw4mp.exe"))) {
         if (processNameOut)
             *processNameOut = QStringLiteral("iw4mp.exe");
@@ -4062,13 +4068,13 @@ bool applyIw4xNatMigrationPattern(
         return false;
     }
 
-    const QString observedHash = processSha256(pid);
-    const QString expectedHash = QString::fromLatin1(iw4xprofile::kTargetExeSha256);
-    if (observedHash.compare(expectedHash, Qt::CaseInsensitive) != 0) {
+    const QString executableName = QFileInfo(processImagePath(pid)).fileName();
+    if (executableName.compare(
+            QString::fromLatin1(iw4xprofile::kTargetExecutableName),
+            Qt::CaseInsensitive) != 0) {
         if (error) *error = QStringLiteral(
-            "SHA-256 do iw4mp.exe nao reconhecido. Detectado: %1 | esperado: %2.")
-            .arg(observedHash.isEmpty() ? QStringLiteral("(indisponivel)") : observedHash,
-                 expectedHash);
+            "O perfil IW4x exige o processo iw4x.exe; processo detectado: %1.")
+            .arg(executableName.isEmpty() ? QStringLiteral("(indisponivel)") : executableName);
         return false;
     }
 
@@ -4322,13 +4328,13 @@ bool restoreIw4xNatMigrationPattern(
         return true;
     }
 
-    const QString observedHash = processSha256(pid);
-    if (observedHash.compare(
-            QString::fromLatin1(iw4xprofile::kTargetExeSha256),
+    const QString executableName = QFileInfo(processImagePath(pid)).fileName();
+    if (executableName.compare(
+            QString::fromLatin1(iw4xprofile::kTargetExecutableName),
             Qt::CaseInsensitive) != 0) {
         CloseHandle(process);
         if (error) *error = QStringLiteral(
-            "O PID nao corresponde mais ao executavel perfilado; restauracao recusada para evitar escrever em outro processo.");
+            "O PID nao corresponde mais ao iw4x.exe; restauracao recusada para evitar escrever em outro processo.");
         return false;
     }
 
@@ -4394,7 +4400,8 @@ bool runIw4xNatMigrationProfileSelfTests(QString* failure) {
             *failure = QStringLiteral("IW4x NAT/migration self-test: ") + message;
         return false;
     };
-    if (std::strlen(iw4xprofile::kTargetExeSha256) != 64 ||
+    if (std::strcmp(iw4xprofile::kTargetExecutableName, "iw4x.exe") != 0 ||
+        std::strcmp(iw4xprofile::kRequiredModuleName, "iw4x.dll") != 0 ||
         iw4xprofile::kPreferredImageBase != 0x140000000 ||
         iw4xprofile::kOpenNatPreferredVa != 0x140426830 ||
         iw4xprofile::kOpenNatValue != 1 ||
@@ -4534,7 +4541,7 @@ public:
         iw4xPatternButton_->setMinimumHeight(38);
         iw4xRow->addWidget(iw4xPatternButton_);
         iw4xPatternStatus_ = new QLabel(QStringLiteral(
-            "Aguardando iw4mp.exe x64 com iw4x.dll carregada."));
+            "Aguardando iw4x.exe x64 com iw4x.dll carregada."));
         iw4xPatternStatus_->setWordWrap(true);
         iw4xRow->addWidget(iw4xPatternStatus_, 1);
         iw4xLayout->addLayout(iw4xRow);
@@ -4714,8 +4721,13 @@ private:
     void updateDetectedGameUi(GameKind detected, const QString& proc) {
         game_ = detected;
         if (game_ == GameKind::MW2) {
-            gameLabel_->setText(QStringLiteral("Jogo: MW2 (iw4mp.exe) | portas 28960+ / 30000+"));
-            processNameEdit_->setText(QStringLiteral("iw4mp.exe"));
+            if (proc.compare(QStringLiteral("iw4x.exe"), Qt::CaseInsensitive) == 0) {
+                gameLabel_->setText(QStringLiteral("Jogo: MW2 IW4x (iw4x.exe) | portas 28960+ / 30000+"));
+                processNameEdit_->setText(QStringLiteral("iw4x.exe"));
+            } else {
+                gameLabel_->setText(QStringLiteral("Jogo: MW2 Steam (iw4mp.exe) | portas 28960+ / 30000+"));
+                processNameEdit_->setText(QStringLiteral("iw4mp.exe"));
+            }
         } else if (game_ == GameKind::MW3) {
             gameLabel_->setText(QStringLiteral("Jogo: MW3 (iw5mp.exe) | portas 3074+ / 30000+"));
             processNameEdit_->setText(QStringLiteral("iw5mp.exe"));
@@ -4723,7 +4735,7 @@ private:
             gameLabel_->setText(QStringLiteral("Jogo: nao detectado - abra MW2 ou MW3"));
         }
         status_->setText(game_ == GameKind::Unknown
-                             ? QStringLiteral("Aguardando iw4mp.exe ou iw5mp.exe...")
+                             ? QStringLiteral("Aguardando iw4x.exe, iw4mp.exe ou iw5mp.exe...")
                              : QStringLiteral("Jogo detectado: %1").arg(proc));
     }
 
@@ -4753,23 +4765,46 @@ private:
         QString proc;
         const GameKind detected = detectGame(&proc);
         DWORD pid = 0;
-        if (detected == GameKind::MW2)
-            pid = findProcessId(QStringLiteral("iw4mp.exe"));
-        else if (detected == GameKind::MW3)
-            pid = findProcessId(QStringLiteral("iw5mp.exe"));
+        if (detected == GameKind::MW2 || detected == GameKind::MW3)
+            pid = findProcessId(proc);
 
+        const bool isRetailMw2Process =
+            detected == GameKind::MW2 &&
+            proc.compare(QStringLiteral("iw4mp.exe"), Qt::CaseInsensitive) == 0;
+        const bool isIw4xProcess =
+            detected == GameKind::MW2 &&
+            proc.compare(QStringLiteral("iw4x.exe"), Qt::CaseInsensitive) == 0;
         if (forceHostButton_)
-            forceHostButton_->setEnabled(detected == GameKind::MW2 && pid != 0);
+            forceHostButton_->setEnabled(isRetailMw2Process && pid != 0);
 
+        const auto iw4xIs64 = isIw4xProcess && pid != 0
+            ? processIs64Bit(pid) : std::optional<bool>{};
         const bool iw4xModuleLoaded =
-            detected == GameKind::MW2 && pid != 0 &&
+            isIw4xProcess && pid != 0 && iw4xIs64 && *iw4xIs64 &&
             remoteModuleBase(pid, QString::fromLatin1(iw4xprofile::kRequiredModuleName)) != 0;
         if (iw4xPatternButton_) {
             const bool restorationPending = iw4xPatternProcessId_ != 0;
             iw4xPatternButton_->setEnabled(iw4xModuleLoaded || restorationPending);
-            if (!iw4xModuleLoaded && !restorationPending && iw4xPatternStatus_) {
-                iw4xPatternStatus_->setText(QStringLiteral(
-                    "Aguardando iw4x.dll carregada no processo MW2 x64."));
+            if (!restorationPending && iw4xPatternStatus_) {
+                if (iw4xModuleLoaded && iw4xPatternProcessId_ == 0) {
+                    iw4xPatternStatus_->setText(QStringLiteral(
+                        "IW4x detectado: iw4x.exe x64 (PID %1); iw4x.dll carregada. Perfil pronto para validar.")
+                        .arg(pid));
+                } else if (isIw4xProcess && (!iw4xIs64 || !*iw4xIs64)) {
+                    iw4xPatternStatus_->setText(QStringLiteral(
+                        "iw4x.exe detectado (PID %1), mas a arquitetura x64 nao foi confirmada.")
+                        .arg(pid));
+                } else if (isIw4xProcess && !iw4xModuleLoaded) {
+                    iw4xPatternStatus_->setText(QStringLiteral(
+                        "iw4x.exe detectado (PID %1); aguardando iw4x.dll carregar nesse processo.")
+                        .arg(pid));
+                } else if (detected == GameKind::MW2 && !isIw4xProcess) {
+                    iw4xPatternStatus_->setText(QStringLiteral(
+                        "MW2 Steam detectado (iw4mp.exe). Para usar o perfil IW4x, inicie pelo iw4x-launcher.exe ou iw4x.exe."));
+                } else {
+                    iw4xPatternStatus_->setText(QStringLiteral(
+                        "Aguardando iw4x.exe x64 com iw4x.dll carregada."));
+                }
             }
         }
 
@@ -4790,9 +4825,9 @@ private:
                 updateDetectedGameUi(GameKind::Unknown, QString());
                 status_->setText(QStringLiteral("Jogo encerrado; captura e sessao do lobby finalizadas."));
             } else if (game_ == GameKind::Unknown) {
-                gameLabel_->setText(QStringLiteral("Jogo: aguardando MW2 (iw4mp.exe)"));
+                gameLabel_->setText(QStringLiteral("Jogo: aguardando MW2 / IW4x"));
                 if (!running_)
-                    status_->setText(QStringLiteral("Aguardando o MW2. A captura iniciara automaticamente."));
+                    status_->setText(QStringLiteral("Aguardando MW2 ou IW4x. A captura iniciara automaticamente."));
             }
             return;
         }
@@ -7401,8 +7436,10 @@ private:
         };
 
         const DWORD pid = monitoredProcessId_;
-        if (game_ != GameKind::MW2 || pid == 0) {
-            fail(QStringLiteral("Force Host requer o processo MW2 iw4mp.exe em execucao."));
+        const QString executableName = QFileInfo(processImagePath(pid)).fileName();
+        if (game_ != GameKind::MW2 || pid == 0 ||
+            executableName.compare(QStringLiteral("iw4mp.exe"), Qt::CaseInsensitive) != 0) {
+            fail(QStringLiteral("Force Host Steam x64 requer especificamente o processo iw4mp.exe original; IW4x usa outro perfil."));
             return;
         }
 
@@ -7525,14 +7562,18 @@ private:
         }
 
         const DWORD pid = monitoredProcessId_;
-        if (game_ != GameKind::MW2 || pid == 0) {
-            fail(QStringLiteral("O perfil exige o processo MW2 iw4mp.exe em execucao."));
+        const QString executableName = QFileInfo(processImagePath(pid)).fileName();
+        if (game_ != GameKind::MW2 || pid == 0 ||
+            executableName.compare(
+                QString::fromLatin1(iw4xprofile::kTargetExecutableName),
+                Qt::CaseInsensitive) != 0) {
+            fail(QStringLiteral("O perfil exige o processo IW4x iw4x.exe em execucao."));
             return;
         }
 
         if (iw4xPatternStatus_)
             iw4xPatternStatus_->setText(QStringLiteral(
-                "Validando SHA-256, iw4x.dll, PE x64, .pdata e instrucoes pre-patch..."));
+                "Validando iw4x.exe x64, iw4x.dll, PE, .pdata e instrucoes pre-patch..."));
         QApplication::setOverrideCursor(Qt::WaitCursor);
 
         std::vector<Iw4xSavedPatch> owned;
