@@ -7674,6 +7674,7 @@ private:
             struct KnownProbe { uintptr_t rva; const char* label; };
             static const KnownProbe probes[] = {
                 {0x10FE70, "PartyHost_Frame - rotina candidata de host"},
+                {0x1106D0, "Destino de branch condicional de PartyHost_Frame"},
                 {0x23CA40, "CALL alvo 0x23CA40 - funcao de interesse"},
                 {0x23AAB0, "CALL aninhado 0x23AAB0"},
                 {0x10A740, "Rotina candidata de registro/inicializacao de DVARs"},
