@@ -618,3 +618,40 @@ Fontes:
 - https://github.com/iw4x/iw4x-client/blob/main/src/Components/Modules/Network.cpp
 - https://github.com/iw4x/iw4x-client/blob/main/src/Components/Modules/Party.cpp
 - https://github.com/Scoudcorp/Ultimate
+
+
+### 18.8 Dvar_SetPartyHost: atualização do indicador, não eleição inicial
+
+O código atual `src/Components/Modules/Dvar.cpp` acrescenta duas rotinas:
+
+```cpp
+void Dvar::Dvar_SetPartyHost(const Game::dvar_t* dvar, bool value)
+{
+    Game::Dvar_SetBool(dvar, value);
+    Game::Dvar_SetBool(Game::party_host, true);
+}
+
+void Dvar::Dvar_ClearPartyHost(const Game::dvar_t* dvar, bool value)
+{
+    Game::Dvar_SetBool(dvar, value);
+    Game::Dvar_SetBool(Game::party_host, false);
+}
+```
+
+O comentário do próprio código explica que o x64 compila para fora o DVAR
+`party_host` e o código original que o atualiza. O IW4x registra de volta
+`party_host` como `DVAR_ROM` e intercepta três chamadas:
+- `0x1401122DF` (RVA `+0x1122DF`): `PartyHost_StartParty`, marca o estado como host.
+- `0x140111DB8` (RVA `+0x111DB8`): caminho de migração, marca o estado como host.
+- `0x14010C1DC` (RVA `+0x10C1DC`): `Party_StopParty`, limpa o estado de host.
+
+Isso é **uma confirmação posterior de estado**. O hook é chamado no fluxo
+quando o jogo já começou a hospedar a party ou recebeu uma migração; não é
+uma função que escolhe nosso computador na eleição inicial. Recriar apenas
+`Dvar_SetPartyHost` ou gravar `party_host=true` no Steam não cria o lobby
+nem altera a escolha do host. Portanto essa rotina não foi adicionada ao
+perfil de Force Host. Os três callsites foram acrescentados ao scanner
+somente leitura para comparar o fluxo do IW4x com o executável Steam x64.
+
+Fonte: https://github.com/iw4x/iw4x-client/blob/main/src/Components/Modules/Dvar.cpp
+Fonte: https://github.com/iw4x/iw4x-client/blob/main/src/Components/Modules/Party.cpp
