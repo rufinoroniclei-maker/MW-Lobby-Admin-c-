@@ -310,3 +310,22 @@ A descrição pública histórica de `party_IAmSelected` é estado do jogador se
 ### Fluxo de controle de PartyHost_Frame
 
 O corpo observado de `PartyHost_Frame` (`+0x10FE70..+0x10FEC1`) contém três CALLs diretos e branches condicionais que convergem para o destino `+0x1106D0`. Esse destino fica fora da faixa .pdata de `PartyHost_Frame`, portanto deve ser tratado como outro bloco/função até a tabela .pdata do executável confirmar sua identidade. O scanner 2.3.0 adiciona `+0x1106D0` às sondas de corpo completo para inspecionar sua faixa, UNWIND_INFO, branches e CALLs. Isso é um passo de call-graph; ainda não prova que o destino seja eleição inicial do host.
+
+
+## 14. Evidência adicional: campos de capacidade da sessão e consumidores
+
+A captura-base anterior (scanner 2.2.0, executável com SHA-256 de referência) contém um achado estático mais forte sobre os campos `+0x228` e `+0x22C` do que a antiga correspondência apenas comunitária:
+
+- A função `+0xFC2DF` obtém diretamente o endereço de dados RIP-relative `+0x94DAAB0` e grava DWORDs em `[base+0x228]` e `[base+0x22C]`. Os valores são calculados a partir de objetos DVAR, incluindo `party_maxplayers`, e de outro objeto consultado via slot global `+0x94D8620`.
+- A função `+0xFE232` repete o mesmo padrão de inicialização: grava `+0x228` e `+0x22C` na mesma base global `+0x94DAAB0`, também usando `party_maxplayers` e outro valor DVAR.
+- A função `+0x111260` lê os dois campos de um objeto recebido indiretamente por `[rbx]`, soma `[object+0x228] + [object+0x22C]` e usa o resultado em chamadas/contagens posteriores.
+- A concordância entre dois inicializadores independentes e um consumidor que soma os campos confirma que os dois offsets são campos inteiros de capacidade/contagem associados a uma estrutura de lobby/sessão. A correspondência de nomes com `privateSlots` e `publicSlots` da estrutura comunitária é plausível, mas ainda não está demonstrada apenas pelos bytes: a ordem semântica dos campos e a identidade do objeto global `+0x94DAAB0` permanecem por provar.
+- Esse objeto global é obtido por LEA RIP-relative, portanto `+0x94DAAB0` é a base de dados referenciada pelo código, não o antigo slot `g_lobbyData` `+0xE58680`. Não confundir essas duas cadeias.
+- A função `+0x10EBBD` lê `party_minplayers.current` como DWORD em `[DVAR+0x10]`, testa flags booleanas de outros DVARs e chama `+0x1106E0` em um caminho condicional. O destino de branch de `PartyHost_Frame` é `+0x1106D0`, dezesseis bytes antes desse CALL; a proximidade não prova que sejam a mesma função nem o mesmo bloco.
+- A função `+0x114090` opera sobre entradas/valores de candidatos e aplica os parâmetros `partymigrate_cpuBonusThreshold` e `partymigrate_cpuBonusPing` em um cálculo com comparações e ponto flutuante. A classificação mais segura continua sendo lógica de pontuação/seleção de candidato à migração, não eleição inicial do host.
+- A captura 2.2.0 em `main/relatorios.txt` contém somente 20 dos 37 consumidores DVAR. O scanner 2.4.0 mantém a cobertura ampliada para até 40 e adiciona corpos completos de `+0xFC2DF`, `+0xFE232`, `+0x111260`, `+0x1106E0`, além das sondas anteriores.
+- O próximo relatório 2.4.0 deve confirmar as entradas .pdata/UNWIND_INFO dessas funções e expandir os CALLs dos inicializadores para descobrir quem fornece o objeto DVAR consultado em `+0x94D8620`, qual rotina preenche a estrutura e se o objeto em `+0x94DAAB0` é compartilhado com o PartyData recebido por `PartyHost_Frame`.
+
+### Estado da hipótese
+
+Há agora evidência direta de que os campos `+0x228` e `+0x22C` armazenam parcelas de uma capacidade/contagem de lobby e são somados por um consumidor. Isso torna a trilha da estrutura de sessão muito mais promissora para validar o efeito do ajuste `publicSlots` do Force Host comunitário. Ainda não demonstra que alterar esses campos escolhe o host: a ligação entre esse objeto, a eleição inicial e o cabeçalho de host do protocolo precisa ser demonstrada separadamente. Nenhuma escrita foi executada.
