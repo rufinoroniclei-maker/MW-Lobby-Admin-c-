@@ -4052,7 +4052,7 @@ bool applyMw2SteamNatMigrationPattern(
     if (ownedPatches) ownedPatches->clear();
     if (outModuleBase) *outModuleBase = 0;
     if (!pid || !ownedPatches || !outModuleBase || !outSummary) {
-        if (error) *error = QStringLiteral("PID ou saidas do perfil IW4x invalidos.");
+        if (error) *error = QStringLiteral("PID ou saidas do perfil MW2 Steam invalidos.");
         return false;
     }
 
@@ -4104,7 +4104,7 @@ bool applyMw2SteamNatMigrationPattern(
             PROCESS_VM_OPERATION,
         FALSE, pid);
     if (!process) {
-        if (error) *error = QStringLiteral("OpenProcess para o perfil IW4x falhou (erro %1).")
+        if (error) *error = QStringLiteral("OpenProcess para o perfil MW2 Steam falhou (erro %1).")
             .arg(GetLastError());
         return false;
     }
@@ -4138,7 +4138,7 @@ bool applyMw2SteamNatMigrationPattern(
     const std::int32_t openNat = mw2steamprofile::kOpenNatValue;
     memcpy(natReplacement.data(), &openNat, sizeof(openNat));
     if (natValue == mw2steamprofile::kOpenNatValue) {
-        // IW4x already applied this part. Do not claim ownership or restore it.
+        // The target process already has this desired value. Do not claim ownership.
     } else if (natValue == 0) {
         pending.push_back({natAddress, natOriginal, natReplacement,
                            QStringLiteral("NAT aberto (0x%1)").arg(natRva, 0, 16)});
@@ -4291,12 +4291,12 @@ bool restoreMw2SteamNatMigrationPattern(
     DWORD pid, uintptr_t expectedModuleBase,
     std::vector<Mw2SteamSavedPatch>* ownedPatches, QString* summary, QString* error) {
     if (!ownedPatches || !summary) {
-        if (error) *error = QStringLiteral("Estado de restauracao IW4x invalido.");
+        if (error) *error = QStringLiteral("Estado de restauracao MW2 Steam invalido.");
         return false;
     }
     if (ownedPatches->empty()) {
         *summary = QStringLiteral(
-            "Nenhuma escrita propria para restaurar. Patches ja existentes do IW4x foram mantidos.");
+            "Nenhuma escrita propria para restaurar. Patches ja existentes no processo foram mantidos.");
         if (error) error->clear();
         return true;
     }
@@ -4312,7 +4312,7 @@ bool restoreMw2SteamNatMigrationPattern(
             if (error) error->clear();
             return true;
         }
-        if (error) *error = QStringLiteral("Nao foi possivel reabrir o processo IW4x para restauracao (erro %1).")
+        if (error) *error = QStringLiteral("Nao foi possivel reabrir o processo MW2 Steam para restauracao (erro %1).")
             .arg(GetLastError());
         return false;
     }
@@ -4390,7 +4390,7 @@ bool restoreMw2SteamNatMigrationPattern(
     }
 
     ownedPatches->clear();
-    *summary = QStringLiteral("Restauracao concluida: %1 item(ns); patches originais do IW4x preservados.")
+    *summary = QStringLiteral("Restauracao concluida: %1 item(ns); bytes originais do iw4mp.exe restaurados.")
         .arg(static_cast<qulonglong>(restored.size()));
     if (error) error->clear();
     return true;
@@ -4403,7 +4403,8 @@ bool runMw2SteamNatMigrationProfileSelfTests(QString* failure) {
         return false;
     };
     if (std::strcmp(mw2steamprofile::kTargetExecutableName, "iw4mp.exe") != 0 ||
-        std::strlen(mw2steamprofile::kTargetExeSha256) != 64 ||
+        std::strcmp(mw2steamprofile::kTargetExeSha256,
+            "926f8a47959f2b24420898d07f599883e0866050d42d5289f94eef546a4a3492") != 0 ||
         mw2steamprofile::kPreferredImageBase != 0x140000000 ||
         mw2steamprofile::kOpenNatPreferredVa != 0x140426830 ||
         mw2steamprofile::kOpenNatValue != 1 ||
@@ -4532,7 +4533,7 @@ public:
         fh->addLayout(r3);
         layout->addWidget(fhBox);
 
-        // Perfil IW4x independente: NAT aberto + neutralizacao dos tres pontos de migracao.
+        // Perfil para o executavel original Steam: NAT + neutralizacao de migracao.
         auto* iw4xBox = new QGroupBox(QStringLiteral(
             "MW2 Steam x64 — NAT aberto + sem migracao (nao garante host inicial)"));
         auto* iw4xLayout = new QVBoxLayout(iw4xBox);
@@ -4815,9 +4816,9 @@ private:
                 updateDetectedGameUi(GameKind::Unknown, QString());
                 status_->setText(QStringLiteral("Jogo encerrado; captura e sessao do lobby finalizadas."));
             } else if (game_ == GameKind::Unknown) {
-                gameLabel_->setText(QStringLiteral("Jogo: aguardando MW2 / IW4x"));
+                gameLabel_->setText(QStringLiteral("Jogo: aguardando MW2 Steam / IW4x"));
                 if (!running_)
-                    status_->setText(QStringLiteral("Aguardando MW2 ou IW4x. A captura iniciara automaticamente."));
+                    status_->setText(QStringLiteral("Aguardando MW2 Steam. A captura iniciara automaticamente."));
             }
             return;
         }
@@ -7429,7 +7430,7 @@ private:
         const QString executableName = QFileInfo(processImagePath(pid)).fileName();
         if (game_ != GameKind::MW2 || pid == 0 ||
             executableName.compare(QStringLiteral("iw4mp.exe"), Qt::CaseInsensitive) != 0) {
-            fail(QStringLiteral("Force Host Steam x64 requer especificamente o processo iw4mp.exe original; IW4x usa outro perfil."));
+            fail(QStringLiteral("Force Host Steam x64 requer especificamente o processo iw4mp.exe original."));
             return;
         }
 
