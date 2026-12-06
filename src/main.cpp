@@ -3779,7 +3779,7 @@ QStringList buildIw4xDediResearchGuide() {
         QStringLiteral("Encontrar uma string comprova somente que os bytes do nome existem no modulo. Nao comprova que seja um DVAR ativo, que aceite comando, que seja gravavel ou que altere a eleicao do host. Ausencia tambem nao prova inexistencia: nomes podem ser removidos, hashados ou montados dinamicamente."),
         QStringLiteral(""),
         QStringLiteral("6. Protecoes mantidas"),
-        QStringLiteral("Force Host automatico continua bloqueado. Este diagnostico nao escreve na memoria, nao injeta DLL, nao instala detours e nao altera matchmaking. Comandos de console copiados pelo assistente continuam experimentais e precisam de validacao na build exata."),
+        QStringLiteral("O Force Host Steam x64 e um recurso separado deste guia: exige SHA-256 exato do iw4mp.exe, assinaturas unicas em funcoes executaveis e validacao .pdata antes de carregar o bridge. O guia IW4x permanece somente leitura e nao aplica configuracoes. Builds diferentes sao recusadas."),
         QStringLiteral(""),
         QStringLiteral("Fontes de referencia:"),
         QStringLiteral("IW4x Party.cpp: https://github.com/iw4x/iw4x-client/blob/main/src/Components/Modules/Party.cpp"),
@@ -5355,33 +5355,6 @@ private:
         return report.join(QLatin1Char('\n'));
     }
 
-    void copyForceHostCommands(bool enable) {
-        if (game_ != GameKind::MW2) {
-            QMessageBox::warning(this, QStringLiteral("Force Host"),
-                QStringLiteral("Este conjunto de comandos foi pesquisado para MW2. "
-                               "Nao aplique em MW3 ou em outro executavel."));
-            return;
-        }
-
-        const QString commands = enable
-            ? QStringLiteral("party_hostmigration 0\n"
-                             "party_connectTimeout 1\n"
-                             "party_minplayers 2\n")
-            : QStringLiteral("party_hostmigration 1\n"
-                             "party_connectTimeout 0\n"
-                             "party_minplayers 1\n");
-        QApplication::clipboard()->setText(commands);
-        forceHostStatus_->setText(enable
-            ? QStringLiteral("Preset legado ON copiado | experimental, sem validacao Steam x64")
-            : QStringLiteral("Preset legado OFF copiado | experimental, sem validacao Steam x64"));
-        QMessageBox::information(this, QStringLiteral("Force Host - preset legado experimental"),
-            QStringLiteral("O preset de console foi copiado, mas NAO esta validado para o seu iw4mp.exe Steam x64.\\n\\n"
-                           "Os comandos derivam de uma referencia comunitaria antiga e nao reproduzem o mecanismo interno completo de NAT/elegibilidade. "
-                           "Outra referencia x86 usa valor oposto para requireOpenNat e tambem altera natType/doWeSuckAsHost. "
-                           "Este botao apenas copia texto: nao aplica configuracoes, nao altera memoria e nao garante que sua maquina sera escolhida como host. "
-                           "Use somente em teste controlado e restaure os valores originais manualmente."));
-    }
-
     void copyIw4xDediGuide() {
         lastForceHostReport_ = buildIw4xDediResearchGuide().join(QLatin1Char('\n'));
         QApplication::clipboard()->setText(lastForceHostReport_);
@@ -6816,7 +6789,7 @@ private:
                 "A build ou as assinaturas internas nao passaram pela validacao; "
                 "o Force Host permaneceu desligado.")
                 .arg(remoteError.isEmpty()
-                    ? QStringLiteral("Falha ao validar PartyHost_Frame / Dvar_FindVar / Dvar_RegisterBool.")
+                    ? QStringLiteral("Falha ao validar PartyHost_Frame / Dvar_GetVariantString / Dvar_SetFromStringByName / Dvar_RegisterBool.")
                     : remoteError)
                 .arg(initStatus, 8, 16, QLatin1Char('0')));
             return;
@@ -6913,7 +6886,8 @@ bool runForceHostProfileSelfTests(QString* failure) {
             offsetof(mw2fh::SessionDynamicData, publicSlots) != 0x22C)
         return failure ? (*failure = QStringLiteral("Force Host x64 structure layout regression"), false) : false;
     if (std::strlen(mw2fh::kPartyHostFramePattern) < 8 ||
-        std::strlen(mw2fh::kDvarFindVarPattern) < 8 ||
+        std::strlen(mw2fh::kDvarGetVariantStringPattern) < 8 ||
+        std::strlen(mw2fh::kDvarSetFromStringByNamePattern) < 8 ||
         std::strlen(mw2fh::kDvarRegisterBoolPattern) < 8)
         return failure ? (*failure = QStringLiteral("Force Host x64 signature profile incomplete"), false) : false;
     return true;
