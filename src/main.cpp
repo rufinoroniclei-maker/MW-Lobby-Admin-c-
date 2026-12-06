@@ -46,6 +46,8 @@
 #include <QCryptographicHash>
 #include <QClipboard>
 #include "x64_disassembler.h"
+#include "mw2_forcehost_profile.h"
+#include <QSignalBlocker>
 
 #include <atomic>
 #include <thread>
@@ -334,6 +336,234 @@ QString processSha256(DWORD pid) {
         hash.addData(chunk);
     }
     return QString::fromLatin1(hash.result().toHex());
+}
+
+
+// ---- Remote bridge loader for the verified MW2 Steam x64 profile ----
+uintptr_t remoteModuleBase(DWORD pid, const QString& moduleName) {
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
+    if (snapshot == INVALID_HANDLE_VALUE)
+        return 0;
+
+    MODULEENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    uintptr_t base = 0;
+    if (Module32FirstW(snapshot, &entry)) {
+        do {
+            if (QString::fromWCharArray(entry.szModule).compare(
+                    moduleName, Qt::CaseInsensitive) == 0) {
+                base = reinterpret_cast<uintptr_t>(entry.modBaseAddr);
+                break;
+            }
+        } while (Module32NextW(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+    return base;
+}
+
+bool injectRemoteBridgeDll(HANDLE process, DWORD pid, const QString& dllPath,
+                           QString* error) {
+    const QString dllName = QFileInfo(dllPath).fileName();
+    if (remoteModuleBase(pid, dllName) != 0)
+        return true;
+
+    const std::wstring widePath = QDir::toNativeSeparators(dllPath).toStdWString();
+    if (widePath.empty()) {
+        if (error) *error = QStringLiteral("Caminho da DLL vazio.");
+        return false;
+    }
+
+    HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
+    FARPROC localLoadLibrary = kernel32
+        ? GetProcAddress(kernel32, "LoadLibraryW") : nullptr;
+    if (!localLoadLibrary) {
+        if (error) *error = QStringLiteral("Nao foi possivel resolver LoadLibraryW.");
+        return false;
+    }
+
+    HMODULE localOwner = nullptr;
+    if (!GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(localLoadLibrary), &localOwner) ||
+        !localOwner) {
+        if (error) *error = QStringLiteral("Nao foi possivel localizar o modulo que contem LoadLibraryW.");
+        return false;
+    }
+
+    std::vector<wchar_t> ownerPath(32768);
+    const DWORD ownerPathLength = GetModuleFileNameW(
+        localOwner, ownerPath.data(), static_cast<DWORD>(ownerPath.size()));
+    if (ownerPathLength == 0 || ownerPathLength >= ownerPath.size()) {
+        if (error) *error = QStringLiteral("Nao foi possivel identificar o modulo de LoadLibraryW.");
+        return false;
+    }
+
+    const QString ownerName = QFileInfo(
+        QString::fromWCharArray(ownerPath.data(), static_cast<int>(ownerPathLength))).fileName();
+    const uintptr_t remoteOwner = remoteModuleBase(pid, ownerName);
+    if (!remoteOwner) {
+        if (error) *error = QStringLiteral("O modulo remoto %1 nao foi encontrado.").arg(ownerName);
+        return false;
+    }
+
+    const uintptr_t localOwnerBase = reinterpret_cast<uintptr_t>(localOwner);
+    const uintptr_t localLoadAddress = reinterpret_cast<uintptr_t>(localLoadLibrary);
+    if (localLoadAddress < localOwnerBase) {
+        if (error) *error = QStringLiteral("Endereco local de LoadLibraryW inconsistente.");
+        return false;
+    }
+    const uintptr_t loadLibraryRva = localLoadAddress - localOwnerBase;
+    const uintptr_t remoteLoadAddress = remoteOwner + loadLibraryRva;
+
+    const SIZE_T pathBytes = (widePath.size() + 1) * sizeof(wchar_t);
+    void* remotePath = VirtualAllocEx(
+        process, nullptr, pathBytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!remotePath) {
+        if (error) *error = QStringLiteral("VirtualAllocEx falhou ao preparar o caminho da DLL (erro %1).")
+            .arg(GetLastError());
+        return false;
+    }
+
+    SIZE_T written = 0;
+    if (!WriteProcessMemory(process, remotePath, widePath.c_str(), pathBytes, &written) ||
+        written != pathBytes) {
+        const DWORD code = GetLastError();
+        VirtualFreeEx(process, remotePath, 0, MEM_RELEASE);
+        if (error) *error = QStringLiteral("WriteProcessMemory falhou ao enviar o caminho da DLL (erro %1).")
+            .arg(code);
+        return false;
+    }
+
+    HANDLE thread = CreateRemoteThread(
+        process, nullptr, 0,
+        reinterpret_cast<LPTHREAD_START_ROUTINE>(remoteLoadAddress),
+        remotePath, 0, nullptr);
+    if (!thread) {
+        const DWORD code = GetLastError();
+        VirtualFreeEx(process, remotePath, 0, MEM_RELEASE);
+        if (error) *error = QStringLiteral("CreateRemoteThread para LoadLibraryW falhou (erro %1).")
+            .arg(code);
+        return false;
+    }
+
+    const DWORD wait = WaitForSingleObject(thread, 20000);
+    DWORD threadResult = 0;
+    const bool completed = wait == WAIT_OBJECT_0 &&
+                           GetExitCodeThread(thread, &threadResult);
+    CloseHandle(thread);
+
+    if (completed)
+        VirtualFreeEx(process, remotePath, 0, MEM_RELEASE);
+
+    if (!completed) {
+        if (error) *error = QStringLiteral(
+            "A chamada remota de LoadLibraryW nao terminou corretamente (wait=%1).")
+            .arg(wait);
+        return false;
+    }
+
+    for (int attempt = 0; attempt < 30; ++attempt) {
+        if (remoteModuleBase(pid, dllName) != 0)
+            return true;
+        Sleep(50);
+    }
+
+    if (error) *error = QStringLiteral(
+        "LoadLibraryW terminou, mas %1 nao apareceu na lista de modulos do jogo.")
+        .arg(dllName);
+    return false;
+}
+
+bool callRemoteBridgeExport(DWORD pid, const QString& dllPath,
+                            const char* exportName, uintptr_t argument,
+                            DWORD* returnedValue, QString* error) {
+    if (returnedValue)
+        *returnedValue = 0;
+    if (!pid || !exportName) {
+        if (error) *error = QStringLiteral("PID ou nome de exportacao invalido.");
+        return false;
+    }
+
+    constexpr DWORD access =
+        PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION |
+        PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_VM_READ;
+    HANDLE process = OpenProcess(access, FALSE, pid);
+    if (!process) {
+        if (error) *error = QStringLiteral(
+            "OpenProcess falhou (erro %1). Execute o MW Lobby Admin com a mesma elevacao do jogo.")
+            .arg(GetLastError());
+        return false;
+    }
+
+    if (!injectRemoteBridgeDll(process, pid, dllPath, error)) {
+        CloseHandle(process);
+        return false;
+    }
+
+    const std::wstring widePath = QDir::toNativeSeparators(dllPath).toStdWString();
+    HMODULE localDll = LoadLibraryExW(
+        widePath.c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES);
+    if (!localDll) {
+        const DWORD code = GetLastError();
+        CloseHandle(process);
+        if (error) *error = QStringLiteral("Nao foi possivel mapear localmente a DLL para resolver exports (erro %1).")
+            .arg(code);
+        return false;
+    }
+
+    FARPROC localExport = GetProcAddress(localDll, exportName);
+    const uintptr_t remoteDll = remoteModuleBase(pid, QFileInfo(dllPath).fileName());
+    if (!localExport || !remoteDll) {
+        FreeLibrary(localDll);
+        CloseHandle(process);
+        if (error) *error = QStringLiteral("Exportacao %1 ou modulo remoto nao encontrado.")
+            .arg(QString::fromLatin1(exportName));
+        return false;
+    }
+
+    const uintptr_t localBase = reinterpret_cast<uintptr_t>(localDll);
+    const uintptr_t localAddress = reinterpret_cast<uintptr_t>(localExport);
+    if (localAddress < localBase) {
+        FreeLibrary(localDll);
+        CloseHandle(process);
+        if (error) *error = QStringLiteral("RVA da exportacao remota inconsistente.");
+        return false;
+    }
+
+    const uintptr_t remoteAddress = remoteDll + (localAddress - localBase);
+    HANDLE thread = CreateRemoteThread(
+        process, nullptr, 0,
+        reinterpret_cast<LPTHREAD_START_ROUTINE>(remoteAddress),
+        reinterpret_cast<void*>(argument), 0, nullptr);
+
+    if (!thread) {
+        const DWORD code = GetLastError();
+        FreeLibrary(localDll);
+        CloseHandle(process);
+        if (error) *error = QStringLiteral("CreateRemoteThread para %1 falhou (erro %2).")
+            .arg(QString::fromLatin1(exportName)).arg(code);
+        return false;
+    }
+
+    const DWORD wait = WaitForSingleObject(thread, 15000);
+    DWORD exitCode = 0;
+    const bool completed = wait == WAIT_OBJECT_0 &&
+                           GetExitCodeThread(thread, &exitCode);
+    CloseHandle(thread);
+    FreeLibrary(localDll);
+    CloseHandle(process);
+
+    if (!completed) {
+        if (error) *error = QStringLiteral(
+            "A chamada remota %1 nao terminou corretamente (wait=%2).")
+            .arg(QString::fromLatin1(exportName)).arg(wait);
+        return false;
+    }
+
+    if (returnedValue)
+        *returnedValue = exitCode;
+    return true;
 }
 
 
@@ -3678,7 +3908,7 @@ public:
         layout->addLayout(controls);
 
         // Force Host
-        auto* fhBox = new QGroupBox(QStringLiteral("PRIORIDADE — Force Host (assistente externo/manual)"));
+        auto* fhBox = new QGroupBox(QStringLiteral("FORCE HOST — MW2 Steam x64"));
         auto* fh = new QVBoxLayout(fhBox);
         auto* r1 = new QHBoxLayout();
         r1->addWidget(new QLabel(QStringLiteral("Processo:")));
@@ -3704,15 +3934,13 @@ public:
         fh->addLayout(reportRow);
 
         auto* r3 = new QHBoxLayout();
-        forceHostButton_ = new QPushButton(QStringLiteral("Force Host automatico (perfil pendente)"));
+        forceHostButton_ = new QPushButton(QStringLiteral("Ativar Force Host x64"));
         forceHostButton_->setCheckable(true);
         forceHostButton_->setEnabled(false);
+        forceHostButton_->setMinimumHeight(38);
         r3->addWidget(forceHostButton_);
-        copyForceHostOnButton_ = new QPushButton(QStringLiteral("Preset legado ON (experimental)"));
-        copyForceHostOffButton_ = new QPushButton(QStringLiteral("Preset legado OFF (experimental)"));
-        r3->addWidget(copyForceHostOnButton_);
-        r3->addWidget(copyForceHostOffButton_);
-        forceHostStatus_ = new QLabel(QStringLiteral("Force Host x64 pendente | presets de console sao legados/experimentais"));
+        forceHostStatus_ = new QLabel(QStringLiteral("Aguardando iw4mp.exe Steam x64"));
+        forceHostStatus_->setWordWrap(true);
         r3->addWidget(forceHostStatus_, 1);
         fh->addLayout(r3);
         layout->addWidget(fhBox);
@@ -3789,10 +4017,6 @@ public:
         connect(search_, &QLineEdit::textChanged, this, [this] { filterRows(); });
         connect(generateReportButton_, &QPushButton::clicked, this,
                 [this] { generateCompleteDiagnosticReport(); });
-        connect(copyForceHostOnButton_, &QPushButton::clicked, this,
-                [this] { copyForceHostCommands(true); });
-        connect(copyForceHostOffButton_, &QPushButton::clicked, this,
-                [this] { copyForceHostCommands(false); });
         connect(forceHostButton_, &QPushButton::toggled, this, [this](bool on) {
             if (on) startForceHost(); else stopForceHost();
         });
@@ -3829,7 +4053,6 @@ private:
     QPushButton *blockButton_{}, *unblockButton_{}, *exportButton_{};
     QPushButton *copyPartyDiagnosticButton_{};
     QPushButton *forceHostButton_{}, *scanButton_{}, *forceHostXrefButton_{};
-    QPushButton *copyForceHostOnButton_{}, *copyForceHostOffButton_{};
     QPushButton *legacyDiagnosticButton_{};
     QPushButton *iw4xDediGuideButton_{}, *generateReportButton_{};
     QLineEdit *search_{}, *processNameEdit_{}, *offsetEdit_{}, *patternEdit_{};
@@ -3854,6 +4077,7 @@ private:
     // Invalidates queued UI updates when a capture session stops/restarts.
     std::atomic<quint64> captureGeneration_{0};
     DWORD monitoredProcessId_ = 0;
+    DWORD forceHostProcessId_ = 0;
     DWORD autoCaptureAttemptedPid_ = 0;
     bool manualCaptureStopSuppressed_ = false;
     bool partySessionActive_ = false;
@@ -3925,7 +4149,14 @@ private:
         else if (detected == GameKind::MW3)
             pid = findProcessId(QStringLiteral("iw5mp.exe"));
 
+        if (forceHostButton_)
+            forceHostButton_->setEnabled(detected == GameKind::MW2 && pid != 0);
+
         if (detected == GameKind::Unknown || pid == 0) {
+            if (forceHostProcessId_ != 0)
+                stopForceHost();
+            if (forceHostButton_)
+                forceHostButton_->setEnabled(false);
             if (running_ || captureThread_.joinable())
                 stopCapture(false);
             if (monitoredProcessId_ != 0 || game_ != GameKind::Unknown) {
@@ -3944,6 +4175,8 @@ private:
         }
 
         if (detected != game_ || pid != monitoredProcessId_) {
+            if (forceHostProcessId_ != 0)
+                stopForceHost();
             if (running_ || captureThread_.joinable())
                 stopCapture(false);
             resetPlayerSessionUi();
@@ -6523,24 +6756,168 @@ private:
     }
 
     void startForceHost() {
+        auto fail = [this](const QString& reason) {
+            if (forceHostButton_) {
+                QSignalBlocker blocker(forceHostButton_);
+                forceHostButton_->setChecked(false);
+                forceHostButton_->setText(QStringLiteral("Ativar Force Host x64"));
+            }
+            if (forceHostStatus_)
+                forceHostStatus_->setText(reason);
+            QMessageBox::warning(this, QStringLiteral("Force Host x64"), reason);
+        };
+
+        const DWORD pid = monitoredProcessId_;
+        if (game_ != GameKind::MW2 || pid == 0) {
+            fail(QStringLiteral("Force Host requer o processo MW2 iw4mp.exe em execucao."));
+            return;
+        }
+
+        const auto is64Bit = processIs64Bit(pid);
+        if (!is64Bit || !*is64Bit) {
+            fail(QStringLiteral("O processo detectado nao foi confirmado como x64."));
+            return;
+        }
+
+        const QString imageHash = processSha256(pid);
+        const QString expectedHash = QString::fromLatin1(mw2fh::kTargetExeSha256);
+        if (imageHash.compare(expectedHash, Qt::CaseInsensitive) != 0) {
+            fail(QStringLiteral(
+                "Build do iw4mp.exe nao reconhecida.\\nSHA-256 detectado: %1\\n"
+                "SHA-256 perfilado: %2\\n\\nNenhum hook foi ativado.")
+                .arg(imageHash.isEmpty() ? QStringLiteral("(indisponivel)") : imageHash,
+                     expectedHash));
+            return;
+        }
+
+        const QString dllPath = QDir(QCoreApplication::applicationDirPath())
+            .filePath(QStringLiteral("mw2_forcehost_x64.dll"));
+        if (!QFileInfo::exists(dllPath)) {
+            fail(QStringLiteral(
+                "A DLL mw2_forcehost_x64.dll nao esta ao lado do executavel do MW Lobby Admin. "
+                "Extraia o ZIP completo, mantendo os dois arquivos na mesma pasta."));
+            return;
+        }
+
+        if (forceHostStatus_)
+            forceHostStatus_->setText(QStringLiteral("Validando assinaturas x64 e instalando hook..."));
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+
+        DWORD initStatus = 0;
+        QString remoteError;
+        const bool initialized = callRemoteBridgeExport(
+            pid, dllPath, "MW2ForceHost_Initialize", 0, &initStatus, &remoteError);
+        if (!initialized ||
+            (initStatus & mw2fh::StatusHookInstalled) == 0 ||
+            (initStatus & mw2fh::StatusFailed) != 0) {
+            QApplication::restoreOverrideCursor();
+            fail(QStringLiteral(
+                "O bridge x64 recusou instalar o hook.\\n%1\\nStatus: 0x%2\\n\\n"
+                "A build ou as assinaturas internas nao passaram pela validacao; "
+                "o Force Host permaneceu desligado.")
+                .arg(remoteError.isEmpty()
+                    ? QStringLiteral("Falha ao validar PartyHost_Frame / Dvar_FindVar / Dvar_RegisterBool.")
+                    : remoteError)
+                .arg(initStatus, 8, 16, QLatin1Char('0')));
+            return;
+        }
+
+        DWORD setResult = 0;
+        if (!callRemoteBridgeExport(
+                pid, dllPath, "MW2ForceHost_SetEnabled", 1, &setResult, &remoteError) ||
+            setResult != 1) {
+            QApplication::restoreOverrideCursor();
+            fail(QStringLiteral("Nao foi possivel ativar o Force Host dentro do jogo. %1")
+                .arg(remoteError));
+            return;
+        }
+
+        forceHostProcessId_ = pid;
         if (forceHostButton_)
-            forceHostButton_->setChecked(false);
-        forceHostStatus_->setText(QStringLiteral("Bloqueado: perfil Force Host nao validado para este executavel"));
-        QMessageBox::warning(this, QStringLiteral("Force Host"),
-            QStringLiteral("A gravacao automatica esta bloqueada.\n"
-                           "Execute Diagnosticar perfil legado e envie o relatorio.\n"
-                           "O endereço do projeto antigo so e aplicavel ao executavel de 32 bits e ainda nao foi validado pelo SHA256."));
+            forceHostButton_->setText(QStringLiteral("Desativar Force Host x64"));
+
+        DWORD runtimeStatus = initStatus;
+        for (int attempt = 0; attempt < 20; ++attempt) {
+            DWORD current = 0;
+            QString statusError;
+            if (callRemoteBridgeExport(
+                    pid, dllPath, "MW2ForceHost_GetStatus", 0, &current, &statusError))
+                runtimeStatus = current;
+            if ((runtimeStatus & mw2fh::StatusSettingsApplied) != 0)
+                break;
+            Sleep(100);
+        }
+        QApplication::restoreOverrideCursor();
+
+        if ((runtimeStatus & mw2fh::StatusSettingsApplied) != 0) {
+            if ((runtimeStatus & mw2fh::StatusHostStateKnown) != 0 &&
+                (runtimeStatus & mw2fh::StatusWeAreHost) != 0) {
+                forceHostStatus_->setText(QStringLiteral(
+                    "Force Host aplicado | o jogo reporta este PC como host."));
+            } else if ((runtimeStatus & mw2fh::StatusHostStateKnown) != 0) {
+                forceHostStatus_->setText(QStringLiteral(
+                    "Force Host aplicado | o jogo ainda nao reporta este PC como host."));
+            } else {
+                forceHostStatus_->setText(QStringLiteral(
+                    "Force Host aplicado | confirmacao interna de host indisponivel."));
+            }
+        } else {
+            forceHostStatus_->setText(QStringLiteral(
+                "Hook ativo e Force Host armado | aguardando PartyHost_Frame em uma sala."));
+        }
     }
 
     void stopForceHost() {
-        if (forceHostButton_) {
-            forceHostButton_->setChecked(false);
-            forceHostButton_->setText(QStringLiteral("Force Host automatico (perfil pendente)"));
+        DWORD pid = forceHostProcessId_;
+        if (pid == 0 && forceHostButton_ && forceHostButton_->isChecked())
+            pid = monitoredProcessId_;
+
+        bool deactivationSent = false;
+        QString remoteError;
+        if (pid != 0) {
+            const QString dllPath = QDir(QCoreApplication::applicationDirPath())
+                .filePath(QStringLiteral("mw2_forcehost_x64.dll"));
+            DWORD result = 0;
+            deactivationSent = callRemoteBridgeExport(
+                pid, dllPath, "MW2ForceHost_SetEnabled", 0, &result, &remoteError) &&
+                result == 1;
         }
-        if (forceHostStatus_)
-            forceHostStatus_->setText(QStringLiteral("Inativo - nenhuma gravacao de memoria habilitada"));
+
+        if (forceHostButton_) {
+            QSignalBlocker blocker(forceHostButton_);
+            forceHostButton_->setChecked(false);
+            forceHostButton_->setText(QStringLiteral("Ativar Force Host x64"));
+        }
+
+        if (deactivationSent) {
+            forceHostProcessId_ = 0;
+            if (forceHostStatus_)
+                forceHostStatus_->setText(QStringLiteral(
+                    "Desativacao enviada | os valores originais serao restaurados no proximo PartyHost_Frame."));
+        } else if (pid != 0) {
+            if (forceHostStatus_)
+                forceHostStatus_->setText(QStringLiteral(
+                    "Nao foi possivel confirmar a desativacao remota: %1").arg(remoteError));
+        } else if (forceHostStatus_) {
+            forceHostStatus_->setText(QStringLiteral("Force Host inativo."));
+        }
     }
 };
+
+bool runForceHostProfileSelfTests(QString* failure) {
+    if (std::strlen(mw2fh::kTargetExeSha256) != 64)
+        return failure ? (*failure = QStringLiteral("Force Host target SHA-256 profile malformed"), false) : false;
+    if (sizeof(mw2fh::Dvar) != 0x60 ||
+        offsetof(mw2fh::Dvar, current) != 0x10 ||
+        offsetof(mw2fh::SessionData, dyn) +
+            offsetof(mw2fh::SessionDynamicData, publicSlots) != 0x22C)
+        return failure ? (*failure = QStringLiteral("Force Host x64 structure layout regression"), false) : false;
+    if (std::strlen(mw2fh::kPartyHostFramePattern) < 8 ||
+        std::strlen(mw2fh::kDvarFindVarPattern) < 8 ||
+        std::strlen(mw2fh::kDvarRegisterBoolPattern) < 8)
+        return failure ? (*failure = QStringLiteral("Force Host x64 signature profile incomplete"), false) : false;
+    return true;
+}
 
 int main(int argc, char* argv[]) {
     if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--self-test")) {
@@ -6548,7 +6925,8 @@ int main(int argc, char* argv[]) {
         if (runPartystateParserSelfTests(&failure) &&
             runResearchGuardSelfTests(&failure) &&
             runProcessDiagnosticSelfTests(&failure) &&
-            runCapstoneX64SelfTests(&failure)) {
+            runCapstoneX64SelfTests(&failure) &&
+            runForceHostProfileSelfTests(&failure)) {
             QFile::remove(QStringLiteral("partystate-self-test-failure.txt"));
             return 0;
         }
