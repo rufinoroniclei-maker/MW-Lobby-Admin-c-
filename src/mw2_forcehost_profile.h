@@ -10,8 +10,10 @@ inline constexpr char kTargetExeSha256[] =
 
 inline constexpr char kPartyHostFramePattern[] =
     "44 89 44 24 ? 89 54 24 ? 57";
-inline constexpr char kDvarFindVarPattern[] =
-    "48 89 5C 24 ? 57 48 83 EC 20 48 89 6C 24";
+inline constexpr char kDvarGetVariantStringPattern[] =
+    "48 83 EC 38 E8 ? ? ? ? 48 85 C0";
+inline constexpr char kDvarSetFromStringByNamePattern[] =
+    "48 89 5C 24 ? 57 48 83 EC 20 48 8B DA 48 8B F9 E8 ? ? ? ? 48 8B D3 48 85 C0";
 inline constexpr char kDvarRegisterBoolPattern[] =
     "48 89 5C 24 ? 48 89 6C 24 ? 48 89 74 24 ? 57 "
     "48 83 EC 70 8B 05 ? ? ? ? 48 8B F9 B9 20 00 00 00";
@@ -34,16 +36,17 @@ enum Error : std::uint32_t {
     ErrorNone = 0,
     ErrorInvalidImage = 1,
     ErrorPartyHostSignature = 2,
-    ErrorDvarFindSignature = 3,
-    ErrorDvarRegisterSignature = 4,
-    ErrorMinHookInitialize = 5,
-    ErrorMinHookCreate = 6,
-    ErrorMinHookEnable = 7,
-    ErrorMissingDvar = 8,
-    ErrorInvalidDvarType = 9,
-    ErrorInvalidSession = 10,
-    ErrorInvalidMaxPlayers = 11,
-    ErrorMemoryRange = 12
+    ErrorDvarGetVariantStringSignature = 3,
+    ErrorDvarSetFromStringSignature = 4,
+    ErrorDvarRegisterSignature = 5,
+    ErrorMinHookInitialize = 6,
+    ErrorMinHookCreate = 7,
+    ErrorMinHookEnable = 8,
+    ErrorMissingDvar = 9,
+    ErrorInvalidDvarType = 10,
+    ErrorInvalidSession = 11,
+    ErrorInvalidMaxPlayers = 12,
+    ErrorMemoryRange = 13
 };
 
 enum DvarType : std::uint8_t {
