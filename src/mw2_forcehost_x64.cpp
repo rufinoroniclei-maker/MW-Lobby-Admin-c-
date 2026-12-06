@@ -8,6 +8,7 @@
 #include <string>
 #include <sstream>
 #include <cstring>
+#include <cerrno>
 
 #include <MinHook.h>
 #include "mw2_forcehost_profile.h"
@@ -15,12 +16,17 @@
 namespace {
 
 using namespace mw2fh;
-using DvarFindVarFn = Dvar* (__fastcall*)(const char*);
+using DvarGetVariantStringFn = const char* (__fastcall*)(const char*);
+using DvarSetFromStringByNameFn = void (__fastcall*)(const char*, const char*);
 using DvarRegisterBoolFn = Dvar* (__fastcall*)(const char*, bool, unsigned short, const char*);
 using PartyHostFrameFn = void (__fastcall*)(void*, int, int);
 
-DvarFindVarFn g_dvarFindVar = nullptr;
+DvarGetVariantStringFn g_dvarGetVariantString = nullptr;
+DvarSetFromStringByNameFn g_dvarSetFromStringByName = nullptr;
 DvarRegisterBoolFn g_dvarRegisterBool = nullptr;
+Dvar* g_forceHostDvar = nullptr;
+bool g_forceHostOriginalValue = false;
+bool g_forceHostOriginalCaptured = false;
 PartyHostFrameFn g_originalPartyHostFrame = nullptr;
 void* g_partyHostFrameAddress = nullptr;
 volatile LONG g_initialized = 0;
@@ -34,19 +40,15 @@ std::int32_t* g_svsClientCount = nullptr;
 
 struct SavedSettings {
     bool valid = false;
-    Dvar* connectTimeout = nullptr;
-    Dvar* matchedPlayerCount = nullptr;
-    Dvar* searchPauseTime = nullptr;
-    Dvar* maxTeamDiff = nullptr;
-    std::int32_t connectTimeoutValue = 0;
-    std::int32_t matchedPlayerCountValue = 0;
-    std::int32_t searchPauseTimeValue = 0;
-    std::int32_t maxTeamDiffValue = 0;
+    std::string connectTimeoutValue;
+    std::string matchedPlayerCountValue;
+    std::string searchPauseTimeValue;
+    std::string maxTeamDiffValue;
     SessionData* session = nullptr;
     std::int32_t publicSlotsValue = 0;
 } g_saved;
 
-struct ParsedPattern {
+struct ParsedPattern {struct ParsedPattern {
     std::vector<int> bytes;
 };
 
@@ -248,63 +250,112 @@ void setError(Error error) {
     InterlockedExchange(&g_lastError, static_cast<LONG>(error));
 }
 
-Dvar* findDvar(const char* name, DvarType expectedType) {
-    if (!g_dvarFindVar || !name)
-        return nullptr;
-    Dvar* dvar = g_dvarFindVar(name);
-    if (!dvar || !isMemoryRange(dvar, sizeof(Dvar), true))
-        return nullptr;
-    if (dvar->type != expectedType)
-        return nullptr;
-    return dvar;
+bool readBoundedString(const char* value, std::string* output,
+                      std::size_t maximumLength = 96) {
+    if (!value || !output)
+        return false;
+    output->clear();
+    for (std::size_t i = 0; i < maximumLength; ++i) {
+        if (!isMemoryRange(value + i, 1, false))
+            return false;
+        const char ch = value[i];
+        if (ch == '\0')
+            return !output->empty();
+        output->push_back(ch);
+    }
+    return false;
 }
 
-void restoreSavedSettings(SessionData* currentSession) {
-    if (!g_saved.valid)
-        return;
+bool readDvarString(const char* name, std::string* output) {
+    if (!g_dvarGetVariantString || !name || !output)
+        return false;
+    const char* result = g_dvarGetVariantString(name);
+    return readBoundedString(result, output);
+}
 
-    if (isMemoryRange(g_saved.connectTimeout, sizeof(Dvar), true))
-        g_saved.connectTimeout->current.integer = g_saved.connectTimeoutValue;
-    if (isMemoryRange(g_saved.matchedPlayerCount, sizeof(Dvar), true))
-        g_saved.matchedPlayerCount->current.integer = g_saved.matchedPlayerCountValue;
-    if (isMemoryRange(g_saved.searchPauseTime, sizeof(Dvar), true))
-        g_saved.searchPauseTime->current.integer = g_saved.searchPauseTimeValue;
-    if (isMemoryRange(g_saved.maxTeamDiff, sizeof(Dvar), true))
-        g_saved.maxTeamDiff->current.integer = g_saved.maxTeamDiffValue;
+bool parseDvarInteger(const std::string& text, std::int32_t* output) {
+    if (!output || text.empty())
+        return false;
+    errno = 0;
+    char* end = nullptr;
+    const long value = std::strtol(text.c_str(), &end, 10);
+    if (errno != 0 || !end || end == text.c_str() || *end != '\0' ||
+        value < (std::numeric_limits<std::int32_t>::min)() ||
+        value > (std::numeric_limits<std::int32_t>::max)())
+        return false;
+    *output = static_cast<std::int32_t>(value);
+    return true;
+}
 
-    SessionData* sessionToRestore = currentSession
-        ? currentSession : g_saved.session;
-    if (sessionToRestore) {
-        auto* publicSlots = reinterpret_cast<std::int32_t*>(
-            reinterpret_cast<std::uintptr_t>(sessionToRestore) +
-            offsetof(SessionData, dyn) +
-            offsetof(SessionDynamicData, publicSlots));
-        if (isMemoryRange(publicSlots, sizeof(*publicSlots), true))
-            *publicSlots = g_saved.publicSlotsValue;
+bool setDvarString(const char* name, const std::string& value) {
+    if (!g_dvarSetFromStringByName || !name || value.empty())
+        return false;
+    g_dvarSetFromStringByName(name, value.c_str());
+    std::string actual;
+    return readDvarString(name, &actual) && actual == value;
+}
+
+bool restoreSavedSettings(SessionData* currentSession) {
+    bool restored = true;
+    if (g_saved.valid) {
+        restored = setDvarString("party_connectTimeout", g_saved.connectTimeoutValue) && restored;
+        restored = setDvarString("party_matchedPlayerCount", g_saved.matchedPlayerCountValue) && restored;
+        restored = setDvarString("party_searchPauseTime", g_saved.searchPauseTimeValue) && restored;
+        restored = setDvarString("party_maxTeamDiff", g_saved.maxTeamDiffValue) && restored;
+
+        SessionData* sessionToRestore = currentSession
+            ? currentSession : g_saved.session;
+        if (sessionToRestore) {
+            auto* publicSlots = reinterpret_cast<std::int32_t*>(
+                reinterpret_cast<std::uintptr_t>(sessionToRestore) +
+                offsetof(SessionData, dyn) +
+                offsetof(SessionDynamicData, publicSlots));
+            if (isMemoryRange(publicSlots, sizeof(*publicSlots), true))
+                *publicSlots = g_saved.publicSlotsValue;
+            else
+                restored = false;
+        }
     }
 
-    g_saved = SavedSettings{};
-    InterlockedExchange(&g_settingsApplied, 0);
+    if (g_forceHostDvar && isMemoryRange(g_forceHostDvar, sizeof(Dvar), true) &&
+        g_forceHostDvar->type == DvarTypeBool && g_forceHostOriginalCaptured) {
+        g_forceHostDvar->current.enabled = g_forceHostOriginalValue;
+    }
+
+    if (restored) {
+        g_saved = SavedSettings{};
+        g_forceHostOriginalCaptured = false;
+        InterlockedExchange(&g_settingsApplied, 0);
+    } else {
+        setError(ErrorMemoryRange);
+    }
+    return restored;
 }
 
 void applyForceHost(void* party) {
     if (!party || !isMemoryRange(party, sizeof(PartyDataPrefix), true))
         return;
 
-    Dvar* forceHost = g_dvarFindVar ? g_dvarFindVar("force_host") : nullptr;
-    if (!forceHost && g_dvarRegisterBool)
-        forceHost = g_dvarRegisterBool(
+    if (!g_forceHostDvar && g_dvarRegisterBool) {
+        g_forceHostDvar = g_dvarRegisterBool(
             "force_host", false, 0,
             "Forces the local player to be the host of the lobby.");
+    }
 
-    if (!forceHost || !isMemoryRange(forceHost, sizeof(Dvar), true) ||
-        forceHost->type != DvarTypeBool) {
+    if (!g_forceHostDvar ||
+        !isMemoryRange(g_forceHostDvar, sizeof(Dvar), true) ||
+        g_forceHostDvar->type != DvarTypeBool) {
         setError(ErrorMissingDvar);
         return;
     }
 
+    if (!g_forceHostOriginalCaptured) {
+        g_forceHostOriginalValue = g_forceHostDvar->current.enabled;
+        g_forceHostOriginalCaptured = true;
+    }
+
     const bool enabled = InterlockedCompareExchange(&g_requestedEnabled, 0, 0) != 0;
-    forceHost->current.enabled = enabled;
+    g_forceHostDvar->current.enabled = enabled;
 
     auto* partyPrefix = reinterpret_cast<PartyDataPrefix*>(party);
     SessionData* session = partyPrefix->session;
@@ -313,7 +364,7 @@ void applyForceHost(void* party) {
         return;
     }
     if (!session) {
-        InterlockedExchange(&g_settingsApplied, 0);
+        setError(ErrorInvalidSession);
         return;
     }
 
@@ -328,33 +379,46 @@ void applyForceHost(void* party) {
         return;
     }
 
-    Dvar* maxPlayers = findDvar("party_maxplayers", DvarTypeInt);
-    Dvar* connectTimeout = findDvar("party_connectTimeout", DvarTypeInt);
-    Dvar* matchedPlayerCount = findDvar("party_matchedPlayerCount", DvarTypeInt);
-    Dvar* searchPauseTime = findDvar("party_searchPauseTime", DvarTypeInt);
-    Dvar* maxTeamDiff = findDvar("party_maxTeamDiff", DvarTypeInt);
+    std::string maxPlayersText;
+    std::string connectTimeoutText;
+    std::string matchedPlayerCountText;
+    std::string searchPauseTimeText;
+    std::string maxTeamDiffText;
 
-    if (!maxPlayers || !connectTimeout || !matchedPlayerCount ||
-        !searchPauseTime || !maxTeamDiff) {
+    if (!readDvarString("party_maxplayers", &maxPlayersText)) {
         setError(ErrorMissingDvar);
         return;
     }
 
-    const std::int32_t maximum = maxPlayers->current.integer;
-    if (maximum < 1 || maximum > 18) {
+    std::int32_t maximum = 0;
+    if (!parseDvarInteger(maxPlayersText, &maximum) ||
+        maximum < 1 || maximum > 18) {
         setError(ErrorInvalidMaxPlayers);
         return;
     }
 
     if (!g_saved.valid) {
-        g_saved.connectTimeout = connectTimeout;
-        g_saved.matchedPlayerCount = matchedPlayerCount;
-        g_saved.searchPauseTime = searchPauseTime;
-        g_saved.maxTeamDiff = maxTeamDiff;
-        g_saved.connectTimeoutValue = connectTimeout->current.integer;
-        g_saved.matchedPlayerCountValue = matchedPlayerCount->current.integer;
-        g_saved.searchPauseTimeValue = searchPauseTime->current.integer;
-        g_saved.maxTeamDiffValue = maxTeamDiff->current.integer;
+        if (!readDvarString("party_connectTimeout", &connectTimeoutText) ||
+            !readDvarString("party_matchedPlayerCount", &matchedPlayerCountText) ||
+            !readDvarString("party_searchPauseTime", &searchPauseTimeText) ||
+            !readDvarString("party_maxTeamDiff", &maxTeamDiffText)) {
+            setError(ErrorMissingDvar);
+            return;
+        }
+
+        std::int32_t ignored = 0;
+        if (!parseDvarInteger(connectTimeoutText, &ignored) ||
+            !parseDvarInteger(matchedPlayerCountText, &ignored) ||
+            !parseDvarInteger(searchPauseTimeText, &ignored) ||
+            !parseDvarInteger(maxTeamDiffText, &ignored)) {
+            setError(ErrorInvalidDvarType);
+            return;
+        }
+
+        g_saved.connectTimeoutValue = connectTimeoutText;
+        g_saved.matchedPlayerCountValue = matchedPlayerCountText;
+        g_saved.searchPauseTimeValue = searchPauseTimeText;
+        g_saved.maxTeamDiffValue = maxTeamDiffText;
         g_saved.valid = true;
     }
 
@@ -363,15 +427,20 @@ void applyForceHost(void* party) {
         g_saved.publicSlotsValue = *publicSlots;
     }
 
-    // Retail x64 policy mirrored from the public Serenity PartyHost_Frame:
-    // public slots follow party_maxplayers; connection timeout is zero;
-    // matched count follows max players; search pause is extended; max
-    // team difference is widened. Values are restored when Force Host turns off.
+    // Retail x64 PartyHost_Frame policy from the public reference source.
     *publicSlots = maximum;
-    connectTimeout->current.integer = 0;
-    matchedPlayerCount->current.integer = maximum;
-    searchPauseTime->current.integer = 0x7FFFFFFF;
-    maxTeamDiff->current.integer = 18;
+    const std::string maximumText = std::to_string(maximum);
+    const bool applied =
+        setDvarString("party_connectTimeout", "0") &&
+        setDvarString("party_matchedPlayerCount", maximumText) &&
+        setDvarString("party_searchPauseTime", "2147483647") &&
+        setDvarString("party_maxTeamDiff", "18");
+
+    if (!applied) {
+        restoreSavedSettings(session);
+        setError(ErrorMissingDvar);
+        return;
+    }
 
     InterlockedExchange(&g_settingsApplied, 1);
     InterlockedExchange(&g_lastError, ErrorNone);
@@ -432,17 +501,31 @@ bool resolveProfile() {
         return false;
     }
 
-    std::uintptr_t findVar = 0;
+    std::uintptr_t getVariantString = 0;
     if (!findUniqueExecutablePattern(imageBase, imageSize,
-                                     kDvarFindVarPattern, &findVar)) {
-        setError(ErrorDvarFindSignature);
+                                     kDvarGetVariantStringPattern, &getVariantString)) {
+        setError(ErrorDvarGetVariantStringSignature);
         return false;
     }
-    ParsedPattern findPattern;
-    parsePattern(kDvarFindVarPattern, &findPattern);
+    ParsedPattern getStringPattern;
+    parsePattern(kDvarGetVariantStringPattern, &getStringPattern);
     if (!isRuntimeFunctionEntry(imageBase, imageSize,
-                                findVar, findPattern.bytes.size())) {
-        setError(ErrorDvarFindSignature);
+                                getVariantString, getStringPattern.bytes.size())) {
+        setError(ErrorDvarGetVariantStringSignature);
+        return false;
+    }
+
+    std::uintptr_t setFromString = 0;
+    if (!findUniqueExecutablePattern(imageBase, imageSize,
+                                     kDvarSetFromStringByNamePattern, &setFromString)) {
+        setError(ErrorDvarSetFromStringSignature);
+        return false;
+    }
+    ParsedPattern setStringPattern;
+    parsePattern(kDvarSetFromStringByNamePattern, &setStringPattern);
+    if (!isRuntimeFunctionEntry(imageBase, imageSize,
+                                setFromString, setStringPattern.bytes.size())) {
+        setError(ErrorDvarSetFromStringSignature);
         return false;
     }
 
@@ -461,7 +544,8 @@ bool resolveProfile() {
     }
 
     g_partyHostFrameAddress = reinterpret_cast<void*>(partyHost);
-    g_dvarFindVar = reinterpret_cast<DvarFindVarFn>(findVar);
+    g_dvarGetVariantString = reinterpret_cast<DvarGetVariantStringFn>(getVariantString);
+    g_dvarSetFromStringByName = reinterpret_cast<DvarSetFromStringByNameFn>(setFromString);
     g_dvarRegisterBool = reinterpret_cast<DvarRegisterBoolFn>(registerBool);
 
     std::uintptr_t hostCountFunction = 0;
