@@ -42,6 +42,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QDir>
+#include <QFileInfo>
 #include <QCryptographicHash>
 #include <QClipboard>
 #include "x64_disassembler.h"
