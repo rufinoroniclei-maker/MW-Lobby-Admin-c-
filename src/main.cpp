@@ -5154,6 +5154,9 @@ QString buildMw2SteamNatMigrationReadOnlyScan(DWORD pid) {
         uintptr_t rva;
     } legacyCodeSites[] = {
         {"NET_IsNatPunchReady", 0x1B2500},
+        {"Dvar_SetPartyHost call (PartyHost_StartParty)", 0x1122DF},
+        {"Dvar_SetPartyHost call (host migration)", 0x111DB8},
+        {"Dvar_ClearPartyHost call (Party_StopParty)", 0x10C1DC},
         {"Party migration branch rel32 byte", 0x10EC66},
         {"PartyMigrate_Frame", 0x109A69},
         {"PartyClient_HostTimedOut", 0x10688D},
@@ -5243,6 +5246,9 @@ QString buildMw2SteamNatMigrationReadOnlyScan(DWORD pid) {
     const struct LegacySite { const char* name; uintptr_t rva; size_t length; } legacySites[] = {
         {"NAT global", 0x426830, 4},
         {"NET_IsNatPunchReady", 0x1B2500, 32},
+        {"Dvar_SetPartyHost call (PartyHost_StartParty)", 0x1122DF, 16},
+        {"Dvar_SetPartyHost call (host migration)", 0x111DB8, 16},
+        {"Dvar_ClearPartyHost call (Party_StopParty)", 0x10C1DC, 16},
         {"Party migration branch rel32 byte", 0x10EC66, 16},
         {"PartyMigrate_Frame", 0x109A69, 16},
         {"PartyClient_HostTimedOut", 0x10688D, 16},
