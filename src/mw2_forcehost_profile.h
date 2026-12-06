@@ -54,6 +54,12 @@ enum Error : std::uint32_t {
     ErrorProfileNotValidated = 14
 };
 
+// EXPERIMENTAL REFERENCE LAYOUTS ONLY.
+// These declarations reflect a public x64 IW4 MP reference project. They have
+// NOT been independently validated against the user's exact Steam iw4mp.exe
+// SHA-256. Do not dereference them or enable the runtime bridge until the
+// target-specific ABI and object layouts have been proven. The runtime gate
+// above remains false by design.
 enum DvarType : std::uint8_t {
     DvarTypeBool = 0,
     DvarTypeFloat = 1,
@@ -170,20 +176,20 @@ struct PartyDataPrefix {
 };
 
 static_assert(sizeof(void*) == 8, "Force Host runtime is x64-only");
-static_assert(sizeof(DvarValue) == 0x10, "Unexpected retail DvarValue size");
-static_assert(sizeof(DvarLimits) == 0x10, "Unexpected retail DvarLimits size");
-static_assert(offsetof(Dvar, current) == 0x10, "Unexpected retail dvar_t current offset");
-static_assert(sizeof(Dvar) == 0x60, "Unexpected retail dvar_t size");
-static_assert(sizeof(XnAddress) == 0x24, "Unexpected retail XNADDR size");
-static_assert(sizeof(XSessionInfo) == 0x3C, "Unexpected retail XSESSION_INFO size");
+static_assert(sizeof(DvarValue) == 0x10, "Unexpected reference-candidate DvarValue size");
+static_assert(sizeof(DvarLimits) == 0x10, "Unexpected reference-candidate DvarLimits size");
+static_assert(offsetof(Dvar, current) == 0x10, "Unexpected reference-candidate dvar_t current offset");
+static_assert(sizeof(Dvar) == 0x60, "Unexpected reference-candidate dvar_t size");
+static_assert(sizeof(XnAddress) == 0x24, "Unexpected reference-candidate XNADDR size");
+static_assert(sizeof(XSessionInfo) == 0x3C, "Unexpected reference-candidate XSESSION_INFO size");
 static_assert(sizeof(IwNetServerInfoAboutPlayer) == 0x18,
-              "Unexpected retail IWNetServerInfoAboutPlayer size");
+              "Unexpected reference-candidate IWNetServerInfoAboutPlayer size");
 static_assert(sizeof(IwNetSessionStatus) == 0x1C8,
-              "Unexpected retail IWNetSessionStatus size");
+              "Unexpected reference-candidate IWNetSessionStatus size");
 static_assert(offsetof(SessionDynamicData, publicSlots) == 0x21C,
-              "Unexpected retail SessionDynamicData::publicSlots offset");
+              "Unexpected reference-candidate SessionDynamicData::publicSlots offset");
 static_assert(offsetof(SessionData, dyn) +
               offsetof(SessionDynamicData, publicSlots) == 0x22C,
-              "Unexpected retail SessionData::dyn.publicSlots offset");
+              "Unexpected reference-candidate SessionData::dyn.publicSlots offset");
 
 } // namespace mw2fh
