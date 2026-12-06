@@ -4814,7 +4814,8 @@ QString buildMw2SteamNatMigrationReadOnlyScan(DWORD pid) {
     report << QStringLiteral("Ordenacao: prioridade semantica de OpenNAT/migracao/host/timeout/party, depois quantidade de referencias.");
     constexpr size_t kMaximumReportedCandidateFunctions = 80;
     report << QStringLiteral("Funcoes detalhadas: %1 de %2")
-                  .arg(static_cast<qulonglong>((std::min)(rankedCandidates.size(),
+                  .arg(static_cast<qulonglong>((std::min)(
+                       static_cast<size_t>(rankedCandidates.size()),
                        kMaximumReportedCandidateFunctions)))
                   .arg(static_cast<qulonglong>(rankedCandidates.size()));
 
