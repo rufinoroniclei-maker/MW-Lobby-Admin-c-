@@ -6917,8 +6917,8 @@ private:
         QStringList lines;
         lines << QStringLiteral("MW2 FORCE HOST - REFERENCIAS RIP-RELATIVAS x64");
         lines << QStringLiteral("IDENTIFICACAO DO SCANNER:");
-        lines << QStringLiteral("Versao do scanner: 2.4.2 (XREFs confirmados a partir de entradas .pdata)");
-        lines << QStringLiteral("Formato do relatorio: 8");
+        lines << QStringLiteral("Versao do scanner: 2.4.3 (XREFs de slots DVAR selecionados confirmados a partir de entradas .pdata)");
+        lines << QStringLiteral("Formato do relatorio: 9");
         lines << QStringLiteral("Commit fonte: %1").arg(QString::fromLatin1(MW2_LOBBY_ADMIN_GIT_COMMIT));
         lines << QStringLiteral("Executavel do scanner: %1").arg(scannerPath.isEmpty()
             ? QStringLiteral("(indisponivel)") : scannerPath);
@@ -7786,7 +7786,7 @@ private:
             // operand to its owning .pdata range, and query the target page.
             // This remains bounded read-only triage; no pointer chain is read.
             lines << QStringLiteral("");
-            lines << QStringLiteral("XREFS RIP-RELATIVAS PARA OS GLOBAIS DE CAPACIDADE DA SESSAO:");
+            lines << QStringLiteral("XREFS RIP-RELATIVAS PARA GLOBAIS DA SESSAO E SLOT DVAR requireOpenNat:");
             QMap<uintptr_t, QString> sessionGlobalTargets;
             if (0x94DAAB0 < module.imageSize &&
                 module.base <= (std::numeric_limits<uintptr_t>::max)() - 0x94DAAB0)
@@ -7796,6 +7796,13 @@ private:
                 module.base <= (std::numeric_limits<uintptr_t>::max)() - 0x94D8620)
                 sessionGlobalTargets.insert(module.base + 0x94D8620,
                     QStringLiteral("SLOT_GLOBAL_94D8620 (objeto DVAR/ponteiro a identificar)"));
+            // requireOpenNat is registered in +0x292600; the following
+            // qword store at +0x2928BA resolves to this pointer slot. Trace
+            // references to the slot to find actual readers/writers.
+            if (0x65981C0 < module.imageSize &&
+                module.base <= (std::numeric_limits<uintptr_t>::max)() - 0x65981C0)
+                sessionGlobalTargets.insert(module.base + 0x65981C0,
+                    QStringLiteral("DVAR_SLOT_65981C0 (requireOpenNat; registro em +0x292600)"));
             const auto rawSessionGlobalReferences = scanModuleForRipRelativeTargets(
                 pid, module, sessionGlobalTargets, 2048);
             std::vector<X64RipReference> sessionGlobalReferences;
