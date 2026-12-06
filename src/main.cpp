@@ -7905,7 +7905,7 @@ private:
 
                     lines << QStringLiteral("Funcoes consumidoras unicas fora do registro: %1")
                         .arg(static_cast<qulonglong>(consumerFunctionKeys.size()));
-                    lines << QStringLiteral("Ordenacao: prioridade por cobertura de DVARs, quantidade de nomes distintos e referencias RIP ao slot; limite de 40 funcoes.");
+                    lines << QStringLiteral("Ordenacao: quantidade de nomes DVAR distintos, depois referencias RIP ao slot; limite de 40 funcoes.");
                     constexpr int kMaximumDvarConsumerFunctions = 40;
                     constexpr size_t kMaximumDvarConsumerInstructions = 48;
                     constexpr size_t kMaximumDvarConsumerCalls = 20;
