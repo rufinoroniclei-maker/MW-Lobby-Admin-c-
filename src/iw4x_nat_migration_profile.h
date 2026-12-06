@@ -17,15 +17,22 @@ inline constexpr std::uintptr_t kOpenNatPreferredVa = 0x140426830;
 inline constexpr std::int32_t kOpenNatValue = 1;
 
 // IW4x x64 Network.cpp replaces NET_IsNatPunchReady with:
-// mov al, 1; ret  (B0 01 C3).
+// mov al, 1; ret (B0 01 C3). The Steam report at the exact target hash
+// shows a 2-byte PUSH RBX followed by a 4-byte SUB RSP,0x70 prologue.
+// Preserve instruction boundaries by replacing all 6 original bytes with
+// the 3-byte return-true stub plus three unreachable NOP padding bytes.
 struct FunctionPatchSite {
     const char* name;
     std::uintptr_t preferredVa;
-    std::uint8_t replacement[3];
+    std::uint8_t original[6];
+    std::uint8_t replacement[6];
     std::uint8_t length;
 };
 inline constexpr FunctionPatchSite kNatPunchReadyPatch = {
-    "NET_IsNatPunchReady", 0x1401B2500, {0xB0, 0x01, 0xC3}, 3
+    "NET_IsNatPunchReady", 0x1401B2500,
+    {0x40, 0x53, 0x48, 0x83, 0xEC, 0x70},
+    {0xB0, 0x01, 0xC3, 0x90, 0x90, 0x90},
+    6
 };
 
 enum class OriginalInstruction : std::uint8_t {
