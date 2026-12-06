@@ -4703,8 +4703,18 @@ QString buildMw2SteamNatMigrationReadOnlyScan(DWORD pid) {
         return report.join(QLatin1Char('\n'));
     }
 
+    // Keep the former IW4x NAT RVA only as an unverified data xref anchor.
+    // Its section and live value must be explained before assigning it semantics.
+    QMap<uintptr_t, QString> ripTargetLabels = targetLabels;
+    const uintptr_t legacyNatRva = 0x426830;
+    if (legacyNatRva < module.imageSize &&
+        module.base <= (std::numeric_limits<uintptr_t>::max)() - legacyNatRva) {
+        ripTargetLabels.insert(
+            module.base + legacyNatRva,
+            QStringLiteral("UNVERIFIED legacy NAT RVA 0x426830 (.data anchor)"));
+    }
     const auto references = findX64RipRelativeReferences(
-        textBytes, textBase, targetLabels, 8000);
+        textBytes, textBase, ripTargetLabels, 8000);
     report << QStringLiteral("REFERENCIAS RIP-RELATIVAS A STRINGS CANDIDATAS: %1")
                   .arg(static_cast<qulonglong>(references.size()));
 
@@ -4751,6 +4761,8 @@ QString buildMw2SteamNatMigrationReadOnlyScan(DWORD pid) {
         if (lower.contains(QStringLiteral("opennat")) ||
             lower.contains(QStringLiteral("open nat")))
             score += 160;
+        if (lower.contains(QStringLiteral("legacy nat")))
+            score += 90;
         if (lower.contains(QStringLiteral("migrat")))
             score += 120;
         if (lower.contains(QStringLiteral("hostquit")))
@@ -4777,7 +4789,7 @@ QString buildMw2SteamNatMigrationReadOnlyScan(DWORD pid) {
         candidate.functionStart = it.key();
         candidate.referenceCount = it.value().size();
         for (const auto& reference : it.value()) {
-            const QString label = targetLabels.value(reference.targetAddress);
+            const QString label = ripTargetLabels.value(reference.targetAddress);
             const int score = labelPriority(label);
             candidate.priority += score;
             if (score >= 35 && !candidate.reasons.contains(label))
@@ -4841,7 +4853,7 @@ QString buildMw2SteamNatMigrationReadOnlyScan(DWORD pid) {
 
         for (const auto& reference : it.value()) {
             report << QStringLiteral("XREF -> %1 | %2")
-                          .arg(targetLabels.value(reference.targetAddress))
+                           .arg(ripTargetLabels.value(reference.targetAddress))
                           .arg(reference.instruction);
         }
 
@@ -4859,7 +4871,7 @@ QString buildMw2SteamNatMigrationReadOnlyScan(DWORD pid) {
                       .arg(unwind.structurallyValid ? QStringLiteral("valido") : QStringLiteral("invalido/indisponivel"))
                       .arg(unwind.issue.isEmpty() ? QString() : QStringLiteral(" - ") + unwind.issue);
         const auto disassembly = disassembleX64ReadOnly(
-            functionCode, rangeIt->beginVa, targetLabels, 18);
+            functionCode, rangeIt->beginVa, ripTargetLabels, 18);
         if (!disassembly.available) {
             report << QStringLiteral("Capstone: %1").arg(disassembly.error);
             continue;
@@ -4873,6 +4885,40 @@ QString buildMw2SteamNatMigrationReadOnlyScan(DWORD pid) {
 
     // Resolve the old hard-coded code locations to their actual .pdata functions.
     // This is diagnostic metadata only; no writes are attempted.
+    report << QStringLiteral("");
+    report << QStringLiteral("NAT DATA ANCHOR - REFERENCIA ANTIGA, NAO VALIDADA:");
+    report << QStringLiteral("RVA 0x426830 | VA 0x%1")
+                  .arg(static_cast<qulonglong>(module.base + 0x426830), 0, 16);
+    for (const auto& section : sections) {
+        const uint64_t sectionEnd =
+            static_cast<uint64_t>(section.virtualAddress) + section.mappedSize;
+        if (legacyNatRva >= section.virtualAddress && legacyNatRva < sectionEnd) {
+            report << QStringLiteral("Secao: %1 | inicio RVA=0x%2 | tamanho mapeado=0x%3 | executavel=%4")
+                          .arg(section.name)
+                          .arg(section.virtualAddress, 0, 16)
+                          .arg(static_cast<qulonglong>(section.mappedSize), 0, 16)
+                          .arg((section.characteristics & IMAGE_SCN_MEM_EXECUTE)
+                                   ? QStringLiteral("sim") : QStringLiteral("nao"));
+            break;
+        }
+    }
+    {
+        const uintptr_t natAddress = module.base + legacyNatRva;
+        const uintptr_t windowStart = natAddress >= module.base + 32 ? natAddress - 32 : module.base;
+        const size_t windowSize = 80;
+        QByteArray natWindow;
+        if (readProcessBytes(pid, windowStart, windowSize, &natWindow)) {
+            QStringList hex;
+            for (unsigned char byte : natWindow)
+                hex.append(QStringLiteral("%1").arg(byte, 2, 16, QLatin1Char('0')).toUpper());
+            report << QStringLiteral("Janela de dados ao redor do anchor (%1 bytes): %2")
+                          .arg(static_cast<qulonglong>(windowSize))
+                          .arg(hex.join(QLatin1Char(' ')));
+        } else {
+            report << QStringLiteral("Janela de dados ao redor do anchor: leitura falhou.");
+        }
+    }
+
     report << QStringLiteral("");
     report << QStringLiteral("FUNCOES QUE CONTEM OS ANTIGOS OFFSETS DE CODIGO:");
     const struct LegacyCodeSite {
@@ -4926,7 +4972,7 @@ QString buildMw2SteamNatMigrationReadOnlyScan(DWORD pid) {
                       .arg(unwind.structurallyValid ? QStringLiteral("valido")
                                                    : QStringLiteral("invalido/indisponivel"))
                       .arg(unwind.issue.isEmpty() ? QString() : QStringLiteral(" - ") + unwind.issue);
-        const auto around = disassembleX64ReadOnly(windowBytes, windowStart, targetLabels, 24);
+        const auto around = disassembleX64ReadOnly(windowBytes, windowStart, ripTargetLabels, 24);
         if (around.available) {
             report << QStringLiteral("Instrucoes de fluxo/RIP na janela:");
             for (const QString& line : around.relevantInstructions)
