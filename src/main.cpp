@@ -5324,8 +5324,10 @@ public:
         connect(monitorStartButton_, &QPushButton::clicked, this, [this] { startTelemetryCollection(); });
         connect(monitorStopButton_, &QPushButton::clicked, this, [this] { stopTelemetryCollection(); });
         connect(search_, &QLineEdit::textChanged, this, [this] { filterRows(); });
+        connect(generateReportButton_, &QPushButton::clicked, this,
                 [this] { generateCompleteDiagnosticReport(); });
-                [this] { generateCompleteDiagnosticReport(); });
+        connect(saveReportButton_, &QPushButton::clicked, this,
+                [this] { saveReportToTxt(); });
         connect(forceHostButton_, &QPushButton::toggled, this, [this](bool on) {
             if (on) startForceHost(); else stopForceHost();
         });
