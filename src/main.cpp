@@ -6463,9 +6463,10 @@ private:
         const bool rosterAvailable = !lastPartyPlayers_.isEmpty();
         const bool networkAvailable = !stats_.isEmpty();
         const bool partystateRecent = partystateAge >= 0 && partystateAge <= 10000;
+        const bool captureRunning = running_.load();
         const bool minimumWindowElapsed = elapsedMs >= 120000;
-        const bool dataReady = minimumWindowElapsed && processFound && networkAvailable &&
-                               rosterAvailable && partystateRecent;
+        const bool dataReady = minimumWindowElapsed && processFound && captureRunning &&
+                               networkAvailable && rosterAvailable && partystateRecent;
 
         if (monitorDetailsLabel_) {
             monitorDetailsLabel_->setText(
@@ -6478,7 +6479,7 @@ private:
             if (dataReady)
                 monitorStateLabel_->setText(QStringLiteral("Amostra minima atingida; dados recentes disponiveis"));
             else if (minimumWindowElapsed)
-                monitorStateLabel_->setText(QStringLiteral("Coleta continua: aguardando processo/rede/roster/partystate valido"));
+                monitorStateLabel_->setText(QStringLiteral("Coleta continua: aguardando processo, captura ativa, rede, roster e partystate recente"));
             else
                 monitorStateLabel_->setText(QStringLiteral("Coletando; janela inicial de 120 s"));
         }
