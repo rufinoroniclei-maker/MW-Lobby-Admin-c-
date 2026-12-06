@@ -343,6 +343,10 @@ A bateria automatizada `--self-test` continua sendo executada pelo pipeline Wind
 
 A triagem x64 agora usa **Capstone 5.0.9** como disassembler completo, fixado no commit upstream `022575848782a4801fd150fdbc927effcbca0864`. Somente o backend x86 do Capstone e compilado, e a biblioteca e vinculada estaticamente. A licenca BSD do Capstone esta em `third_party/CAPSTONE-LICENSE.txt`.
 
+O relatorio de jogadores tambem compara o IP interno de cada registro com os IPv4 da interface Realtek selecionada. Quando ha correspondencia, marca `JOGADOR LOCAL`; isso nao equivale a declarar o jogador como host se o cabecalho nao fornecer os endpoints do host.
+
+As rotinas auxiliares chamadas pelas funcoes de registro de DVARs (`+0x1B4840`, `+0x1B4D50` e `+0x1B50F0`) agora entram na lista de probes para que a proxima coleta permita verificar assinatura, ABI e convencao dos argumentos. No binario de referencia, `+0x292600` prepara `RCX=&requireOpenNat` e `DL=1` antes de chamar `+0x1B4840`; o relatorio marca isso como hipotese de default booleano `true`, ainda dependente da identificacao semantica do helper.
+
 O relatorio completo decodifica as faixas de funcao delimitadas pela tabela PE `.pdata` para:
 - `PartyHost_Frame` candidato (`+0x10FE70`);
 - `+0x23CA40`;
