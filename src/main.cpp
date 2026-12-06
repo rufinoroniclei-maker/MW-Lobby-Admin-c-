@@ -65,6 +65,10 @@
 
 #pragma comment(lib, "psapi.lib")
 
+#ifndef MW2_LOBBY_ADMIN_GIT_COMMIT
+#define MW2_LOBBY_ADMIN_GIT_COMMIT "unknown"
+#endif
+
 namespace {
 
 enum class GameKind { Unknown, MW2, MW3 };
@@ -3529,12 +3533,14 @@ struct RipStringReference {
     QString label;
     uintptr_t instructionVa = 0;
     uintptr_t targetVa = 0;
+    uintptr_t pointerSlotVa = 0;
+    bool viaPointerTable = false;
     QByteArray instructionBytes;
 };
 
-// Finds only plausible x64 RIP-relative memory operands whose resolved target
-// exactly matches one of the known ASCII strings in the main module. This is
-// a read-only triage aid, not a disassembler or proof of a semantic call path.
+// Finds direct RIP-relative references to known strings and one-level indirect
+// references through native pointer slots in readable, non-executable module
+// pages (.rdata/.data). This is read-only triage, not proof of runtime use.
 std::vector<RipStringReference> scanModuleForRipStringReferences(
     DWORD pid, const MainModuleInfo& module,
     const QMap<QString, QList<uintptr_t>>& stringHits,
@@ -3545,32 +3551,37 @@ std::vector<RipStringReference> scanModuleForRipStringReferences(
         maxResults == 0)
         return results;
 
-    QMap<uintptr_t, QString> labelsByAddress;
+    QMap<uintptr_t, QString> labelsByStringAddress;
     for (auto it = stringHits.constBegin(); it != stringHits.constEnd(); ++it) {
         for (const uintptr_t address : it.value())
-            labelsByAddress.insert(address, it.key());
+            labelsByStringAddress.insert(address, it.key());
     }
-    if (labelsByAddress.isEmpty())
+    if (labelsByStringAddress.isEmpty())
         return results;
 
     HANDLE process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
     if (!process)
         return results;
 
-    // Decode only committed executable pages of the main module. Capstone
-    // replaces the old opcode allow-list, which missed valid RIP-relative
-    // forms such as many compare/test and SIMD instructions. The final 15-byte
-    // overlap keeps instructions crossing chunk boundaries readable; a hit is
-    // owned by the chunk containing its first byte, so it is emitted once.
     constexpr size_t kChunkBytes = 1024 * 1024;
-    constexpr size_t kOverlapBytes = 15;
+    constexpr size_t kPointerOverlapBytes = sizeof(uintptr_t) - 1;
+    constexpr size_t kCodeOverlapBytes = 15;
+    const size_t maxPointerSlots = (std::min)(
+        static_cast<size_t>(16384),
+        (std::min)(maxResults, static_cast<size_t>(4096)) * 4);
     const uintptr_t moduleEnd = module.base + module.imageSize;
-    uintptr_t cursor = module.base;
 
-    while (cursor < moduleEnd && results.size() < maxResults) {
+    // Pass 1: find aligned native-width pointer slots in readable data pages
+    // whose current value exactly equals an address of a known ASCII string.
+    // Executable pages are excluded; no target bytes are changed.
+    QMap<uintptr_t, QString> labelsByPointerSlot;
+    QMap<uintptr_t, uintptr_t> stringAddressByPointerSlot;
+    uintptr_t dataCursor = module.base;
+    while (dataCursor < moduleEnd &&
+           stringAddressByPointerSlot.size() < static_cast<qsizetype>(maxPointerSlots)) {
         MEMORY_BASIC_INFORMATION info{};
         const SIZE_T queried = VirtualQueryEx(
-            process, reinterpret_cast<LPCVOID>(cursor), &info, sizeof(info));
+            process, reinterpret_cast<LPCVOID>(dataCursor), &info, sizeof(info));
         if (queried != sizeof(info) || info.RegionSize == 0)
             break;
 
@@ -3578,9 +3589,88 @@ std::vector<RipStringReference> scanModuleForRipStringReferences(
         if (regionStart > (std::numeric_limits<uintptr_t>::max)() - info.RegionSize)
             break;
         const uintptr_t regionEnd = regionStart + info.RegionSize;
-        const uintptr_t scanStart = (std::max)(cursor, regionStart);
+        const uintptr_t scanStart = (std::max)(dataCursor, regionStart);
         const uintptr_t scanEnd = (std::min)(moduleEnd, regionEnd);
-        if (scanEnd <= cursor)
+        if (scanEnd <= dataCursor)
+            break;
+
+        const DWORD protection = info.Protect & 0xFF;
+        const bool readableDataPage = info.State == MEM_COMMIT &&
+            !(info.Protect & PAGE_GUARD) &&
+            (protection == PAGE_READONLY ||
+             protection == PAGE_READWRITE ||
+             protection == PAGE_WRITECOPY);
+
+        if (readableDataPage && scanEnd > scanStart) {
+            const size_t regionLength = static_cast<size_t>(scanEnd - scanStart);
+            size_t offset = 0;
+            while (offset < regionLength &&
+                   stringAddressByPointerSlot.size() < static_cast<qsizetype>(maxPointerSlots)) {
+                const size_t primary = (std::min)(kChunkBytes, regionLength - offset);
+                const size_t request = (std::min)(
+                    regionLength - offset, primary + kPointerOverlapBytes);
+                std::vector<uint8_t> buffer(request);
+                SIZE_T received = 0;
+                const uintptr_t readAddress = scanStart + offset;
+
+                if (ReadProcessMemory(process, reinterpret_cast<LPCVOID>(readAddress),
+                                      buffer.data(), request, &received) &&
+                    received >= sizeof(uintptr_t)) {
+                    const size_t firstAligned =
+                        (sizeof(uintptr_t) - (readAddress % sizeof(uintptr_t))) %
+                        sizeof(uintptr_t);
+                    for (size_t i = firstAligned;
+                         i < primary && i + sizeof(uintptr_t) <= received;
+                         i += sizeof(uintptr_t)) {
+                        uintptr_t pointerValue = 0;
+                        memcpy(&pointerValue, buffer.data() + i, sizeof(pointerValue));
+                        const auto stringLabel =
+                            labelsByStringAddress.constFind(pointerValue);
+                        if (stringLabel == labelsByStringAddress.constEnd())
+                            continue;
+
+                        const uintptr_t slotAddress = readAddress + i;
+                        if (stringAddressByPointerSlot.contains(slotAddress))
+                            continue;
+                        stringAddressByPointerSlot.insert(slotAddress, pointerValue);
+                        labelsByPointerSlot.insert(slotAddress, stringLabel.value());
+                        if (stringAddressByPointerSlot.size() >=
+                            static_cast<qsizetype>(maxPointerSlots))
+                            break;
+                    }
+                }
+                offset += primary;
+            }
+        }
+        dataCursor = scanEnd;
+    }
+
+    // Merge direct string addresses and pointer-slot addresses for one Capstone
+    // pass over executable pages, avoiding a second full decode of the module.
+    QMap<uintptr_t, QString> labelsByAnyTarget = labelsByStringAddress;
+    for (auto it = labelsByPointerSlot.constBegin();
+         it != labelsByPointerSlot.constEnd(); ++it) {
+        labelsByAnyTarget.insert(it.key(), it.value());
+    }
+
+    // Pass 2: decode committed executable pages. The 15-byte overlap keeps
+    // instructions crossing chunk boundaries readable; each hit belongs to
+    // the chunk containing its first byte.
+    uintptr_t codeCursor = module.base;
+    while (codeCursor < moduleEnd && results.size() < maxResults) {
+        MEMORY_BASIC_INFORMATION info{};
+        const SIZE_T queried = VirtualQueryEx(
+            process, reinterpret_cast<LPCVOID>(codeCursor), &info, sizeof(info));
+        if (queried != sizeof(info) || info.RegionSize == 0)
+            break;
+
+        const uintptr_t regionStart = reinterpret_cast<uintptr_t>(info.BaseAddress);
+        if (regionStart > (std::numeric_limits<uintptr_t>::max)() - info.RegionSize)
+            break;
+        const uintptr_t regionEnd = regionStart + info.RegionSize;
+        const uintptr_t scanStart = (std::max)(codeCursor, regionStart);
+        const uintptr_t scanEnd = (std::min)(moduleEnd, regionEnd);
+        if (scanEnd <= codeCursor)
             break;
 
         const DWORD protection = info.Protect & 0xFF;
@@ -3596,7 +3686,7 @@ std::vector<RipStringReference> scanModuleForRipStringReferences(
             while (offset < regionLength && results.size() < maxResults) {
                 const size_t primary = (std::min)(kChunkBytes, regionLength - offset);
                 const size_t request = (std::min)(
-                    regionLength - offset, primary + kOverlapBytes);
+                    regionLength - offset, primary + kCodeOverlapBytes);
                 std::vector<uint8_t> buffer(request);
                 SIZE_T received = 0;
                 const uintptr_t readAddress = scanStart + offset;
@@ -3607,27 +3697,46 @@ std::vector<RipStringReference> scanModuleForRipStringReferences(
                         reinterpret_cast<const char*>(buffer.data()),
                         static_cast<qsizetype>(received));
                     const auto decodedReferences = findX64RipRelativeReferences(
-                        window, readAddress, labelsByAddress, maxResults - results.size());
+                        window, readAddress, labelsByAnyTarget,
+                        maxResults - results.size());
 
                     for (const X64RipReference& reference : decodedReferences) {
                         if (reference.instructionAddress < readAddress ||
                             reference.instructionAddress - readAddress >= primary)
                             continue;
-                        const auto label = labelsByAddress.constFind(reference.targetAddress);
-                        if (label == labelsByAddress.constEnd())
+
+                        const auto pointerTarget =
+                            stringAddressByPointerSlot.constFind(reference.targetAddress);
+                        const bool viaPointerTable =
+                            pointerTarget != stringAddressByPointerSlot.constEnd();
+                        const auto label = viaPointerTable
+                            ? labelsByPointerSlot.constFind(reference.targetAddress)
+                            : labelsByStringAddress.constFind(reference.targetAddress);
+                        if (label == (viaPointerTable
+                                ? labelsByPointerSlot.constEnd()
+                                : labelsByStringAddress.constEnd()))
                             continue;
+
+                        const uintptr_t stringAddress = viaPointerTable
+                            ? pointerTarget.value() : reference.targetAddress;
+                        const uintptr_t pointerSlot = viaPointerTable
+                            ? reference.targetAddress : 0;
                         const bool duplicate = std::any_of(
                             results.cbegin(), results.cend(),
                             [&](const RipStringReference& existing) {
                                 return existing.instructionVa == reference.instructionAddress &&
-                                       existing.targetVa == reference.targetAddress;
+                                       existing.targetVa == stringAddress &&
+                                       existing.pointerSlotVa == pointerSlot;
                             });
                         if (duplicate)
                             continue;
+
                         results.push_back({
                             label.value(),
                             reference.instructionAddress,
-                            reference.targetAddress,
+                            stringAddress,
+                            pointerSlot,
+                            viaPointerTable,
                             reference.bytes
                         });
                         if (results.size() >= maxResults)
@@ -3637,7 +3746,7 @@ std::vector<RipStringReference> scanModuleForRipStringReferences(
                 offset += primary;
             }
         }
-        cursor = scanEnd;
+        codeCursor = scanEnd;
     }
 
     CloseHandle(process);
@@ -6599,6 +6708,8 @@ private:
 
         const QString imagePath = processImagePath(pid);
         const QString imageHash = processSha256(pid);
+        const QString scannerPath = processImagePath(GetCurrentProcessId());
+        const QString scannerHash = processSha256(GetCurrentProcessId());
         const QStringList names = {
             QStringLiteral("Live_CanHostServer"),
             QStringLiteral("CanHostServer"),
@@ -6715,6 +6826,14 @@ private:
 
         QStringList lines;
         lines << QStringLiteral("MW2 FORCE HOST - REFERENCIAS RIP-RELATIVAS x64");
+        lines << QStringLiteral("IDENTIFICACAO DO SCANNER:");
+        lines << QStringLiteral("Versao do scanner: 2.0.0 (Capstone + ponteiros indiretos)");
+        lines << QStringLiteral("Formato do relatorio: 2");
+        lines << QStringLiteral("Commit fonte: %1").arg(QString::fromLatin1(MW2_LOBBY_ADMIN_GIT_COMMIT));
+        lines << QStringLiteral("Executavel do scanner: %1").arg(scannerPath.isEmpty()
+            ? QStringLiteral("(indisponivel)") : scannerPath);
+        lines << QStringLiteral("SHA256 do scanner: %1").arg(scannerHash.isEmpty()
+            ? QStringLiteral("(indisponivel)") : scannerHash);
         lines << QStringLiteral("Modo: SOMENTE LEITURA");
         lines << QStringLiteral("PID: %1").arg(pid);
         lines << QStringLiteral("Executavel: %1").arg(imagePath.isEmpty()
@@ -7045,6 +7164,28 @@ private:
         lines << QStringLiteral("Limite global de referencias emitidas: 4096. Se o limite for atingido, a lista pode estar truncada.");
 
         lines << QStringLiteral("");
+        lines << QStringLiteral("REFERENCIAS INDIRETAS VIA TABELAS DE PONTEIROS:");
+        lines << QStringLiteral("Esta etapa localiza slots alinhados de uintptr_t em paginas legiveis nao-executaveis que apontam exatamente para strings pesquisadas; depois procura operandos RIP-relative do codigo que apontam para esses slots.");
+        lines << QStringLiteral("A etapa cobre somente uma indirecao por ponteiro nativo; nao resolve hash, ponteiros codificados, construcao dinamica de nomes ou cadeias mais profundas.");
+        size_t indirectReferenceCount = 0;
+        for (const RipStringReference& reference : references) {
+            if (!reference.viaPointerTable)
+                continue;
+            ++indirectReferenceCount;
+            lines << QStringLiteral("%1 | instrRVA=+0x%2 | slotRVA=+0x%3 | stringRVA=+0x%4 | bytes=%5")
+                .arg(reference.label)
+                .arg(reference.instructionVa - module.base, 0, 16)
+                .arg(reference.pointerSlotVa >= module.base
+                    ? QStringLiteral("%1").arg(reference.pointerSlotVa - module.base, 0, 16)
+                    : QStringLiteral("(fora do modulo)"))
+                .arg(reference.targetVa >= module.base
+                    ? QStringLiteral("%1").arg(reference.targetVa - module.base, 0, 16)
+                    : QStringLiteral("(fora do modulo)"))
+                .arg(QString::fromLatin1(reference.instructionBytes.toHex(' ').toUpper()));
+        }
+        lines << QStringLiteral("Referencias RIP indiretas encontradas: %1").arg(indirectReferenceCount);
+
+        lines << QStringLiteral("");
         lines << QStringLiteral("DVARs DE NAT / MIGRACAO SEM XREF RIP DIRETO:");
         const QStringList migrationDvars = {
             QStringLiteral("requireOpenNat"),
@@ -7059,20 +7200,27 @@ private:
         };
         for (const QString& dvarName : migrationDvars) {
             const bool hasString = !stringHits.value(dvarName).isEmpty();
-            const bool hasDirectReference = std::any_of(
+            const int directCount = static_cast<int>(std::count_if(
                 references.cbegin(), references.cend(),
                 [&](const RipStringReference& reference) {
-                    return reference.label == dvarName;
-                });
-            if (hasString && !hasDirectReference) {
-                lines << QStringLiteral("%1: string presente, nenhum operando RIP-relative direto encontrado no codigo executavel varrido.")
+                    return reference.label == dvarName && !reference.viaPointerTable;
+                }));
+            const int indirectCount = static_cast<int>(std::count_if(
+                references.cbegin(), references.cend(),
+                [&](const RipStringReference& reference) {
+                    return reference.label == dvarName && reference.viaPointerTable;
+                }));
+            if (hasString && directCount == 0 && indirectCount > 0) {
+                lines << QStringLiteral("%1: nenhum XREF RIP direto; %2 referencia(s) RIP indireta(s) via slot de ponteiro.")
+                             .arg(dvarName).arg(indirectCount);
+            } else if (hasString && directCount == 0) {
+                lines << QStringLiteral("%1: string presente, nenhum XREF RIP direto ou indireto encontrado nas regioes e no limite varridos.")
                              .arg(dvarName);
             } else if (!hasString) {
-                lines << QStringLiteral("%1: string nao encontrada nesta build.")
-                             .arg(dvarName);
+                lines << QStringLiteral("%1: string nao encontrada nesta build.").arg(dvarName);
             }
         }
-        lines << QStringLiteral("IMPORTANTE: ausencia de XREF RIP direto nao exclui tabelas de ponteiros em .rdata/.data, lookup por hash, acesso indireto ou construcao dinamica do nome; esses caminhos exigem uma etapa propria.");
+        lines << QStringLiteral("IMPORTANTE: ausencia de referencias diretas ou desta forma simples de indirecao nao exclui lookup por hash, ponteiros codificados, acesso por registrador, cadeias mais profundas ou construcao dinamica de nomes.");
 
         lines << QStringLiteral("FUNCOES .pdata QUE CONTEM REFERENCIAS RIP AOS NOMES/DVARS:");
         lines << QStringLiteral("Funcoes com faixa .pdata unica: %1 | referencias sem faixa unica: %2")
@@ -7397,7 +7545,8 @@ private:
 
         lines << QStringLiteral("");
         lines << QStringLiteral("INTERPRETACAO:");
-        lines << QStringLiteral("- Cada linha e um candidato Capstone x64 de operando RIP-relative cujo destino coincide exatamente com uma string encontrada; referencias via tabela/ponteiro indireto sao triadas separadamente.");
+        lines << QStringLiteral("- Cada linha e um candidato Capstone x64: ou aponta diretamente para a string, ou aponta para um slot de ponteiro alinhado que contem o endereco da string pesquisada.");
+        lines << QStringLiteral("- Referencias por tabela representam uma unica indirecao de ponteiro; nenhuma delas prova, isoladamente, leitura de valor DVAR, decisao de elegibilidade ou participacao na eleicao do host.");
         lines << QStringLiteral("- As assinaturas PartyHost_Frame e Dvar_FindVar foram encontradas em uma referencia comunitaria de IW4 multiplayer x64; uma ocorrencia unica e necessaria, mas ainda nao prova identidade de build nem ABI.");
         lines << QStringLiteral("- Se uma assinatura aparecer zero vezes, ela pode pertencer a outra revisao; se aparecer mais de uma vez, permanece ambigua e nao deve ser usada como endereco.");
         lines << QStringLiteral("- A tabela PE .pdata/RUNTIME_FUNCTION delimita faixas de funcoes; o cabecalho UNWIND_INFO e checado quanto a limites e coerencia estrutural basica.");
