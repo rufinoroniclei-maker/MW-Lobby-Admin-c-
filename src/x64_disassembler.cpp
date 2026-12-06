@@ -512,6 +512,52 @@ bool x64IsNearConditionalJumpRel32LowByteAt(
     return matched;
 }
 
+bool x64HasCompleteInstructionSpanAt(
+    const QByteArray& functionCode, uintptr_t functionBase,
+    uintptr_t instructionAddress, std::size_t spanBytes) {
+    if (functionCode.isEmpty() || !functionBase || !spanBytes ||
+        instructionAddress < functionBase ||
+        instructionAddress - functionBase >= static_cast<uintptr_t>(functionCode.size()) ||
+        spanBytes > static_cast<std::size_t>(functionCode.size()) ||
+        instructionAddress - functionBase >
+            static_cast<uintptr_t>(functionCode.size() - static_cast<qsizetype>(spanBytes)))
+        return false;
+
+    csh handle = 0;
+    if (cs_open(CS_ARCH_X86, CS_MODE_64, &handle) != CS_ERR_OK)
+        return false;
+
+    cs_insn* instructions = nullptr;
+    const size_t count = cs_disasm(
+        handle,
+        reinterpret_cast<const uint8_t*>(functionCode.constData()),
+        static_cast<size_t>(functionCode.size()),
+        static_cast<uint64_t>(functionBase),
+        0,
+        &instructions);
+
+    std::size_t consumed = 0;
+    uintptr_t expectedAddress = instructionAddress;
+    bool matched = false;
+    for (size_t i = 0; i < count && consumed < spanBytes; ++i) {
+        const cs_insn& insn = instructions[i];
+        if (insn.address < instructionAddress)
+            continue;
+        if (insn.address != expectedAddress || insn.size == 0 ||
+            insn.size > spanBytes - consumed)
+            break;
+        consumed += insn.size;
+        expectedAddress += insn.size;
+        if (consumed == spanBytes)
+            matched = true;
+    }
+
+    if (instructions)
+        cs_free(instructions, count);
+    cs_close(&handle);
+    return matched;
+}
+
 bool x64IsDirectRelativeCall5At(
     const QByteArray& functionCode, uintptr_t functionBase, uintptr_t instructionAddress) {
     return x64InstructionAt(functionCode, functionBase, instructionAddress, false, true);
@@ -603,6 +649,16 @@ bool runCapstoneX64SelfTests(QString* failure) {
             nearJcc, 0x350000, 0x350000, 0x350002,
             QByteArray::fromHex("0F84CE000000"))) {
         return fail(QStringLiteral("near Jcc rel32-byte patch boundary/pre-image regression"));
+    }
+
+    const QByteArray retTrueStub = QByteArray::fromHex("B001C3");
+    const QByteArray threeByteInstruction = QByteArray::fromHex("4889C0");
+    const QByteArray splitInstruction = QByteArray::fromHex("488B05AABBCCDD");
+    if (!x64HasCompleteInstructionSpanAt(retTrueStub, 0x510000, 0x510000, 3) ||
+        !x64HasCompleteInstructionSpanAt(threeByteInstruction, 0x520000, 0x520000, 3) ||
+        x64HasCompleteInstructionSpanAt(splitInstruction, 0x530000, 0x530000, 3) ||
+        x64HasCompleteInstructionSpanAt(retTrueStub, 0x510000, 0x510001, 3)) {
+        return fail(QStringLiteral("complete instruction span / return-true stub boundary regression"));
     }
 
     const QByteArray call5 = QByteArray::fromHex("E801000000");
