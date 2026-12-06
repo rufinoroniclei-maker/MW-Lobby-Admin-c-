@@ -4800,7 +4800,7 @@ private:
                         .arg(pid));
                 } else if (detected == GameKind::MW2 && !isIw4xProcess) {
                     iw4xPatternStatus_->setText(QStringLiteral(
-                        "MW2 Steam detectado (iw4mp.exe). Para usar o perfil IW4x, inicie pelo iw4x-launcher.exe ou iw4x.exe."));
+                        "A Steam iniciou o MW2 original (iw4mp.exe). Sem usar launcher: adicione iw4x.exe como jogo nao-Steam na biblioteca Steam e inicie por essa entrada."));
                 } else {
                     iw4xPatternStatus_->setText(QStringLiteral(
                         "Aguardando iw4x.exe x64 com iw4x.dll carregada."));
