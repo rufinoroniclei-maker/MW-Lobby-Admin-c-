@@ -4788,13 +4788,19 @@ QString buildMw2SteamNatMigrationReadOnlyScan(DWORD pid) {
         RankedFunctionCandidate candidate;
         candidate.functionStart = it.key();
         candidate.referenceCount = it.value().size();
+        int bestReferencePriority = 0;
         for (const auto& reference : it.value()) {
             const QString label = ripTargetLabels.value(reference.targetAddress);
             const int score = labelPriority(label);
-            candidate.priority += score;
+            bestReferencePriority = (std::max)(bestReferencePriority, score);
             if (score >= 35 && !candidate.reasons.contains(label))
                 candidate.reasons.append(label);
         }
+        // Prefer the strongest semantic signal first; reference count is only
+        // a tie-breaker so a generic party-registration routine cannot outrank
+        // a function that explicitly references NAT or migration state.
+        candidate.priority = bestReferencePriority * 100 +
+            static_cast<int>((std::min)(candidate.referenceCount, size_t{99}));
         rankedCandidates.append(std::move(candidate));
     }
     std::sort(rankedCandidates.begin(), rankedCandidates.end(),
