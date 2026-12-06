@@ -1,6 +1,17 @@
 cmake_minimum_required(VERSION 3.21)
 project(MW_Lobby_Admin_Roni VERSION 1.0.0 LANGUAGES C CXX)
 
+execute_process(
+    COMMAND git rev-parse --short=12 HEAD
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    OUTPUT_VARIABLE MW2_LOBBY_ADMIN_GIT_COMMIT
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+)
+if(NOT MW2_LOBBY_ADMIN_GIT_COMMIT)
+    set(MW2_LOBBY_ADMIN_GIT_COMMIT "unknown")
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -49,6 +60,10 @@ qt_add_executable(MW-Lobby-Admin-Roni
     src/x64_disassembler.h
     src/mw2_forcehost_profile.h
     src/iw4x_nat_migration_profile.h
+)
+
+target_compile_definitions(MW-Lobby-Admin-Roni PRIVATE
+    MW2_LOBBY_ADMIN_GIT_COMMIT="${MW2_LOBBY_ADMIN_GIT_COMMIT}"
 )
 
 target_include_directories(MW-Lobby-Admin-Roni PRIVATE
