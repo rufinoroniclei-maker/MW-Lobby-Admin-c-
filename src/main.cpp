@@ -4489,6 +4489,40 @@ private:
                 report << QStringLiteral("Endpoints IP:porta ambiguos: %1")
                               .arg(ambiguousPartyEndpoints.size());
                 report << QStringLiteral("");
+                report << QStringLiteral("CORRELACAO DE JOGADOR LOCAL / INTERFACE REALTEK:");
+                QStringList selectedLocalAddresses = self->localIPv4_.values();
+                selectedLocalAddresses.sort();
+                report << QStringLiteral("IPv4 locais da interface selecionada: %1")
+                    .arg(selectedLocalAddresses.isEmpty()
+                        ? QStringLiteral("(indisponiveis)")
+                        : selectedLocalAddresses.join(QStringLiteral(", ")));
+                int localPlayerMatches = 0;
+                for (const PartyPlayerInfo& player : partyPlayers) {
+                    if (player.internalIp.isEmpty() || player.internalPort == 0 ||
+                        !self->localIPv4_.contains(player.internalIp))
+                        continue;
+                    ++localPlayerMatches;
+                    const QString localSteam = player.steamId != 0
+                        ? QString::fromLatin1(QCryptographicHash::hash(
+                            QByteArray::number(player.steamId), QCryptographicHash::Sha256)
+                                .toHex().left(10))
+                        : QStringLiteral("(ausente)");
+                    const bool localEndpointCollision = ambiguousPartyEndpoints.contains(
+                        endpointKey(player.internalIp, player.internalPort));
+                    report << QStringLiteral("JOGADOR LOCAL: %1 | slot=%2 | SteamID-hash=%3 | interno=%4:%5%6%7")
+                        .arg(player.name).arg(player.wirePlayerId).arg(localSteam)
+                        .arg(player.internalIp).arg(player.internalPort)
+                        .arg(localEndpointCollision
+                            ? QStringLiteral(" | ENDPOINT LOCAL AMBIGUO")
+                            : QString())
+                        .arg(player.isHost
+                            ? QStringLiteral(" | HOST INDICADO PELO CABECALHO")
+                            : QString());
+                }
+                if (localPlayerMatches == 0)
+                    report << QStringLiteral("(nenhum jogador do roster corresponde aos IPv4 internos da interface selecionada)");
+                report << QStringLiteral("A correspondencia compara apenas o IP interno do jogador com a interface Realtek selecionada; ela identifica o jogador local, mas nao prova papel de host quando o cabecalho nao informa o host.");
+                report << QStringLiteral("");
                 report << QStringLiteral("Jogadores decodificados (identidade por SteamID):");
                 int playerNumber = 0;
                 for (const PartyPlayerInfo& player : partyPlayers) {
@@ -5509,7 +5543,10 @@ private:
                 {0x23CA40, "CALL alvo 0x23CA40 - funcao de interesse"},
                 {0x23AAB0, "CALL aninhado 0x23AAB0"},
                 {0x10A740, "Rotina candidata de registro/inicializacao de DVARs"},
-                {0x292600, "Rotina candidata com referencias requireOpenNat/hostingprivateparty"}
+                {0x292600, "Rotina candidata com referencias requireOpenNat/hostingprivateparty"},
+                {0x1B4840, "Helper chamado ao registrar requireOpenNat (assinatura a validar)"},
+                {0x1B4D50, "Helper chamado no registro de DVARs em +0x10A740"},
+                {0x1B50F0, "Helper chamado no registro de DVARs em +0x10A740"}
             };
             for (const KnownProbe& probe : probes) {
                 lines << QStringLiteral("");
@@ -5609,6 +5646,7 @@ private:
         lines << QStringLiteral("TRIAGEM DE ELEGIBILIDADE NAT / FORCE HOST (REFERENCIA X86, NAO TRANSPLANTADA):");
         lines << QStringLiteral("A referencia publica Scoudcorp/Ultimate x86 ajusta party_connectTimeout=1, bandwidthtest_enable=false, party_autoTeams=true, party_maxTeamDiff=18, requireOpenNat=false, doWeSuckAsHost=false e natType=NAT_OPEN.");
         lines << QStringLiteral("A referencia MW2 Lobby Tools mais antiga usa requireOpenNat=true, portanto as fontes divergem. Nao assumir true/false sem validar a semantica no iw4mp.exe Steam x64.");
+        lines << QStringLiteral("Nesta build, +0x292600 prepara RCX=&requireOpenNat e DL=1 antes de chamar +0x1B4840. Isso sugere registro de um DVAR booleano com default=1, mas permanece HIPOTESE ate a funcao +0x1B4840 e sua convencao de argumentos serem identificadas.");
         lines << QStringLiteral("doWeSuckAsHost e natType sao estados internos da referencia x86; seus enderecos/layouts nao foram transportados. O programa apenas procura referencias RIP as strings e decodifica funcoes; nao altera esses estados.");
         lines << QStringLiteral("Os campos natType/doWeSuckAsHost nao precisam existir como strings no binario: a busca textual nao prova nem exclui sua presenca como dados globais.");
         lines << QStringLiteral("A presenca de requireOpenNat, bandwidthtest_enable ou party_autoTeams nao comprova que o valor controla a eleicao, que esteja ativo ou que seja editavel nesta build.");
@@ -5628,6 +5666,8 @@ private:
         lines << QStringLiteral("- Logica publicada pela referencia (apenas documental, nao executada aqui): ON usa publicSlots=party_maxplayers, party_connectTimeout=0, party_matchedPlayerCount=party_maxplayers, party_searchPauseTime=0x7FFFFFFF e party_maxTeamDiff=18; OFF restaura 1000, 4, 2000 e 1, respectivamente.");
         lines << QStringLiteral("- O decoder conservador original permanece como verificacao independente; Capstone 5.0.9 agora decodifica as faixas .pdata completas, resume CALLs, branches e operandos RIP-relative, e mostra janelas de instrucoes relevantes.");
         lines << QStringLiteral("- Capstone e vinculado estaticamente, com suporte x86 habilitado, release estavel 5.0.9 fixada por commit e licenca incluida em third_party/CAPSTONE-LICENSE.txt.");
+        lines << QStringLiteral("- A correlacao JOGADOR LOCAL compara o IP interno do roster com os IPv4 da interface Realtek selecionada; nao infere HOST quando os campos do cabecalho estao ausentes.");
+        lines << QStringLiteral("- Helpers +0x1B4840, +0x1B4D50 e +0x1B50F0 sao analisados como funcoes-alvo candidatas; o nome/ABI de cada helper continua pendente ate validar prologo, argumentos e fluxo de chamadas.");
         lines << QStringLiteral("- O teste de regressao usa os bytes reais reportados de PartyHost_Frame e verifica que o byte E8 dentro de 45 8B E8 nao seja confundido com uma instrucao CALL.");
         lines << QStringLiteral("- Mesmo com a assinatura PartyHost_Frame e UNWIND_INFO coerentes, a identidade semantica, ABI, Dvar_FindVar e layouts de PartyData/SessionDynamicData ainda precisam de validacao independente para o hash exato do usuario.");
         lines << QStringLiteral("- Uma assinatura que ultrapassa o fim da faixa .pdata nao e aceita como identificacao de funcao, mesmo que o padrao seja unico.");
