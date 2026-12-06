@@ -329,3 +329,25 @@ A captura-base anterior (scanner 2.2.0, executável com SHA-256 de referência) 
 ### Estado da hipótese
 
 Há agora evidência direta de que os campos `+0x228` e `+0x22C` armazenam parcelas de uma capacidade/contagem de lobby e são somados por um consumidor. Isso torna a trilha da estrutura de sessão muito mais promissora para validar o efeito do ajuste `publicSlots` do Force Host comunitário. Ainda não demonstra que alterar esses campos escolhe o host: a ligação entre esse objeto, a eleição inicial e o cabeçalho de host do protocolo precisa ser demonstrada separadamente. Nenhuma escrita foi executada.
+
+
+## 15. Scanner 2.4.1 — referências de código aos globais da sessão
+
+A investigação dos campos `+0x228/+0x22C` agora precisa separar três perguntas: quem referencia a estrutura global, quem referencia o slot `+0x94D8620` usado pelos inicializadores e em quais funções essas referências aparecem.
+
+O scanner 2.4.1 acrescenta um passe limitado de XREFs RIP-relative para os dois alvos, somente quando o SHA-256 do executável corresponde exatamente ao perfil Steam x64:
+
+- `module.base + 0x94DAAB0`: endereço global embutido no qual os inicializadores observados gravam os campos `+0x228/+0x22C`.
+- `module.base + 0x94D8620`: slot global consultado pelos inicializadores, ainda sem identidade semântica confirmada.
+- O passe examina somente páginas executáveis legíveis, limita a saída a 64 referências e resolve cada instrução para sua faixa `.pdata` proprietária.
+- Para cada alvo, registra bytes da instrução, RVA de origem/destino, faixa `.pdata`, validade estrutural do `UNWIND_INFO` e atributos da página do alvo obtidos por `VirtualQueryEx`.
+- Não segue ponteiros, não lê conteúdo arbitrário dos objetos, não chama funções do jogo e não escreve memória.
+
+### Como interpretar a próxima captura
+
+- Referências ao endereço `+0x94DAAB0` dentro de funções de inicialização, teardown ou atualização podem revelar o ciclo de vida do objeto; a instrução e o contexto da função devem ser examinados antes de atribuir significado.
+- Referências a `+0x94D8620` podem mostrar se o slot é carregado, substituído ou compartilhado por mais de um caminho. A página de memória não identifica, sozinha, o tipo do objeto.
+- Uma referência RIP-relative confirma apenas que uma instrução endereça aquele alvo. Ela não prova que o valor seja um ponteiro, que o objeto seja `PartyData`, nem que os campos sejam especificamente `privateSlots` e `publicSlots`.
+- A ausência de referências também não prova ausência de uso: o código pode acessar o endereço por registradores, ponteiros derivados, cópias ou caminhos indiretos não cobertos por esse passe.
+
+O objetivo da captura 2.4.1 é obter um mapa de referências estáticas para os dois globais e então correlacionar seus proprietários `.pdata` com os inicializadores `+0xFC2DF`/`+0xFE232`, o consumidor `+0x111260` e os caminhos de `PartyHost_Frame`. O gate Force Host permanece fechado.
