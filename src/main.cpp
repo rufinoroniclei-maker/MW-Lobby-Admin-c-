@@ -7788,10 +7788,12 @@ private:
             lines << QStringLiteral("");
             lines << QStringLiteral("XREFS RIP-RELATIVAS PARA OS GLOBAIS DE CAPACIDADE DA SESSAO:");
             QMap<uintptr_t, QString> sessionGlobalTargets;
-            if (module.base <= (std::numeric_limits<uintptr_t>::max)() - 0x94DAAB0)
+            if (0x94DAAB0 < module.imageSize &&
+                module.base <= (std::numeric_limits<uintptr_t>::max)() - 0x94DAAB0)
                 sessionGlobalTargets.insert(module.base + 0x94DAAB0,
                     QStringLiteral("GLOBAL_EMBUTIDO_94DAAB0 (campos observados +0x228/+0x22C)"));
-            if (module.base <= (std::numeric_limits<uintptr_t>::max)() - 0x94D8620)
+            if (0x94D8620 < module.imageSize &&
+                module.base <= (std::numeric_limits<uintptr_t>::max)() - 0x94D8620)
                 sessionGlobalTargets.insert(module.base + 0x94D8620,
                     QStringLiteral("SLOT_GLOBAL_94D8620 (objeto DVAR/ponteiro a identificar)"));
             const auto sessionGlobalReferences = scanModuleForRipRelativeTargets(
