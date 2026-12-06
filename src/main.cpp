@@ -4715,7 +4715,7 @@ QString buildMw2SteamNatMigrationReadOnlyScan(DWORD pid) {
     }
     const auto references = findX64RipRelativeReferences(
         textBytes, textBase, ripTargetLabels, 8000);
-    report << QStringLiteral("REFERENCIAS RIP-RELATIVAS A STRINGS CANDIDATAS: %1")
+    report << QStringLiteral("REFERENCIAS RIP-RELATIVAS A STRINGS CANDIDATAS E ANCHOR NAT LEGADO: %1")
                   .arg(static_cast<qulonglong>(references.size()));
 
     QMap<qulonglong, std::vector<X64RipReference>> candidateFunctions;
