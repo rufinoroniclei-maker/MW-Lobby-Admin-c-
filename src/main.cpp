@@ -44,6 +44,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QCryptographicHash>
+#include <QVector>
 #include <QClipboard>
 #include "x64_disassembler.h"
 #include "mw2_forcehost_profile.h"
