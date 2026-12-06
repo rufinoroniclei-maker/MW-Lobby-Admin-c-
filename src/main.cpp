@@ -6917,8 +6917,8 @@ private:
         QStringList lines;
         lines << QStringLiteral("MW2 FORCE HOST - REFERENCIAS RIP-RELATIVAS x64");
         lines << QStringLiteral("IDENTIFICACAO DO SCANNER:");
-        lines << QStringLiteral("Versao do scanner: 2.4.1 (XREFs dos globais de capacidade da sessao)");
-        lines << QStringLiteral("Formato do relatorio: 7");
+        lines << QStringLiteral("Versao do scanner: 2.4.2 (XREFs confirmados a partir de entradas .pdata)");
+        lines << QStringLiteral("Formato do relatorio: 8");
         lines << QStringLiteral("Commit fonte: %1").arg(QString::fromLatin1(MW2_LOBBY_ADMIN_GIT_COMMIT));
         lines << QStringLiteral("Executavel do scanner: %1").arg(scannerPath.isEmpty()
             ? QStringLiteral("(indisponivel)") : scannerPath);
@@ -7797,7 +7797,7 @@ private:
                 sessionGlobalTargets.insert(module.base + 0x94D8620,
                     QStringLiteral("SLOT_GLOBAL_94D8620 (objeto DVAR/ponteiro a identificar)"));
             const auto rawSessionGlobalReferences = scanModuleForRipRelativeTargets(
-                pid, module, sessionGlobalTargets, 256);
+                pid, module, sessionGlobalTargets, 2048);
             std::vector<X64RipReference> sessionGlobalReferences;
             QSet<QString> verifiedSessionReferenceKeys;
             size_t rejectedSessionReferences = 0;
@@ -7847,7 +7847,7 @@ private:
                     sessionGlobalReferences.push_back(*exact);
                 }
             }
-            lines << QStringLiteral("Candidatas brutas=%1 | confirmadas por redissembly desde entrada .pdata=%2 | rejeitadas/nao verificadas=%3 (limite bruto 256; funcao <=64 KiB; UNWIND_INFO coerente)")
+            lines << QStringLiteral("Candidatas brutas=%1 | confirmadas por redissembly desde entrada .pdata=%2 | rejeitadas/nao verificadas=%3 (limite bruto 2048; funcao <=64 KiB; UNWIND_INFO coerente)")
                 .arg(static_cast<qulonglong>(rawSessionGlobalReferences.size()))
                 .arg(static_cast<qulonglong>(sessionGlobalReferences.size()))
                 .arg(static_cast<qulonglong>(rejectedSessionReferences));
