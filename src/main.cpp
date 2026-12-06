@@ -7796,10 +7796,61 @@ private:
                 module.base <= (std::numeric_limits<uintptr_t>::max)() - 0x94D8620)
                 sessionGlobalTargets.insert(module.base + 0x94D8620,
                     QStringLiteral("SLOT_GLOBAL_94D8620 (objeto DVAR/ponteiro a identificar)"));
-            const auto sessionGlobalReferences = scanModuleForRipRelativeTargets(
-                pid, module, sessionGlobalTargets, 64);
-            lines << QStringLiteral("Referencias encontradas: %1 (limite 64; somente paginas executaveis legiveis)")
-                .arg(static_cast<qulonglong>(sessionGlobalReferences.size()));
+            const auto rawSessionGlobalReferences = scanModuleForRipRelativeTargets(
+                pid, module, sessionGlobalTargets, 256);
+            std::vector<X64RipReference> sessionGlobalReferences;
+            QSet<QString> verifiedSessionReferenceKeys;
+            size_t rejectedSessionReferences = 0;
+            // The first pass is a fast executable-page triage. Re-decode every
+            // candidate from its exact .pdata function entry and retain it only
+            // when the same instruction/target is reproduced from that boundary.
+            // This rejects most linear-sweep artifacts from embedded tables,
+            // padding and instruction streams entered at the wrong byte.
+            for (const X64RipReference& candidate : rawSessionGlobalReferences) {
+                const X64RuntimeFunctionRange* owner =
+                    findX64RuntimeFunctionRange(runtimeFunctionRanges, candidate.instructionAddress);
+                if (!owner || owner->endVa <= owner->beginVa) {
+                    ++rejectedSessionReferences;
+                    continue;
+                }
+                const size_t functionSize = static_cast<size_t>(owner->endVa - owner->beginVa);
+                if (functionSize == 0 || functionSize > 64 * 1024) {
+                    ++rejectedSessionReferences;
+                    continue;
+                }
+                const X64UnwindInfoSummary unwind = inspectX64UnwindInfo(pid, module, *owner);
+                if (!unwind.readable || !unwind.structurallyValid) {
+                    ++rejectedSessionReferences;
+                    continue;
+                }
+                QByteArray functionCode;
+                if (!readProcessBytes(pid, owner->beginVa, functionSize, &functionCode)) {
+                    ++rejectedSessionReferences;
+                    continue;
+                }
+                const auto decodedFromEntry = findX64RipRelativeReferences(
+                    functionCode, owner->beginVa, sessionGlobalTargets, 128);
+                const auto exact = std::find_if(decodedFromEntry.cbegin(), decodedFromEntry.cend(),
+                    [&](const X64RipReference& decoded) {
+                        return decoded.instructionAddress == candidate.instructionAddress &&
+                               decoded.targetAddress == candidate.targetAddress;
+                    });
+                if (exact == decodedFromEntry.cend()) {
+                    ++rejectedSessionReferences;
+                    continue;
+                }
+                const QString key = QStringLiteral("%1:%2")
+                    .arg(candidate.instructionAddress, 0, 16)
+                    .arg(candidate.targetAddress, 0, 16);
+                if (!verifiedSessionReferenceKeys.contains(key)) {
+                    verifiedSessionReferenceKeys.insert(key);
+                    sessionGlobalReferences.push_back(*exact);
+                }
+            }
+            lines << QStringLiteral("Candidatas brutas=%1 | confirmadas por redissembly desde entrada .pdata=%2 | rejeitadas/nao verificadas=%3 (limite bruto 256; funcao <=64 KiB; UNWIND_INFO coerente)")
+                .arg(static_cast<qulonglong>(rawSessionGlobalReferences.size()))
+                .arg(static_cast<qulonglong>(sessionGlobalReferences.size()))
+                .arg(static_cast<qulonglong>(rejectedSessionReferences));
             for (const X64RipReference& reference : sessionGlobalReferences) {
                 const QString targetLabel = sessionGlobalTargets.value(reference.targetAddress);
                 const QString instructionRva = reference.instructionAddress >= module.base
