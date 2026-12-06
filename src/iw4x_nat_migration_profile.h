@@ -3,13 +3,14 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace iw4xprofile {
+namespace mw2steamprofile {
 
-// Profile derived from iw4x/iw4x-client Party.cpp at commit
+// Patch pattern derived from iw4x/iw4x-client Party.cpp at commit
 // c14650687f8f215db422d9d06fc89be2533fab4b (2026-12-06).
-// IW4x uses its own executable, which loads this client module.
-inline constexpr char kTargetExecutableName[] = "iw4x.exe";
-inline constexpr char kRequiredModuleName[] = "iw4x.dll";
+// Apply only to the exact Steam retail x64 process reported by the user.
+inline constexpr char kTargetExecutableName[] = "iw4mp.exe";
+inline constexpr char kTargetExeSha256[] =
+    "926f8a47959f2b24420898d07f599883e0866050d42d5289f94eef546a4a3492";
 inline constexpr std::uintptr_t kPreferredImageBase = 0x140000000;
 inline constexpr std::uintptr_t kOpenNatPreferredVa = 0x140426830;
 inline constexpr std::int32_t kOpenNatValue = 1;
