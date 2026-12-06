@@ -7,6 +7,10 @@ namespace mw2fh {
 
 inline constexpr char kTargetExeSha256[] =
     "926f8a47959f2b24420898d07f599883e0866050d42d5289f94eef546a4a3492";
+// The Steam x64 runtime profile remains closed until the DVAR accessors,
+// PartyHost_Frame semantics/ABI, and PartyData/SessionData layout are validated
+// independently for this exact executable hash.
+inline constexpr bool kSteamX64ForceHostRuntimeValidated = false;
 
 inline constexpr char kPartyHostFramePattern[] =
     "44 89 44 24 ? 89 54 24 ? 57";
@@ -46,7 +50,8 @@ enum Error : std::uint32_t {
     ErrorInvalidDvarType = 10,
     ErrorInvalidSession = 11,
     ErrorInvalidMaxPlayers = 12,
-    ErrorMemoryRange = 13
+    ErrorMemoryRange = 13,
+    ErrorProfileNotValidated = 14
 };
 
 enum DvarType : std::uint8_t {

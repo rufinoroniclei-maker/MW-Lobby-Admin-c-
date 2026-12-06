@@ -3753,6 +3753,69 @@ std::vector<RipStringReference> scanModuleForRipStringReferences(
     return results;
 }
 
+std::vector<X64RipReference> scanModuleForRipRelativeTargets(
+    DWORD pid, const MainModuleInfo& module,
+    const QMap<uintptr_t, QString>& targetLabels, size_t maxResults = 4096) {
+    std::vector<X64RipReference> results;
+    if (!pid || !module.base || !module.imageSize || targetLabels.isEmpty() || maxResults == 0 ||
+        module.base > (std::numeric_limits<uintptr_t>::max)() - module.imageSize)
+        return results;
+    HANDLE process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
+    if (!process) return results;
+    constexpr size_t chunkBytes = 1024 * 1024;
+    constexpr size_t overlapBytes = 15;
+    const uintptr_t moduleEnd = module.base + module.imageSize;
+    uintptr_t cursor = module.base;
+    while (cursor < moduleEnd && results.size() < maxResults) {
+        MEMORY_BASIC_INFORMATION info{};
+        if (VirtualQueryEx(process, reinterpret_cast<LPCVOID>(cursor), &info, sizeof(info)) != sizeof(info) ||
+            info.RegionSize == 0) break;
+        const uintptr_t regionStart = reinterpret_cast<uintptr_t>(info.BaseAddress);
+        if (regionStart > (std::numeric_limits<uintptr_t>::max)() - info.RegionSize) break;
+        const uintptr_t regionEnd = regionStart + info.RegionSize;
+        const uintptr_t start = (std::max)(cursor, regionStart);
+        const uintptr_t end = (std::min)(moduleEnd, regionEnd);
+        if (end <= cursor) break;
+        const DWORD protection = info.Protect & 0xFF;
+        const bool executableReadable = info.State == MEM_COMMIT && !(info.Protect & PAGE_GUARD) &&
+            (protection == PAGE_EXECUTE_READ || protection == PAGE_EXECUTE_READWRITE ||
+             protection == PAGE_EXECUTE_WRITECOPY);
+        if (executableReadable && end > start) {
+            const size_t regionLength = static_cast<size_t>(end - start);
+            size_t offset = 0;
+            while (offset < regionLength && results.size() < maxResults) {
+                const size_t primary = (std::min)(chunkBytes, regionLength - offset);
+                const size_t request = (std::min)(regionLength - offset, primary + overlapBytes);
+                std::vector<uint8_t> buffer(request);
+                SIZE_T received = 0;
+                const uintptr_t readAddress = start + offset;
+                if (ReadProcessMemory(process, reinterpret_cast<LPCVOID>(readAddress), buffer.data(), request, &received) &&
+                    received >= 6) {
+                    const QByteArray window(reinterpret_cast<const char*>(buffer.data()),
+                                             static_cast<qsizetype>(received));
+                    const auto decoded = findX64RipRelativeReferences(window, readAddress, targetLabels,
+                                                                        maxResults - results.size());
+                    for (const X64RipReference& reference : decoded) {
+                        if (reference.instructionAddress < readAddress ||
+                            reference.instructionAddress - readAddress >= primary) continue;
+                        const bool duplicate = std::any_of(results.cbegin(), results.cend(),
+                            [&](const X64RipReference& old) {
+                                return old.instructionAddress == reference.instructionAddress &&
+                                       old.targetAddress == reference.targetAddress;
+                            });
+                        if (!duplicate) results.push_back(reference);
+                        if (results.size() >= maxResults) break;
+                    }
+                }
+                offset += primary;
+            }
+        }
+        cursor = end;
+    }
+    CloseHandle(process);
+    return results;
+}
+
 QString defaultAobFor(GameKind g) {
     Q_UNUSED(g);
     // Ancora AOB experimental de uma rotina de inicializacao/DVAR; nao identifica por si so Force Host.
@@ -5132,12 +5195,16 @@ public:
         fh->addLayout(r1);
 
         auto* reportRow = new QHBoxLayout();
-        generateReportButton_ = new QPushButton(QStringLiteral("GERAR E COPIAR RELATORIO COMPLETO"));
+        generateReportButton_ = new QPushButton(QStringLiteral("GERAR RELATORIO COMPLETO"));
         generateReportButton_->setMinimumHeight(44);
         generateReportButton_->setToolTip(QStringLiteral(
-            "Executa os testes locais, identifica o iw4mp.exe, analisa as regioes x64 conhecidas, "
-            "resume captura/roster e inventaria processos relacionados, sockets TCP/UDP, overlays e servicos; tudo somente leitura."));
-        reportRow->addWidget(generateReportButton_, 1);
+            "Executa os testes locais e gera o diagnostico completo do iw4mp.exe Steam x64 em modo somente leitura."));
+        saveReportButton_ = new QPushButton(QStringLiteral("SALVAR TXT"));
+        saveReportButton_->setMinimumHeight(44);
+        saveReportButton_->setEnabled(false);
+        saveReportButton_->setToolTip(QStringLiteral("Salva o ultimo relatorio completo em um arquivo de texto .txt."));
+        reportRow->addWidget(generateReportButton_, 2);
+        reportRow->addWidget(saveReportButton_, 1);
         fh->addLayout(reportRow);
 
         auto* r3 = new QHBoxLayout();
@@ -5257,7 +5324,7 @@ public:
         connect(monitorStartButton_, &QPushButton::clicked, this, [this] { startTelemetryCollection(); });
         connect(monitorStopButton_, &QPushButton::clicked, this, [this] { stopTelemetryCollection(); });
         connect(search_, &QLineEdit::textChanged, this, [this] { filterRows(); });
-        connect(generateReportButton_, &QPushButton::clicked, this,
+                [this] { generateCompleteDiagnosticReport(); });
                 [this] { generateCompleteDiagnosticReport(); });
         connect(forceHostButton_, &QPushButton::toggled, this, [this](bool on) {
             if (on) startForceHost(); else stopForceHost();
@@ -5329,7 +5396,7 @@ private:
     uintptr_t steamNatMigrationModuleBase_ = 0;
     std::vector<Mw2SteamSavedPatch> steamOwnedNatMigrationPatches_;
     QPushButton *legacyDiagnosticButton_{};
-    QPushButton *iw4xDediGuideButton_{}, *generateReportButton_{};
+    QPushButton *iw4xDediGuideButton_{}, *generateReportButton_{}, *saveReportButton_{};
     QLineEdit *search_{}, *processNameEdit_{}, *offsetEdit_{}, *patternEdit_{};
     QSpinBox* forceValueSpin_{};
     QCheckBox* usePointerPlus12_{};
@@ -7549,6 +7616,100 @@ private:
         }
 
         lines << QStringLiteral("");
+        lines << QStringLiteral("RASTREAMENTO DE SLOTS GLOBAIS DOS DVARS (REGISTRO RAX -> GLOBAL -> XREF DE CODIGO):");
+        const QStringList pointerTrackedDvars = {
+            QStringLiteral("party_IAmSelected"), QStringLiteral("requireOpenNat"),
+            QStringLiteral("bandwidthtest_enable"), QStringLiteral("party_connectTimeout"),
+            QStringLiteral("party_minplayers"), QStringLiteral("party_maxplayers"),
+            QStringLiteral("party_matchedPlayerCount"), QStringLiteral("party_searchPauseTime"),
+            QStringLiteral("party_maxTeamDiff"), QStringLiteral("partymigrate_pingtest_retry"),
+            QStringLiteral("partymigrate_pingtest_timeout"), QStringLiteral("partymigrate_selectiontime"),
+            QStringLiteral("partymigrate_cpuBonusThreshold"), QStringLiteral("partymigrate_cpuBonusPing"),
+            QStringLiteral("partymigrate_broadcast_interval"), QStringLiteral("partymigrate_timeout"),
+            QStringLiteral("partymigrate_timeoutmax"), QStringLiteral("xblive_hostingprivateparty"),
+            QStringLiteral("xblive_privatematch")
+        };
+        QMap<uintptr_t, QString> trackedDvarStringAddresses;
+        for (const QString& dvarName : pointerTrackedDvars)
+            for (const uintptr_t address : stringHits.value(dvarName))
+                trackedDvarStringAddresses.insert(address, dvarName);
+
+        const uintptr_t dvarRegistrationAddress = module.base + 0x10A740;
+        const X64RuntimeFunctionRange* dvarRegistrationRange =
+            imageHash.compare(expectedAnalysisHash, Qt::CaseInsensitive) == 0
+                ? findX64RuntimeFunctionRange(runtimeFunctionRanges, dvarRegistrationAddress) : nullptr;
+        if (!dvarRegistrationRange || dvarRegistrationRange->beginVa != dvarRegistrationAddress) {
+            lines << QStringLiteral("PULADO: +0x10A740 nao e entrada .pdata exata nesta execucao.");
+        } else {
+            QByteArray registrationCode;
+            if (!readProcessBytes(pid, dvarRegistrationRange->beginVa,
+                    static_cast<size_t>(dvarRegistrationRange->endVa - dvarRegistrationRange->beginVa),
+                    &registrationCode)) {
+                lines << QStringLiteral("PULADO: nao foi possivel ler integralmente +0x10A740.");
+            } else {
+                const auto slots = findX64DvarPointerSlots(registrationCode,
+                    dvarRegistrationRange->beginVa, trackedDvarStringAddresses, 256);
+                QMap<uintptr_t, QString> slotLabels;
+                QMap<uintptr_t, QString> dvarBySlot;
+                lines << QStringLiteral("Slots inferidos por LEA RCX(nome) -> CALL -> MOV [RIP], RAX: %1")
+                             .arg(static_cast<qulonglong>(slots.size()));
+                for (const X64DvarPointerSlot& slot : slots) {
+                    const QString slotRva = slot.slotAddress >= module.base
+                        ? QStringLiteral("+0x%1").arg(slot.slotAddress - module.base, 0, 16)
+                        : QStringLiteral("(fora do modulo)");
+                    lines << QStringLiteral("%1 | LEA=+0x%2 | CALL=+0x%3 -> %4 | STORE=+0x%5 | SLOT=%6")
+                        .arg(slot.dvarName)
+                        .arg(slot.nameLoadInstructionAddress - module.base, 0, 16)
+                        .arg(slot.registrationCallAddress - module.base, 0, 16)
+                        .arg(slot.registrationCallTarget >= module.base
+                            ? QStringLiteral("+0x%1").arg(slot.registrationCallTarget - module.base, 0, 16)
+                            : QStringLiteral("(externo)"))
+                        .arg(slot.storeInstructionAddress - module.base, 0, 16)
+                        .arg(slotRva);
+                    if (slotLabels.contains(slot.slotAddress)) {
+                        slotLabels[slot.slotAddress] += QStringLiteral(" / %1").arg(slot.dvarName);
+                        dvarBySlot[slot.slotAddress] += QStringLiteral(" / %1").arg(slot.dvarName);
+                    } else {
+                        slotLabels.insert(slot.slotAddress, QStringLiteral("DVAR pointer slot: %1").arg(slot.dvarName));
+                        dvarBySlot.insert(slot.slotAddress, slot.dvarName);
+                    }
+                }
+                if (slotLabels.isEmpty()) {
+                    lines << QStringLiteral("Nenhum slot global foi associado; outras convencoes de registro nao sao excluidas.");
+                } else {
+                    const auto refsToSlots = scanModuleForRipRelativeTargets(pid, module, slotLabels, 4096);
+                    size_t insideRegistration = 0;
+                    size_t outsideRegistration = 0;
+                    for (const X64RipReference& ref : refsToSlots) {
+                        if (ref.instructionAddress >= dvarRegistrationRange->beginVa &&
+                            ref.instructionAddress < dvarRegistrationRange->endVa) ++insideRegistration;
+                        else ++outsideRegistration;
+                    }
+                    lines << QStringLiteral("XREF RIP a slots: %1 | dentro do registro: %2 | fora do registro: %3")
+                        .arg(static_cast<qulonglong>(refsToSlots.size()))
+                        .arg(static_cast<qulonglong>(insideRegistration))
+                        .arg(static_cast<qulonglong>(outsideRegistration));
+                    for (const X64RipReference& ref : refsToSlots) {
+                        const X64RuntimeFunctionRange* owner =
+                            findX64RuntimeFunctionRange(runtimeFunctionRanges, ref.instructionAddress);
+                        const QString ownerRva = owner
+                            ? QStringLiteral("+0x%1").arg(owner->beginVa - module.base, 0, 16)
+                            : QStringLiteral("(sem faixa .pdata unica)");
+                        lines << QStringLiteral("%1 | instrRVA=+0x%2 | funcaoRVA=%3 | slotRVA=+0x%4 | %5")
+                            .arg(dvarBySlot.value(ref.targetAddress))
+                            .arg(ref.instructionAddress - module.base, 0, 16)
+                            .arg(ownerRva)
+                            .arg(ref.targetAddress >= module.base
+                                ? QStringLiteral("%1").arg(ref.targetAddress - module.base, 0, 16)
+                                : QStringLiteral("(fora do modulo)"))
+                            .arg(ref.instruction);
+                    }
+                    lines << QStringLiteral("Um XREF identifica acesso ao slot; nao prova sozinho uso do valor na eleicao de host.");
+                }
+            }
+        }
+
+        lines << QStringLiteral("");
         lines << QStringLiteral("TRIAGEM DE ELEGIBILIDADE NAT / FORCE HOST (REFERENCIA X86, NAO TRANSPLANTADA):");
         lines << QStringLiteral("A referencia publica Scoudcorp/Ultimate x86 ajusta party_connectTimeout=1, bandwidthtest_enable=false, party_autoTeams=true, party_maxTeamDiff=18, requireOpenNat=false, doWeSuckAsHost=false e natType=NAT_OPEN.");
         lines << QStringLiteral("A referencia MW2 Lobby Tools mais antiga usa requireOpenNat=true, portanto as fontes divergem. Nao assumir true/false sem validar a semantica no iw4mp.exe Steam x64.");
@@ -7600,6 +7761,45 @@ private:
         }
     }
 
+    void saveReportToTxt() {
+        if (lastForceHostReport_.trimmed().isEmpty()) {
+            QMessageBox::information(this, QStringLiteral("Salvar relatorio"),
+                QStringLiteral("Gere primeiro o relatorio completo."));
+            if (saveReportButton_) saveReportButton_->setEnabled(false);
+            return;
+        }
+        const QString suggestedName = QStringLiteral("MW-Lobby-Admin-Relatorio-%1.txt")
+            .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss")));
+        QString path = QFileDialog::getSaveFileName(this,
+            QStringLiteral("Salvar relatorio em TXT"), suggestedName,
+            QStringLiteral("Arquivo de texto (*.txt)"));
+        if (path.isEmpty()) return;
+        if (QFileInfo(path).suffix().compare(QStringLiteral("txt"), Qt::CaseInsensitive) != 0)
+            path += QStringLiteral(".txt");
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            QMessageBox::warning(this, QStringLiteral("Salvar relatorio"),
+                QStringLiteral("Nao foi possivel criar o arquivo:\n%1\n\nErro: %2")
+                    .arg(QDir::toNativeSeparators(path), file.errorString()));
+            return;
+        }
+        const QByteArray utf8 = lastForceHostReport_.toUtf8();
+        const qint64 written = file.write(utf8);
+        const bool ok = written == utf8.size() && file.flush();
+        file.close();
+        if (!ok) {
+            QMessageBox::warning(this, QStringLiteral("Salvar relatorio"),
+                QStringLiteral("Falha ao gravar o relatorio completo em:\n%1")
+                    .arg(QDir::toNativeSeparators(path)));
+            return;
+        }
+        forceHostStatus_->setText(QStringLiteral("Relatorio TXT salvo: %1")
+            .arg(QDir::toNativeSeparators(path)));
+        QMessageBox::information(this, QStringLiteral("Relatorio salvo"),
+            QStringLiteral("Arquivo TXT criado com sucesso:\n%1")
+                .arg(QDir::toNativeSeparators(path)));
+    }
+
     void generateCompleteDiagnosticReport() {
         const QString proc = processNameEdit_->text().trimmed();
         if (proc.compare(QStringLiteral("iw4mp.exe"), Qt::CaseInsensitive) != 0) {
@@ -7625,6 +7825,7 @@ private:
         QApplication::setOverrideCursor(Qt::WaitCursor);
         QApplication::processEvents();
         lastForceHostReport_.clear();
+        if (saveReportButton_) saveReportButton_->setEnabled(false);
         scanForceHostXrefs(false);
         QApplication::restoreOverrideCursor();
         generateReportButton_->setEnabled(true);
@@ -7678,8 +7879,8 @@ private:
         addCheck(QStringLiteral("Processo MW2 x64"),
                  bitness.has_value() && *bitness,
                  QStringLiteral("iw4mp.exe localizado e arquitetura x64 confirmada"));
-        addInformation(QStringLiteral("Force Host automatico"),
-            QStringLiteral("nao ha escrita automatica; a ativacao do Force Host x64 exige acao manual e passa pelas validacoes do perfil"));
+        addInformation(QStringLiteral("Force Host x64"),
+            QStringLiteral("bloqueado: ABI de PartyHost_Frame/acessores DVAR e layout PartyData/SessionData ainda nao validados; nenhum hook ou escrita sera permitido"));
 
         const QString exeHash = processSha256(pid).toLower();
         const QString expectedHash = QStringLiteral("926f8a47959f2b24420898d07f599883e0866050d42d5289f94eef546a4a3492");
@@ -7775,6 +7976,7 @@ private:
         report << QStringLiteral("CONCLUSAO: nenhuma memoria do jogo foi modificada; nenhum hook/DLL foi instalado; Force Host automatico continua bloqueado.");
 
         lastForceHostReport_ = report.join(QLatin1Char('\n'));
+        if (saveReportButton_) saveReportButton_->setEnabled(true);
         QApplication::clipboard()->setText(lastForceHostReport_);
         forceHostStatus_->setText(QStringLiteral("Relatorio completo copiado | %1 aprovados | %2 falhas | %3 avisos | %4 informacoes")
             .arg(passed).arg(failed).arg(warnings).arg(information));
@@ -8166,6 +8368,8 @@ private:
                 return QStringLiteral("party_maxplayers esta fora do intervalo permitido de 1 a 18.");
             case mw2fh::ErrorMemoryRange:
                 return QStringLiteral("Uma regiao de memoria necessaria nao passou na validacao de leitura/escrita.");
+            case mw2fh::ErrorProfileNotValidated:
+                return QStringLiteral("Perfil Force Host x64 nao validado para este hash; hook e escritas permanecem bloqueados.");
             case mw2fh::ErrorNone:
                 return QStringLiteral("Nenhum erro interno informado.");
             default:
@@ -8183,6 +8387,13 @@ private:
             QMessageBox::warning(this, QStringLiteral("Force Host x64"), reason);
         };
 
+        if (!mw2fh::kSteamX64ForceHostRuntimeValidated) {
+            fail(QStringLiteral(
+                "Force Host Steam x64 bloqueado: PartyHost_Frame, ABI dos acessores DVAR e layout "
+                "PartyData/SessionData ainda nao foram validados para este executavel. A analise atual "
+                "rejeitou a cadeia g_lobbyData -> SessionData; nenhum hook ou escrita sera iniciada."));
+            return;
+        }
         const DWORD pid = monitoredProcessId_;
         const QString executableName = QFileInfo(processImagePath(pid)).fileName();
         if (game_ != GameKind::MW2 || pid == 0 ||
@@ -8441,6 +8652,10 @@ private:
 };
 
 bool runForceHostProfileSelfTests(QString* failure) {
+    if (mw2fh::kSteamX64ForceHostRuntimeValidated) {
+        return failure ? (*failure = QStringLiteral(
+            "Force Host x64 runtime gate opened without validated ABI/layout evidence"), false) : false;
+    }
     if (std::strlen(mw2fh::kTargetExeSha256) != 64)
         return failure ? (*failure = QStringLiteral("Force Host target SHA-256 profile malformed"), false) : false;
     if (sizeof(mw2fh::Dvar) != 0x60 ||

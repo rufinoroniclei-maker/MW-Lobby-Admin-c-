@@ -271,6 +271,134 @@ std::vector<X64RipReference> findX64RipRelativeReferences(
     return references;
 }
 
+
+std::vector<X64DvarPointerSlot> findX64DvarPointerSlots(
+    const QByteArray& functionCode, uintptr_t functionBase,
+    const QMap<uintptr_t, QString>& knownDvarNameAddresses, size_t maxResults) {
+    std::vector<X64DvarPointerSlot> results;
+    if (functionCode.isEmpty() || !functionBase || knownDvarNameAddresses.isEmpty() || maxResults == 0)
+        return results;
+
+    csh handle = 0;
+    if (cs_open(CS_ARCH_X86, CS_MODE_64, &handle) != CS_ERR_OK)
+        return results;
+    if (cs_option(handle, CS_OPT_DETAIL, CS_OPT_ON) != CS_ERR_OK) {
+        cs_close(&handle);
+        return results;
+    }
+
+    cs_insn* instructions = nullptr;
+    const size_t count = cs_disasm(handle,
+        reinterpret_cast<const uint8_t*>(functionCode.constData()),
+        static_cast<size_t>(functionCode.size()),
+        static_cast<uint64_t>(functionBase), 0, &instructions);
+    if (!count || !instructions) {
+        cs_close(&handle);
+        return results;
+    }
+
+    struct PendingCall {
+        bool active = false;
+        QString dvarName;
+        uintptr_t nameLoadAddress = 0;
+        uintptr_t callAddress = 0;
+        uintptr_t callTarget = 0;
+        size_t callIndex = 0;
+    } pending;
+    QString rcxDvarName;
+    uintptr_t rcxNameLoadAddress = 0;
+
+    for (size_t i = 0; i < count && results.size() < maxResults; ++i) {
+        const cs_insn& instruction = instructions[i];
+        if (!instruction.detail)
+            continue;
+        const cs_x86& x86 = instruction.detail->x86;
+        const bool isCall = isGroup(handle, instruction, CS_GRP_CALL);
+
+        if (pending.active && i > pending.callIndex) {
+            bool storedRax = false;
+            if (instruction.id == X86_INS_MOV && x86.op_count >= 2 &&
+                x86.operands[0].type == X86_OP_MEM &&
+                x86.operands[0].mem.base == X86_REG_RIP &&
+                x86.operands[0].size == sizeof(uintptr_t) &&
+                x86.operands[1].type == X86_OP_REG &&
+                x86.operands[1].reg == X86_REG_RAX &&
+                instruction.address <= (std::numeric_limits<uintptr_t>::max)() - instruction.size) {
+                const uintptr_t next = static_cast<uintptr_t>(instruction.address + instruction.size);
+                uintptr_t slotAddress = 0;
+                if (addSignedDisplacement(next, x86.operands[0].mem.disp, &slotAddress)) {
+                    const bool duplicate = std::any_of(results.cbegin(), results.cend(),
+                        [&](const X64DvarPointerSlot& old) {
+                            return old.dvarName == pending.dvarName && old.slotAddress == slotAddress;
+                        });
+                    if (!duplicate) {
+                        results.push_back({pending.dvarName, pending.nameLoadAddress,
+                            pending.callAddress, pending.callTarget,
+                            static_cast<uintptr_t>(instruction.address), slotAddress});
+                    }
+                    storedRax = true;
+                }
+            }
+
+            bool clobbersTrackedRegister = false;
+            if (x86.op_count > 0 && x86.operands[0].type == X86_OP_REG) {
+                const x86_reg destination = static_cast<x86_reg>(x86.operands[0].reg);
+                clobbersTrackedRegister = destination == X86_REG_RAX || destination == X86_REG_EAX ||
+                                          destination == X86_REG_RCX || destination == X86_REG_ECX;
+            }
+            if (storedRax || clobbersTrackedRegister || isCall || i - pending.callIndex > 8)
+                pending = PendingCall{};
+        }
+
+        if (isCall) {
+            if (!rcxDvarName.isEmpty() && x86.op_count > 0 &&
+                x86.operands[0].type == X86_OP_IMM) {
+                pending.active = true;
+                pending.dvarName = rcxDvarName;
+                pending.nameLoadAddress = rcxNameLoadAddress;
+                pending.callAddress = static_cast<uintptr_t>(instruction.address);
+                pending.callTarget = static_cast<uintptr_t>(x86.operands[0].imm);
+                pending.callIndex = i;
+            } else {
+                pending = PendingCall{};
+            }
+            rcxDvarName.clear();
+            rcxNameLoadAddress = 0;
+            continue;
+        }
+
+        bool loadedName = false;
+        if (instruction.id == X86_INS_LEA && x86.op_count >= 2 &&
+            x86.operands[0].type == X86_OP_REG &&
+            x86.operands[0].reg == X86_REG_RCX &&
+            x86.operands[1].type == X86_OP_MEM &&
+            x86.operands[1].mem.base == X86_REG_RIP &&
+            instruction.address <= (std::numeric_limits<uintptr_t>::max)() - instruction.size) {
+            const uintptr_t next = static_cast<uintptr_t>(instruction.address + instruction.size);
+            uintptr_t stringAddress = 0;
+            if (addSignedDisplacement(next, x86.operands[1].mem.disp, &stringAddress)) {
+                const auto name = knownDvarNameAddresses.constFind(stringAddress);
+                if (name != knownDvarNameAddresses.constEnd()) {
+                    rcxDvarName = name.value();
+                    rcxNameLoadAddress = static_cast<uintptr_t>(instruction.address);
+                    loadedName = true;
+                }
+            }
+        }
+        if (!loadedName && x86.op_count > 0 && x86.operands[0].type == X86_OP_REG) {
+            const x86_reg destination = static_cast<x86_reg>(x86.operands[0].reg);
+            if (destination == X86_REG_RCX || destination == X86_REG_ECX) {
+                rcxDvarName.clear();
+                rcxNameLoadAddress = 0;
+            }
+        }
+    }
+
+    cs_free(instructions, count);
+    cs_close(&handle);
+    return results;
+}
+
 namespace {
 
 bool x64InstructionAt(const QByteArray& functionCode,
@@ -390,6 +518,22 @@ bool runCapstoneX64SelfTests(QString* failure) {
         resynchronized.front().instructionAddress != leaBase + 1 ||
         resynchronized.front().targetAddress != resyncTarget) {
         return fail(QStringLiteral("RIP-relative scanner failed to resynchronize after invalid x64 byte"));
+    }
+
+    const QByteArray dvarRegisterSequence = QByteArray::fromHex(
+        "488D0D20000000E8F40F0000488905ED1F0000C3");
+    QMap<uintptr_t, QString> dvarNameAddresses;
+    dvarNameAddresses.insert(0x1027, QStringLiteral("party_minplayers"));
+    const auto dvarSlots = findX64DvarPointerSlots(
+        dvarRegisterSequence, 0x1000, dvarNameAddresses, 8);
+    if (dvarSlots.size() != 1 ||
+        dvarSlots.front().dvarName != QStringLiteral("party_minplayers") ||
+        dvarSlots.front().nameLoadInstructionAddress != 0x1000 ||
+        dvarSlots.front().registrationCallAddress != 0x1007 ||
+        dvarSlots.front().registrationCallTarget != 0x2000 ||
+        dvarSlots.front().storeInstructionAddress != 0x100c ||
+        dvarSlots.front().slotAddress != 0x3000) {
+        return fail(QStringLiteral("DVAR registration return-slot data-flow regression"));
     }
 
     const QByteArray jcc = QByteArray::fromHex("7505");

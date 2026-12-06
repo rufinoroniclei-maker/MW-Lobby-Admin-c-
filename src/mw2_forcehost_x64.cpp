@@ -566,6 +566,10 @@ bool resolveProfile() {
 }
 
 bool installHook() {
+    if (!kSteamX64ForceHostRuntimeValidated) {
+        setError(ErrorProfileNotValidated);
+        return false;
+    }
     if (InterlockedCompareExchange(&g_hookInstalled, 0, 0))
         return true;
     if (!resolveProfile()) {

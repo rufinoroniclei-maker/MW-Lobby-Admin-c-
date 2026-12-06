@@ -16,6 +16,15 @@ struct X64RipReference {
     QString instruction;
 };
 
+struct X64DvarPointerSlot {
+    QString dvarName;
+    uintptr_t nameLoadInstructionAddress = 0;
+    uintptr_t registrationCallAddress = 0;
+    uintptr_t registrationCallTarget = 0;
+    uintptr_t storeInstructionAddress = 0;
+    uintptr_t slotAddress = 0;
+};
+
 struct X64DisassemblySummary {
     bool available = false;
     bool complete = false;
@@ -42,6 +51,12 @@ std::vector<X64RipReference> findX64RipRelativeReferences(
     uintptr_t baseAddress,
     const QMap<uintptr_t, QString>& targetLabels,
     size_t maxReferences = 2048);
+
+std::vector<X64DvarPointerSlot> findX64DvarPointerSlots(
+    const QByteArray& functionCode,
+    uintptr_t functionBase,
+    const QMap<uintptr_t, QString>& knownDvarNameAddresses,
+    size_t maxResults = 256);
 
 bool runCapstoneX64SelfTests(QString* failure);
 

@@ -189,3 +189,12 @@ Relatório analisado: `MW LOBBY ADMIN - RELATORIO AUTOMATI.txt`, produzido em 20
 ### Próxima tarefa estática recomendada
 
 Em vez de procurar apenas referências às strings, seguir o retorno dos helpers de registro: cada chamada de registro retorna um ponteiro em RAX, que a rotina `+0x10a740` grava em slots globais RIP-relative. A próxima etapa deve mapear esses slots e procurar referências de código a eles, em particular para `party_IAmSelected`, `requireOpenNat`, `bandwidthtest_enable` e os parâmetros `partymigrate_*`. Isso oferece uma ligação melhor entre “DVAR registrado” e “DVAR efetivamente consultado”, sem modificar o processo. A identidade/ABI dos helpers ainda deve ser provada antes de qualquer uso para hook ou escrita.
+
+
+## 10. Melhorias planejadas para a versao seguinte
+
+- O scanner correlaciona LEA RCX para nomes de DVAR, CALL direto e armazenamento subsequente de RAX em slot global RIP-relative, com limite de oito instrucoes e cancelamento se RAX/RCX forem sobrescritos.
+- Depois identifica referencias RIP-relative do codigo executavel aos slots globais, registrando RVA, instrucao e funcao `.pdata` proprietaria quando disponivel. Isso demonstra referencia ao slot, nao prova isolada de uso na eleicao de host.
+- O teste Capstone inclui uma sequencia sintetica de registro para validar o calculo do slot global.
+- O botao `SALVAR TXT` exporta o ultimo relatorio completo em UTF-8 com dialogo para escolher local e nome.
+- O Force Host x64 fica bloqueado em dois niveis (UI e DLL) enquanto nao houver validacao independente da ABI dos acessores DVAR, semantica/ABI de PartyHost_Frame e layout PartyData/SessionData no SHA-256 exato. O bloqueio impede a instalacao do hook e as escritas associadas.
