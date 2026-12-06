@@ -46,6 +46,14 @@ jobs:
       - name: Build
         run: cmake --build build --config Release
 
+      - name: Verify Force Host x64 bridge
+        shell: pwsh
+        run: |
+          $bridge = "build\mw2_forcehost_x64.dll"
+          if (!(Test-Path $bridge)) { throw "Force Host x64 bridge DLL not found: $bridge" }
+          $bridgeInfo = Get-Item $bridge
+          Write-Host ("Force Host bridge built: {0} ({1} bytes)" -f $bridgeInfo.FullName, $bridgeInfo.Length)
+
       - name: Deploy Qt runtime
         shell: pwsh
         run: |
