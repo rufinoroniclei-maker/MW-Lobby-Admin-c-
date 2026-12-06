@@ -446,3 +446,14 @@ O disassembly já presente no relatório permite resolver o slot de ponteiro do 
 - O objetivo é encontrar os consumidores que carregam o ponteiro do DVAR, suas funções proprietárias e o contexto em que o valor atual é lido. A simples referência ao slot ainda não demonstra que o DVAR participe da eleição de host.
 
 O scanner não escreve no slot, não segue o ponteiro retornado e não altera o valor de `requireOpenNat`. A interpretação dos resultados deve distinguir referências ao slot (ponteiro do DVAR) de acessos ao campo `current` do objeto DVAR.
+
+
+### 17.7 Confirmação do binário distribuído dentro do projeto
+
+O arquivo `MW2 Force Host.zip` incluído no repositório de terceiros contém `Force Host MW2.exe`. A inspeção estática do cabeçalho PE (sem executar o programa) confirmou:
+
+- Machine: `0x014C` (Intel 386 / PE32).
+- Optional Header Magic: `0x010B` (PE32, não PE32+).
+- SHA-256 do executável extraído: `6f98d6a857c3d54bc182b25bd5bf8c2d6f5c80e01be2aae25a8340757443acae`.
+
+Isso confirma no binário distribuído a arquitetura x86 já indicada pelo projeto .NET. A rotina com endereço `0x01333D24` não é um caminho x64 oculto: ela pertence a um utilitário PE32 e não pode ser reutilizada como endereço literal no processo Steam x64.
