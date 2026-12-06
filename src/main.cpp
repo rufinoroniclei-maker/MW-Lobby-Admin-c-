@@ -4429,18 +4429,6 @@ private:
                                          captureGeneration] {
             if (!self || self->captureGeneration_.load() != captureGeneration)
                 return;
-            if (endpointDirectionKnown && !remoteIp.isEmpty() && remotePort != 0) {
-                EndpointStats& traffic = self->stats_[endpointKey(remoteIp, remotePort)];
-                // UDP length counts the datagram (header + payload) once after
-                // IPv4 fragment reassembly; it is not Ethernet wire size.
-                if (outgoing) {
-                    ++traffic.packetsSent;
-                    traffic.bytesSent += trafficBytes;
-                } else {
-                    ++traffic.packetsReceived;
-                    traffic.bytesReceived += trafficBytes;
-                }
-            }
             if (packetLobbyId != 0 && self->lobbyId_ != 0 &&
                 packetLobbyId != self->lobbyId_) {
                 self->table_->setRowCount(0);
@@ -4452,6 +4440,18 @@ private:
                 self->hostInternalIp_.clear();
                 self->hostPort_ = 0;
                 self->hostInternalPort_ = 0;
+            }
+            if (endpointDirectionKnown && !remoteIp.isEmpty() && remotePort != 0) {
+                EndpointStats& traffic = self->stats_[endpointKey(remoteIp, remotePort)];
+                // UDP length counts the datagram (header + payload) once after
+                // IPv4 fragment reassembly; it is not Ethernet wire size.
+                if (outgoing) {
+                    ++traffic.packetsSent;
+                    traffic.bytesSent += trafficBytes;
+                } else {
+                    ++traffic.packetsReceived;
+                    traffic.bytesReceived += trafficBytes;
+                }
             }
             if (packetLobbyId != 0)
                 self->lobbyId_ = packetLobbyId;
@@ -4917,7 +4917,7 @@ private:
 
         if (lastPartyPlayers_.isEmpty()) {
             report << QStringLiteral("Sem roster armazenado para associar endpoints a jogadores.");
-            return report.join(QLatin1Char('\\n'));
+            return report.join(QLatin1Char('\n'));
         }
 
         if (lastPartystateAtMs_ > 0) {
@@ -4951,14 +4951,14 @@ private:
                 player.externalIp != QLatin1String("0.0.0.0") && player.externalPort != 0;
             const bool hasInternal = !player.internalIp.isEmpty() &&
                 player.internalIp != QLatin1String("0.0.0.0") && player.internalPort != 0;
-            const QString endpointIp = hasExternal ? player.externalIp
-                : (hasInternal ? player.internalIp : QString());
-            const quint16 endpointPort = hasExternal ? player.externalPort
-                : (hasInternal ? player.internalPort : 0);
-            if (endpointIp.isEmpty() || endpointPort == 0 ||
-                localIPv4_.contains(endpointIp))
-                continue;
-            playerLabelsByEndpoint[endpointKey(endpointIp, endpointPort)] << label;
+            if (hasExternal && !localIPv4_.contains(player.externalIp))
+                playerLabelsByEndpoint[endpointKey(player.externalIp, player.externalPort)] << label;
+            if (hasInternal && !localIPv4_.contains(player.internalIp)) {
+                const QString internalEndpoint = endpointKey(player.internalIp, player.internalPort);
+                if (!hasExternal ||
+                    internalEndpoint != endpointKey(player.externalIp, player.externalPort))
+                    playerLabelsByEndpoint[internalEndpoint] << label;
+            }
         }
 
         report << QStringLiteral("JOGADOR(ES) LOCAL(IS) EXCLUIDO(S) DOS CANDIDATOS: %1")
@@ -4994,7 +4994,7 @@ private:
         if (candidates.isEmpty()) {
             report << QStringLiteral("Nenhum endpoint de jogador remoto do roster atual teve trafego UDP direcional contabilizado.");
             report << QStringLiteral("Isso pode ocorrer quando o roster esta incompleto/desatualizado, o peer usa outro endpoint/porta ou a captura ainda nao observou pacotes de jogo.");
-            return report.join(QLatin1Char('\\n'));
+            return report.join(QLatin1Char('\n'));
         }
 
         std::sort(candidates.begin(), candidates.end(),
@@ -5079,7 +5079,7 @@ private:
             report << QStringLiteral("SEM CANDIDATO BIDIRECIONAL UNICO: os lideres de envio/recebimento diferem, ha empate ou falta trafego em uma das direcoes.");
         }
         report << QStringLiteral("A classificacao exclui o jogador local identificado pelo IP interno Realtek; ela nao declara automaticamente o host quando os dados sao ambiguos.");
-        return report.join(QLatin1Char('\\n'));
+        return report.join(QLatin1Char('\n'));
     }
 
     void copyForceHostCommands(bool enable) {
