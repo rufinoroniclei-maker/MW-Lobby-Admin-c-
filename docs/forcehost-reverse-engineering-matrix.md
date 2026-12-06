@@ -570,3 +570,51 @@ garante a eleição inicial.
   não altera memória.
 - Os pontos extras `+0x110214`, `+0x107310` e `+0x10731F` permanecem
   somente leitura até a confirmação correspondente no scanner.
+
+
+### 18.7 Função x64 concreta do IW4x: NET_IsNatPunchReady
+
+A implementação atual de `src/Components/Modules/Network.cpp` executa:
+
+```cpp
+Utils::Hook::Set<std::array<std::uint8_t, 3>>(
+    0x1401B2500, {0xB0, 0x01, 0xC3}); // NET_IsNatPunchReady: mov al, 1; ret
+```
+
+Isso corresponde a RVA `+0x1B2500` com ImageBase preferida `0x140000000`.
+O stub `B0 01 C3` devolve `true` pelo registrador AL. A explicação do código
+IW4x é específica: o cliente x64 espera login IWNet e conclusão do NAT punch
+antes de liberar o caminho `xrequirelivesignin`; o IW4x força essa verificação
+a estar pronta porque esse handshake não chega no ambiente IW4x.
+
+**Distinção essencial:** `NET_IsNatPunchReady` não é `Live_CanHostServer`.
+A primeira informa que a etapa de NAT punch está pronta; não escolhe o host
+nem substitui o algoritmo de elegibilidade/election. O código atual do IW4x
+não contém a função literal `Live_CanHostServer` ou `CanHostServer`.
+A opção Scoudcorp `CanHostServerDetour` é uma referência diferente, Win32/x86,
+cujo corpo devolve `true`.
+
+A estratégia principal do nosso aplicativo passa a reproduzir, na ordem:
+1. `NET_IsNatPunchReady` -> `B0 01 C3` (IW4x Network.cpp, x64).
+2. DWORD de estado NAT em `+0x426830` -> `1` (IW4x Party.cpp).
+3. Os três patches de migração em `+0x10EC66`, `+0x109A69` e `+0x10688D`
+   (IW4x Party.cpp).
+
+O novo patch `NET_IsNatPunchReady` exige SHA-256 exato do executável, RVA dentro
+da imagem, proteção de página executável e validação Capstone de que os três
+bytes a substituir são uma sequência de instruções inteiras. Se existir uma
+entrada .pdata para a função, ela deve começar exatamente no RVA e apresentar
+UNWIND_INFO válido. Funções leaf x64 podem não possuir .pdata; nesse caso o
+aplicativo usa uma janela executável no RVA de origem e exige que Capstone
+decodifique os três bytes inteiros, sem cortar uma instrução. Os bytes originais
+são guardados para restauração condicional.
+
+O scanner somente leitura agora inclui `+0x1B2500`, produz janela de bytes e
+disassembly mesmo quando o destino é uma função leaf sem entrada .pdata.
+Também examina os três pontos x64 adicionais de timeout/Steam lobby, sem
+escrevê-los.
+
+Fontes:
+- https://github.com/iw4x/iw4x-client/blob/main/src/Components/Modules/Network.cpp
+- https://github.com/iw4x/iw4x-client/blob/main/src/Components/Modules/Party.cpp
+- https://github.com/Scoudcorp/Ultimate
