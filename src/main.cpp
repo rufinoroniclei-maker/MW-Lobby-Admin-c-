@@ -4306,24 +4306,27 @@ bool applyMw2SteamNatMigrationPattern(
         [&](const X64RuntimeFunctionRange& range) {
             return range.beginVa <= natPunchAddress && natPunchAddress < range.endVa;
         });
-    const bool hasNatPunchPdata = natPunchPdataIt != runtimeRanges.end();
-    if (hasNatPunchPdata) {
-        QString natPunchRangeError;
-        if (!findUniqueRuntimeRangeForPatch(
-                pid, module, runtimeRanges, natPunchAddress, natPunchSite.length,
-                &natPunchFunction, &natPunchFunctionCode, &natPunchRangeError)) {
-            CloseHandle(process);
-            if (error) *error = QStringLiteral(
-                "NET_IsNatPunchReady tem entrada .pdata, mas a faixa/UNWIND_INFO falhou: %1")
-                .arg(natPunchRangeError);
-            return false;
-        }
-        if (natPunchFunction.beginVa != natPunchAddress) {
-            CloseHandle(process);
-            if (error) *error = QStringLiteral(
-                "NET_IsNatPunchReady nao coincide com o inicio de sua funcao .pdata.");
-            return false;
-        }
+    if (natPunchPdataIt == runtimeRanges.end()) {
+        CloseHandle(process);
+        if (error) *error = QStringLiteral(
+            "NET_IsNatPunchReady deveria possuir a entrada .pdata confirmada no relatorio; patch recusado.");
+        return false;
+    }
+    QString natPunchRangeError;
+    if (!findUniqueRuntimeRangeForPatch(
+            pid, module, runtimeRanges, natPunchAddress, natPunchSite.length,
+            &natPunchFunction, &natPunchFunctionCode, &natPunchRangeError)) {
+        CloseHandle(process);
+        if (error) *error = QStringLiteral(
+            "NET_IsNatPunchReady tem entrada .pdata, mas a faixa/UNWIND_INFO falhou: %1")
+            .arg(natPunchRangeError);
+        return false;
+    }
+    if (natPunchFunction.beginVa != natPunchAddress) {
+        CloseHandle(process);
+        if (error) *error = QStringLiteral(
+            "NET_IsNatPunchReady nao coincide com o inicio de sua funcao .pdata.");
+        return false;
     }
 
     QByteArray natPunchCurrent;
@@ -4334,33 +4337,29 @@ bool applyMw2SteamNatMigrationPattern(
     }
     const QByteArray natPunchDesired(
         reinterpret_cast<const char*>(natPunchSite.replacement), natPunchSite.length);
+    const QByteArray natPunchExpectedOriginal(
+        reinterpret_cast<const char*>(natPunchSite.original), natPunchSite.length);
     if (natPunchCurrent == natPunchDesired) {
         ++alreadyApplied;
     } else {
-        QByteArray leafCode;
-        uintptr_t codeBase = natPunchAddress;
-        if (hasNatPunchPdata) {
-            leafCode = natPunchFunctionCode;
-            codeBase = natPunchFunction.beginVa;
-        } else {
-            // Windows x64 leaf functions need not have RUNTIME_FUNCTION entries.
-            // In that case, read a small executable window at the IW4x source RVA.
-            if (!readRemoteBytes(process, natPunchAddress, 32, &leafCode)) {
-                CloseHandle(process);
-                if (error) *error = QStringLiteral(
-                    "NET_IsNatPunchReady nao tem .pdata e a janela leaf nao pode ser lida.");
-                return false;
-            }
-        }
-        if (!x64HasCompleteInstructionSpanAt(
-                leafCode, codeBase, natPunchAddress, natPunchSite.length)) {
+        if (natPunchCurrent != natPunchExpectedOriginal) {
             CloseHandle(process);
             if (error) *error = QStringLiteral(
-                "NET_IsNatPunchReady nao passa a validacao Capstone de fronteiras para os 3 bytes do stub; nenhuma escrita foi feita.");
+                "NET_IsNatPunchReady nao corresponde aos 6 bytes originais confirmados "
+                "(40 53 48 83 EC 70); nenhuma escrita foi feita.");
+            return false;
+        }
+        if (!x64HasCompleteInstructionSpanAt(
+                natPunchFunctionCode, natPunchFunction.beginVa,
+                natPunchAddress, natPunchSite.length)) {
+            CloseHandle(process);
+            if (error) *error = QStringLiteral(
+                "NET_IsNatPunchReady nao passa a validacao Capstone das duas instrucoes "
+                "originais completas (6 bytes); nenhuma escrita foi feita.");
             return false;
         }
         pending.push_back({natPunchAddress, natPunchCurrent, natPunchDesired,
-                           QStringLiteral("NET_IsNatPunchReady -> mov al,1; ret")});
+                           QStringLiteral("NET_IsNatPunchReady -> mov al,1; ret + 3 NOPs")});
     }
 
     for (std::size_t i = 0; i < mw2steamprofile::kMigrationPatchCount; ++i) {
@@ -4650,11 +4649,21 @@ bool runMw2SteamNatMigrationProfileSelfTests(QString* failure) {
         return fail(QStringLiteral("guardas de pre-imagem dos tres patches inconsistentes"));
     }
     if (mw2steamprofile::kNatPunchReadyPatch.preferredVa != 0x1401B2500 ||
-        mw2steamprofile::kNatPunchReadyPatch.length != 3 ||
+        mw2steamprofile::kNatPunchReadyPatch.length != 6 ||
+        mw2steamprofile::kNatPunchReadyPatch.original[0] != 0x40 ||
+        mw2steamprofile::kNatPunchReadyPatch.original[1] != 0x53 ||
+        mw2steamprofile::kNatPunchReadyPatch.original[2] != 0x48 ||
+        mw2steamprofile::kNatPunchReadyPatch.original[3] != 0x83 ||
+        mw2steamprofile::kNatPunchReadyPatch.original[4] != 0xEC ||
+        mw2steamprofile::kNatPunchReadyPatch.original[5] != 0x70 ||
         mw2steamprofile::kNatPunchReadyPatch.replacement[0] != 0xB0 ||
         mw2steamprofile::kNatPunchReadyPatch.replacement[1] != 0x01 ||
-        mw2steamprofile::kNatPunchReadyPatch.replacement[2] != 0xC3) {
-        return fail(QStringLiteral("NET_IsNatPunchReady nao corresponde ao stub x64 MOV AL,1; RET"));
+        mw2steamprofile::kNatPunchReadyPatch.replacement[2] != 0xC3 ||
+        mw2steamprofile::kNatPunchReadyPatch.replacement[3] != 0x90 ||
+        mw2steamprofile::kNatPunchReadyPatch.replacement[4] != 0x90 ||
+        mw2steamprofile::kNatPunchReadyPatch.replacement[5] != 0x90) {
+        return fail(QStringLiteral(
+            "NET_IsNatPunchReady original/stub de retorno e padding de 6 bytes inconsistentes"));
     }
     constexpr std::uintptr_t aslrBase = 0x00007FF6A8680000ULL;
     if (!isExpectedMw2SteamImageBase(mw2steamprofile::kPreferredImageBase, aslrBase) ||
@@ -5394,7 +5403,7 @@ public:
             "PRIORIDADE 1 — NET_IsNatPunchReady: retornar true"));
         natPunchButton->setEnabled(false);
         natPunchButton->setToolTip(QStringLiteral(
-            "Reproduz IW4x x64 Network.cpp: RVA +0x1B2500 recebe B0 01 C3 (mov al,1; ret). "
+            "Reproduz IW4x x64 Network.cpp: RVA +0x1B2500 recebe B0 01 C3 90 90 90: retorno true seguido de 3 NOPs, cobrindo as duas instrucoes originais (6 bytes). "
             "O botão principal aplica o stub junto com NAT aberto e bloqueio de migração, após validar o processo."));
         natPunchRow->addWidget(natPunchButton);
         auto* natPunchStatus = new QLabel(QStringLiteral(
@@ -5430,7 +5439,7 @@ public:
         iw4xRow->addWidget(steamNatMigrationStatus_, 1);
         iw4xLayout->addLayout(iw4xRow);
         auto* iw4xNote = new QLabel(QStringLiteral(
-            "Perfil x64 derivado do IW4x funcional: NET_IsNatPunchReady em +0x1B2500 recebe B0 01 C3; "
+            "Perfil x64 derivado do IW4x funcional: NET_IsNatPunchReady em +0x1B2500 recebe B0 01 C3 + 3 NOPs (6 bytes alinhados); "
             "NAT global=1; três pontos de migração do Party.cpp. O relatório Steam confirma o pré-byte 0xCD "
             "em +0x10EC66 dentro do Jcc em +0x10EC64. A aplicação exige SHA-256 exato, PE/ASLR, página "
             "executável, fronteiras Capstone e pré-imagem das instruções conhecidas. Isso libera a verificação "
