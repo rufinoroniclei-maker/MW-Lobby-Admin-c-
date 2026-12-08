@@ -155,17 +155,69 @@ struct PartyHostControlSnapshot {
     std::int32_t partyCreationTime = 0;
 };
 
+struct PartySearchCandidateSnapshot {
+    bool known = false;
+    bool active = false;
+    std::string_view endpoint{};
+    std::uint16_t port = 0;
+    std::int32_t occupiedPublicSlots = 0;
+    std::int32_t occupiedPrivateSlots = 0;
+    std::int32_t publicSlots = 0;
+    std::int32_t privateSlots = 0;
+    std::int32_t pingBias = 0;
+    std::int32_t ping = -1;
+    std::int32_t upload = 0;
+    std::int32_t desirability = 0;
+};
+
+struct PartySearchListSnapshot {
+    bool known = false;
+    std::int32_t candidateCount = 0;
+    PartySearchCandidateSnapshot candidates[kMaxPartyMembers]{};
+};
+
+struct SessionClientSnapshot {
+    bool known = false;
+    bool registered = false;
+    bool voiceRegistered = false;
+    std::uint64_t xuid = 0;
+    std::int32_t natType = -1;
+    std::string_view endpoint{};
+    std::uint16_t port = 0;
+    std::int32_t voiceConnectivityBits = 0;
+    std::int32_t lastConnectivityTestTime = 0;
+    bool muted = false;
+    bool privateSlot = false;
+};
+
 struct PartyMemberConnectivitySnapshot {
     bool known = false;
     std::int32_t slot = -1;
     std::string_view nickname{};
+    std::string_view clanAbbreviation{};
     std::int32_t qport = 0;
+    bool headsetPresent = false;
     bool challengePresent = false;
     std::int32_t lastPacketTime = 0;
     std::int32_t lastHeartbeatTime = 0;
     std::int32_t lastPartyStateAck = 0;
-    std::int32_t natType = -1;
+    std::int32_t availableMapPackFlags = 0;
+    std::int32_t ackedMembers = 0;
+    std::int32_t subpartyIndex = -1;
+    std::int32_t trueSkill = 0;
+    std::int32_t rank = 0;
+    std::int32_t prestige = 0;
+    std::int32_t team = 0;
+    std::uint16_t score = 0;
+    std::int32_t deaths = 0;
+    bool vetoedMap = false;
+    std::uint32_t playerCardIcon = 0;
+    std::uint32_t playerCardTitle = 0;
+    std::uint32_t playerCardNameplate = 0;
     std::int32_t voiceConnectivityBits = 0;
+    bool invited = false;
+    std::int32_t natType = -1;
+    std::uint64_t opaquePlayerField = 0; // Source names this 'player'; not proven to be XUID.
     bool heardFromForMigration = false;
     std::int32_t migrationPingTime = 0;
     std::int32_t migrationPing = -1;
