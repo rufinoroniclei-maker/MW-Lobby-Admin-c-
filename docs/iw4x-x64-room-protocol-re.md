@@ -35,7 +35,14 @@ Fluxo UDP dominante:
 | Cliente Steam → peer | 192.168.0.207:28960 | 103.137.15.3:30014 | 1.427 | 77.424 |
 | Peer → cliente Steam | 103.137.15.3:30014 | 192.168.0.207:28960 | 505 | 209.950 |
 
-O fluxo dominante é tráfego binário contínuo de jogo. Os primeiros bytes do payload mudam sequencialmente entre datagramas (ex.: cliente 6c 03 00 00, 6d 03 00 00; peer 0a 01 00 00, 0b 01 00 00). Isso é compatível com tráfego de canal de jogo sequenciado, mas a captura isolada não basta para atribuir semântica completa aos campos restantes.
+O fluxo dominante é tráfego binário contínuo de jogo. A análise individual dos datagramas encontrou:
+- Cliente → peer: os primeiros quatro bytes, interpretados como inteiro little-endian, percorrem 876 até 2.302 em 1.427 pacotes, com incremento de exatamente +1 em todos os pares consecutivos.
+- Peer → cliente: os primeiros quatro bytes percorrem 266 até 770 em 505 pacotes, também com incremento de exatamente +1 em todos os pares consecutivos.
+- Cliente → peer: os bytes 4 e 5, interpretados como little-endian, mantêm o valor 10.013 em todos os 1.427 pacotes.
+
+Esse padrão é fortemente compatível com um cabeçalho de canal de jogo do tipo Netchan: número de sequência de 32 bits e, no sentido cliente→servidor, um campo adicional constante que é candidato a qport. A fonte IW4x declara netchan_t com outgoingSequence, incomingSequence, remoteAddress e qport (tamanho x64 0x638). A associação dos primeiros quatro bytes à sequência é corroborada pelo incremento perfeito em ambas as direções; o valor 10.013 no deslocamento +4 é candidato a qport, mas ainda deve ser confirmado com a implementação/disassembly do caminho de leitura Netchan antes de tratá-lo como campo definitivamente decodificado.
+
+Os tamanhos de payload do cliente para o peer concentram-se em 43–46 bytes; no sentido inverso, os datagramas são bem maiores (o primeiro tem 625 bytes). Isso é compatível com fluxo de entrada/estado e confirma que o tráfego binário dominante não é uma sequência de respostas OOB getinfo/getstatus.
 
 Não foi encontrado o marcador literal FF FF FF FF 30 "partystate" 00 nesse fluxo. O relatório da ferramenta também não observou roster partystate.
 
