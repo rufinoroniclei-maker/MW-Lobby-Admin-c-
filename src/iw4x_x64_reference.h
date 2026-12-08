@@ -1,11 +1,11 @@
 #pragma once
 
-// Semantic transcription of the public IW4x x64 party/session source.
-// These are NOT packed memory overlays and must never be used as Steam
-// iw4mp.exe offsets. The application consumes these types only to interpret
-// observed OOB fields and document the reference behavior.
+// Semantic/protocol transcription of the public IW4x x64 source.
+// This header is deliberately independent of Qt and of any game memory
+// layout. Never use these declarations as overlays or Steam iw4mp.exe offsets.
 
 #include <charconv>
+#include <cstddef>
 #include <cstdint>
 #include <string_view>
 #include <system_error>
@@ -41,7 +41,7 @@ constexpr MatchTypeInfo matchTypeInfo(MatchType type) noexcept {
                 "Connection refused: no active match", false};
     case MatchType::PublicParty:
         return {type, "Public party/lobby", JoinFlow::SteamJoinLobby,
-                "Steam_JoinLobby", true};
+                "getplaylist -> Steam_JoinLobby", true};
     case MatchType::DedicatedMatch:
         return {type, "Dedicated match", JoinFlow::ConnectFromParty,
                 "CL_ConnectFromParty", true};
@@ -72,9 +72,6 @@ inline bool parseMatchType(std::string_view text, MatchType* output) noexcept {
     return true;
 }
 
-// party_host in IW4x is a read-only marker, not the election command.
-// The reference restores it because x64 compiles the original DVAR and its
-// setters out. The marker transitions are inferred from explicit hook sites.
 enum class PartyHostMarkerTransition : std::uint8_t {
     PartyHostStartParty,
     HostMigration,
@@ -85,9 +82,6 @@ constexpr bool partyHostMarkerValue(PartyHostMarkerTransition transition) noexce
     return transition != PartyHostMarkerTransition::PartyStopParty;
 }
 
-// Fields in NomineeInfo in the IW4x x64 source. The source defines the data
-// available to the native migration code, but does not publish its complete
-// comparison/scoring algorithm.
 struct NomineeMetrics {
     std::int32_t upload;
     std::int32_t nat;
@@ -97,8 +91,6 @@ struct NomineeMetrics {
     std::int32_t averagePing;
 };
 
-// These names deliberately remain separate: PartyData has currentHost and
-// potentialHost, while MigrateData has bestHost.nominee. They are not aliases.
 struct HostRoleSnapshot {
     bool partyHostMarkerKnown = false;
     bool partyHostMarker = false;
@@ -118,9 +110,6 @@ enum class NatSignal : std::uint8_t {
     Ready
 };
 
-// NAT punch readiness, NAT classification, LSP connection, peer connectivity
-// and host eligibility are independent signals. This model makes it harder
-// for the application to accidentally collapse them into one "open NAT" flag.
 struct NatConnectivitySnapshot {
     NatSignal natPunchReady = NatSignal::Unknown;
     std::int32_t natType = -1;
@@ -129,6 +118,138 @@ struct NatConnectivitySnapshot {
     bool peerConnectivityKnown = false;
     std::int32_t peerConnectivity = -1;
 };
+
+// src/Proto/party.proto (IW4x source):
+// message Playlist { uint32 hash = 1; bytes buffer = 2; }
+// The hash is JenkinsOneAtATime over the compressed buffer bytes.
+struct PlaylistEnvelope {
+    std::uint32_t hash = 0;
+    std::string_view compressedBuffer{};
+    bool hasHash = false;
+    bool hasBuffer = false;
+};
+
+inline bool readProtoVarint(std::string_view input, std::size_t* offset,
+                            std::uint64_t* value) noexcept {
+    if (!offset || !value)
+        return false;
+
+    std::uint64_t result = 0;
+    for (unsigned int index = 0; index < 10; ++index) {
+        if (*offset >= input.size())
+            return false;
+
+        const auto byte = static_cast<std::uint8_t>(input[(*offset)++]);
+        if (index == 9 && (byte & 0xFEu) != 0)
+            return false;
+
+        result |= static_cast<std::uint64_t>(byte & 0x7Fu) << (index * 7u);
+        if ((byte & 0x80u) == 0) {
+            *value = result;
+            return true;
+        }
+    }
+    return false;
+}
+
+inline bool skipProtoField(std::string_view input, std::size_t* offset,
+                           std::uint8_t wireType) noexcept {
+    if (!offset)
+        return false;
+
+    std::uint64_t length = 0;
+    switch (wireType) {
+    case 0: // varint
+        return readProtoVarint(input, offset, &length);
+    case 1: // fixed64
+        if (input.size() - *offset < 8)
+            return false;
+        *offset += 8;
+        return true;
+    case 2: // length-delimited
+        if (!readProtoVarint(input, offset, &length) ||
+            length > input.size() - *offset)
+            return false;
+        *offset += static_cast<std::size_t>(length);
+        return true;
+    case 5: // fixed32
+        if (input.size() - *offset < 4)
+            return false;
+        *offset += 4;
+        return true;
+    default: // groups and reserved wire types are not accepted here
+        return false;
+    }
+}
+
+inline bool parsePlaylistEnvelope(std::string_view input,
+                                  PlaylistEnvelope* output) noexcept {
+    if (!output)
+        return false;
+
+    PlaylistEnvelope parsed{};
+    std::size_t offset = 0;
+    while (offset < input.size()) {
+        std::uint64_t tag = 0;
+        if (!readProtoVarint(input, &offset, &tag) || tag == 0)
+            return false;
+
+        const auto fieldNumber = static_cast<std::uint32_t>(tag >> 3u);
+        const auto wireType = static_cast<std::uint8_t>(tag & 7u);
+        if (fieldNumber == 0)
+            return false;
+
+        if (fieldNumber == 1) {
+            if (wireType != 0)
+                return false;
+            std::uint64_t value = 0;
+            if (!readProtoVarint(input, &offset, &value) ||
+                value > 0xFFFFFFFFull)
+                return false;
+            parsed.hash = static_cast<std::uint32_t>(value);
+            parsed.hasHash = true;
+        } else if (fieldNumber == 2) {
+            if (wireType != 2)
+                return false;
+            std::uint64_t length = 0;
+            if (!readProtoVarint(input, &offset, &length) ||
+                length > input.size() - offset)
+                return false;
+            parsed.compressedBuffer = input.substr(
+                offset, static_cast<std::size_t>(length));
+            parsed.hasBuffer = true;
+            offset += static_cast<std::size_t>(length);
+        } else if (!skipProtoField(input, &offset, wireType)) {
+            return false;
+        }
+    }
+
+    if (!parsed.hasHash || !parsed.hasBuffer)
+        return false;
+
+    *output = parsed;
+    return true;
+}
+
+// Matches the IW4x JenkinsOneAtATime::Compute(std::string) implementation
+// compiled with MSVC's default signed-char behavior. The playlist buffer is
+// binary/compressed, so bytes >= 0x80 must retain the same sign extension.
+inline std::uint32_t jenkinsOneAtATime(std::string_view data) noexcept {
+    std::uint32_t hash = 0;
+    for (const char character : data) {
+        const auto signedByte = static_cast<std::int8_t>(
+            static_cast<unsigned char>(character));
+        hash += static_cast<std::uint32_t>(
+            static_cast<std::int32_t>(signedByte));
+        hash += (hash << 10u);
+        hash ^= (hash >> 6u);
+    }
+
+    hash += (hash << 3u);
+    hash ^= (hash >> 11u);
+    hash += (hash << 15u);
+    return hash;
+}
 
 constexpr bool isPartyJoinFlow(MatchType type) noexcept {
     return type == MatchType::PublicParty || type == MatchType::PrivateParty;
