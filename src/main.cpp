@@ -44,6 +44,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QCryptographicHash>
+#include <QInputDialog>
 #include <QVector>
 #include <QClipboard>
 #include "x64_disassembler.h"
@@ -80,6 +81,69 @@ struct EndpointStats {
     quint64 bytesSent = 0;
     quint64 bytesReceived = 0;
 };
+
+struct Iw4xStatusPlayer {
+    int score = 0;
+    int ping = 0;
+    QString name;
+};
+
+bool parseIw4xOobDatagram(const QByteArray& packet,
+                          QString* command, QByteArray* data) {
+    static const QByteArray marker = QByteArray::fromHex("ffffffff");
+    if (!command || !data || packet.size() < 5 || !packet.startsWith(marker))
+        return false;
+    const qsizetype lineEnd = packet.indexOf('\n', 4);
+    if (lineEnd < 0)
+        return false;
+    *command = QString::fromLatin1(packet.mid(4, lineEnd - 4)).trimmed().toLower();
+    *data = packet.mid(lineEnd + 1);
+    return !command->isEmpty();
+}
+
+QMap<QString, QString> parseIw4xInfoString(const QByteArray& raw) {
+    QByteArray firstLine = raw;
+    const qsizetype lineEnd = firstLine.indexOf('\n');
+    if (lineEnd >= 0)
+        firstLine.truncate(lineEnd);
+    QString text = QString::fromUtf8(firstLine);
+    if (text.startsWith(QLatin1Char('\\')))
+        text.remove(0, 1);
+    const QStringList parts = text.split(QLatin1Char('\\'), Qt::KeepEmptyParts);
+    QMap<QString, QString> result;
+    for (qsizetype i = 0; i + 1 < parts.size(); i += 2) {
+        const QString key = parts.at(i).trimmed();
+        if (!key.isEmpty())
+            result.insert(key, parts.at(i + 1));
+    }
+    return result;
+}
+
+QList<Iw4xStatusPlayer> parseIw4xStatusPlayers(const QByteArray& raw) {
+    const qsizetype firstLineEnd = raw.indexOf('\n');
+    if (firstLineEnd < 0)
+        return {};
+    const QString roster = QString::fromUtf8(raw.mid(firstLineEnd + 1));
+    const QRegularExpression rowPattern(
+        QStringLiteral("^\\s*(-?\\d+)\\s+(-?\\d+)\\s+\"(.*)\"\\s*$"));
+    QList<Iw4xStatusPlayer> players;
+    const QStringList lines = roster.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    for (const QString& line : lines) {
+        const auto match = rowPattern.match(line);
+        if (!match.hasMatch())
+            continue;
+        bool scoreOk = false, pingOk = false;
+        const int score = match.captured(1).toInt(&scoreOk);
+        const int ping = match.captured(2).toInt(&pingOk);
+        const QString name = match.captured(3).trimmed();
+        if (!scoreOk || !pingOk || name.isEmpty())
+            continue;
+        players.append({score, ping, name});
+        if (players.size() >= 64)
+            break;
+    }
+    return players;
+}
 
 bool ensureNpcapRuntime() {
     HMODULE wpcap = LoadLibraryW(L"wpcap.dll");
@@ -5340,6 +5404,9 @@ public:
         unblockButton_ = new QPushButton(QStringLiteral("Desbloquear IP"));
         exportButton_ = new QPushButton(QStringLiteral("Exportar CSV"));
         roomDiagnosticButton_ = new QPushButton(QStringLiteral("Diagnosticar sala IW4x + Steam"));
+        iw4xStatusButton_ = new QPushButton(QStringLiteral("Consultar host IW4x / jogadores"));
+        iw4xStatusButton_->setToolTip(QStringLiteral(
+            "Envia consultas UDP OOB getinfo/getstatus ao endpoint selecionado. Le somente hostname, metadados publicos e nomes do roster; nao altera o jogo."));
         roomDiagnosticButton_->setToolTip(QStringLiteral(
             "Inicia uma captura UDP ampla, sem restringir portas a 28960/3000/3001. Ao finalizar, salva o PCAP e um relatorio de endpoints observados."));
         copyPartyDiagnosticButton_ = new QPushButton(QStringLiteral("Copiar diagnostico dos jogadores"), root);
@@ -5348,6 +5415,7 @@ public:
         controls->addWidget(startButton_);
         controls->addWidget(stopButton_);
         controls->addWidget(roomDiagnosticButton_);
+        controls->addWidget(iw4xStatusButton_);
         controls->addWidget(memNickButton_);
         controls->addWidget(blockButton_);
         controls->addWidget(unblockButton_);
@@ -5523,6 +5591,8 @@ public:
         });
         connect(roomDiagnosticButton_, &QPushButton::clicked, this,
                 [this] { startRoomDiagnostic(); });
+        connect(iw4xStatusButton_, &QPushButton::clicked, this,
+                [this] { queryIw4xHostStatus(); });
         connect(autoCaptureCheck_, &QCheckBox::toggled, this, [this](bool enabled) {
             manualCaptureStopSuppressed_ = false;
             autoCaptureAttemptedPid_ = 0;
@@ -5606,7 +5676,7 @@ private:
     QTimer* gameMonitorTimer_{};
     QComboBox* adapters_{};
     QPushButton *refreshButton_{}, *startButton_{}, *stopButton_{}, *memNickButton_{};
-    QPushButton *blockButton_{}, *unblockButton_{}, *exportButton_{}, *roomDiagnosticButton_{};
+    QPushButton *blockButton_{}, *unblockButton_{}, *exportButton_{}, *roomDiagnosticButton_{}, *iw4xStatusButton_{};
     QPushButton *copyPartyDiagnosticButton_{};
     QPushButton *forceHostButton_{}, *scanButton_{}, *forceHostXrefButton_{};
     QPushButton* steamNatMigrationButton_{};
@@ -5905,6 +5975,235 @@ private:
         report << QStringLiteral("- O roster e o host so sao marcados quando os dados do protocolo fornecem evidencia suficiente.");
         report << QStringLiteral("- O PCAP salvo contem os pacotes capturados na interface selecionada e pode ser aberto no Wireshark.");
         return report.join(QLatin1Char('\\n'));
+    }
+
+    QString bestObservedIw4xEndpoint() const {
+        QString bestEndpoint;
+        quint64 bestScore = 0;
+        for (auto it = stats_.constBegin(); it != stats_.constEnd(); ++it) {
+            const EndpointStats& value = it.value();
+            if (value.packetsSent < 20 || value.packetsReceived < 20 ||
+                value.bytesReceived < 8192)
+                continue;
+            const quint64 score = value.bytesReceived * 2 + value.bytesSent;
+            if (score > bestScore) {
+                bestScore = score;
+                bestEndpoint = it.key();
+            }
+        }
+        return bestEndpoint;
+    }
+
+    void queryIw4xHostStatus() {
+        bool accepted = false;
+        const QString suggestedEndpoint = bestObservedIw4xEndpoint();
+        const QString endpointText = QInputDialog::getText(
+            this, QStringLiteral("Consultar host IW4x"),
+            QStringLiteral("Endpoint remoto IPv4:porta (a porta e variavel):"),
+            QLineEdit::Normal, suggestedEndpoint, &accepted).trimmed();
+        if (!accepted || endpointText.isEmpty())
+            return;
+
+        const qsizetype separator = endpointText.lastIndexOf(QLatin1Char(':'));
+        if (separator <= 0 || separator == endpointText.size() - 1) {
+            QMessageBox::warning(this, QStringLiteral("Endpoint invalido"),
+                QStringLiteral("Informe o endpoint no formato IP:PORTA, por exemplo 103.137.15.3:30014."));
+            return;
+        }
+
+        const QString ipText = endpointText.left(separator).trimmed();
+        bool portOk = false;
+        const uint portValue = endpointText.mid(separator + 1).toUInt(&portOk);
+        in_addr parsedAddress{};
+        const QByteArray ipBytes = ipText.toLatin1();
+        if (!portOk || portValue == 0 || portValue > 65535 ||
+            inet_pton(AF_INET, ipBytes.constData(), &parsedAddress) != 1) {
+            QMessageBox::warning(this, QStringLiteral("Endpoint invalido"),
+                QStringLiteral("O IP deve ser IPv4 valido e a porta deve estar entre 1 e 65535."));
+            return;
+        }
+
+        iw4xStatusButton_->setEnabled(false);
+        status_->setText(QStringLiteral("Consultando getinfo/getstatus em %1...").arg(endpointText));
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+
+        QStringList report;
+        report << QStringLiteral("MW2 / IW4x x64 - CONSULTA OOB getinfo + getstatus");
+        report << QStringLiteral("Modo: consulta de metadados publicos; nenhuma memoria do jogo foi lida ou alterada.");
+        report << QStringLiteral("Destino consultado: %1").arg(endpointText);
+        report << QStringLiteral("Porta remota tratada como variavel; nao foi assumida a porta 28960.");
+
+        WSADATA wsaData{};
+        const int startupResult = WSAStartup(MAKEWORD(2, 2), &wsaData);
+        if (startupResult != 0) {
+            report << QStringLiteral("ERRO: WSAStartup falhou (%1).").arg(startupResult);
+        } else {
+            SOCKET querySocket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+            if (querySocket == INVALID_SOCKET) {
+                report << QStringLiteral("ERRO: socket UDP falhou (Winsock %1).").arg(WSAGetLastError());
+            } else {
+                sockaddr_in target{};
+                target.sin_family = AF_INET;
+                target.sin_port = htons(static_cast<u_short>(portValue));
+                target.sin_addr = parsedAddress;
+
+                const QByteArray challenge = QCryptographicHash::hash(
+                    QByteArray::number(QDateTime::currentMSecsSinceEpoch()) +
+                        QByteArray::number(GetCurrentProcessId()),
+                    QCryptographicHash::Sha256).toHex().left(12);
+                const QByteArray prefix = QByteArray::fromHex("ffffffff");
+                const QByteArray getInfo = prefix + QByteArray("getinfo\n") + challenge;
+                const QByteArray getStatus = prefix + QByteArray("getstatus\n") + challenge;
+                const int sentInfo = sendto(querySocket, getInfo.constData(),
+                    static_cast<int>(getInfo.size()), 0,
+                    reinterpret_cast<const sockaddr*>(&target), sizeof(target));
+                const int sentStatus = sendto(querySocket, getStatus.constData(),
+                    static_cast<int>(getStatus.size()), 0,
+                    reinterpret_cast<const sockaddr*>(&target), sizeof(target));
+
+                report << QStringLiteral("getinfo enviado: %1")
+                    .arg(sentInfo == getInfo.size() ? QStringLiteral("sim") : QStringLiteral("nao"));
+                report << QStringLiteral("getstatus enviado: %1")
+                    .arg(sentStatus == getStatus.size() ? QStringLiteral("sim") : QStringLiteral("nao"));
+
+                bool gotInfo = false;
+                bool gotStatus = false;
+                QMap<QString, QString> infoFields;
+                QMap<QString, QString> statusFields;
+                QList<Iw4xStatusPlayer> players;
+                QStringList rawResponses;
+                QElapsedTimer waitTimer;
+                waitTimer.start();
+
+                while (waitTimer.elapsed() < 3000 && (!gotInfo || !gotStatus)) {
+                    fd_set readSet;
+                    FD_ZERO(&readSet);
+                    FD_SET(querySocket, &readSet);
+                    timeval timeout{};
+                    timeout.tv_sec = 0;
+                    timeout.tv_usec = 200000;
+                    const int ready = select(0, &readSet, nullptr, nullptr, &timeout);
+                    if (ready == SOCKET_ERROR) {
+                        report << QStringLiteral("ERRO: select Winsock falhou (%1).").arg(WSAGetLastError());
+                        break;
+                    }
+                    if (ready == 0)
+                        continue;
+
+                    char buffer[65536]{};
+                    sockaddr_in sender{};
+                    int senderLength = sizeof(sender);
+                    const int received = recvfrom(querySocket, buffer, sizeof(buffer), 0,
+                        reinterpret_cast<sockaddr*>(&sender), &senderLength);
+                    if (received <= 0)
+                        continue;
+                    if (sender.sin_addr.s_addr != target.sin_addr.s_addr ||
+                        sender.sin_port != target.sin_port)
+                        continue;
+
+                    const QByteArray packet(buffer, received);
+                    QString command;
+                    QByteArray body;
+                    if (!parseIw4xOobDatagram(packet, &command, &body))
+                        continue;
+
+                    if (command == QLatin1String("infoResponse")) {
+                        const auto fields = parseIw4xInfoString(body);
+                        if (fields.value(QStringLiteral("challenge")).toLatin1() != challenge)
+                            continue;
+                        infoFields = fields;
+                        gotInfo = true;
+                        rawResponses << QStringLiteral("infoResponse:\n%1")
+                            .arg(QString::fromUtf8(body).trimmed());
+                    } else if (command == QLatin1String("statusResponse")) {
+                        const auto fields = parseIw4xInfoString(body);
+                        if (fields.value(QStringLiteral("challenge")).toLatin1() != challenge)
+                            continue;
+                        statusFields = fields;
+                        players = parseIw4xStatusPlayers(body);
+                        gotStatus = true;
+                        rawResponses << QStringLiteral("statusResponse:\n%1")
+                            .arg(QString::fromUtf8(body).trimmed());
+                    }
+                }
+
+                closesocket(querySocket);
+                report << QStringLiteral("Resposta getinfo: %1").arg(gotInfo ? QStringLiteral("recebida e challenge validado") : QStringLiteral("nao recebida"));
+                report << QStringLiteral("Resposta getstatus: %1").arg(gotStatus ? QStringLiteral("recebida e challenge validado") : QStringLiteral("nao recebida"));
+
+                auto field = [](const QMap<QString, QString>& values,
+                                const QString& key, const QString& fallbackKey = QString()) {
+                    const QString primary = values.value(key);
+                    return !primary.isEmpty() ? primary : values.value(fallbackKey);
+                };
+                const QString hostname = field(infoFields, QStringLiteral("hostname"),
+                                                QStringLiteral("sv_hostname"));
+                if (!hostname.isEmpty())
+                    report << QStringLiteral("Hostname informado pelo IW4x: %1").arg(hostname);
+                const QString xuid = infoFields.value(QStringLiteral("xuid"));
+                if (!xuid.isEmpty())
+                    report << QStringLiteral("XUID/SteamID informado pelo getinfo: %1").arg(xuid);
+                const QString mapname = field(infoFields, QStringLiteral("mapname"),
+                                               QStringLiteral("ui_mapname"));
+                const QString gametype = field(infoFields, QStringLiteral("gametype"),
+                                                QStringLiteral("g_gametype"));
+                if (!mapname.isEmpty())
+                    report << QStringLiteral("Mapa: %1").arg(mapname);
+                if (!gametype.isEmpty())
+                    report << QStringLiteral("Modo de jogo: %1").arg(gametype);
+                for (const QString& key : {QStringLiteral("clients"), QStringLiteral("bots"),
+                                           QStringLiteral("sv_maxclients"), QStringLiteral("protocol"),
+                                           QStringLiteral("version"), QStringLiteral("matchtype"),
+                                           QStringLiteral("sv_running"), QStringLiteral("isPrivate")}) {
+                    const QString value = !infoFields.value(key).isEmpty()
+                        ? infoFields.value(key) : statusFields.value(key);
+                    if (!value.isEmpty())
+                        report << QStringLiteral("%1: %2").arg(key, value);
+                }
+
+                report << QStringLiteral("");
+                report << QStringLiteral("JOGADORES RETORNADOS POR getstatus: %1").arg(players.size());
+                for (qsizetype index = 0; index < players.size(); ++index) {
+                    const auto& player = players.at(index);
+                    report << QStringLiteral("[%1] %2 | score=%3 | ping=%4")
+                        .arg(index + 1).arg(player.name).arg(player.score).arg(player.ping);
+                }
+                if (players.isEmpty() && gotStatus)
+                    report << QStringLiteral("A resposta statusResponse chegou, mas nenhuma linha de jogador correspondeu ao formato score ping \"nome\".");
+
+                report << QStringLiteral("");
+                report << QStringLiteral("OBSERVACOES:");
+                report << QStringLiteral("- O codigo IW4x x64 implementa getstatus/statusResponse e monta o roster com PartyHost_GetMemberName quando esta em party host.");
+                report << QStringLiteral("- O codigo IW4x x64 implementa getinfo/infoResponse e inclui o XUID do processo host.");
+                report << QStringLiteral("- getstatus entrega nomes, score e ping; nao entrega SteamID individual nem IP individual por jogador.");
+                report << QStringLiteral("- O nickname do host pode ser conferido contra a lista retornada; esta resposta nao marca um campo HOST separado.");
+
+                if (!rawResponses.isEmpty()) {
+                    report << QStringLiteral("");
+                    report << QStringLiteral("RESPOSTAS OOB BRUTAS (UTF-8):");
+                    report << rawResponses;
+                }
+            }
+            WSACleanup();
+        }
+
+        QApplication::restoreOverrideCursor();
+        const QString output = report.join(QLatin1Char('\n'));
+        QApplication::clipboard()->setText(output);
+        const QString diagnosticsDirectory = QDir::current().filePath(QStringLiteral("diagnostics"));
+        QDir().mkpath(diagnosticsDirectory);
+        const QString reportPath = QDir(diagnosticsDirectory).filePath(
+            QStringLiteral("iw4x-status-%1.txt").arg(
+                QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"))));
+        QFile reportFile(reportPath);
+        if (reportFile.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            reportFile.write(output.toUtf8());
+            reportFile.close();
+        }
+        iw4xStatusButton_->setEnabled(true);
+        status_->setText(QStringLiteral("Consulta IW4x concluida. Relatorio copiado e salvo em diagnostics."));
+        QMessageBox::information(this, QStringLiteral("Resultado da consulta IW4x"),
+            output + QStringLiteral("\n\nRelatorio salvo em:\n%1").arg(reportPath));
     }
 
     void startRoomDiagnostic() {
