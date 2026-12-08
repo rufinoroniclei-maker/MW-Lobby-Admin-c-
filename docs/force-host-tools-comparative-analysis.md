@@ -155,7 +155,7 @@ A próxima investigação deve, para esse hash exato:
 **Estado de segurança:** Force Host automático continua bloqueado. Um preset documentado não é uma prova de compatibilidade nem de sucesso. Nenhuma gravação de memória foi executada nesta transcrição.
 
 
-## 4.1 Listas comunitárias de DVARs — contexto adicional, não prova de implementação
+## 7. Listas comunitárias de DVARs — contexto adicional, não prova de implementação
 
 Foram comparadas também listas públicas de comandos/DVARs do MW2:
 - https://github.com/Gerst20051/Game-Mods/blob/master/Modern%20Warfare%202/Commands.txt
@@ -176,3 +176,21 @@ As listas também enumeram parâmetros de migração como `partymigrate_broadcas
 O valor documentado para `party_connectTimeout` em uma lista é 1000, enquanto os toggles de Force Host observados gravam 1. Como as fontes não provam a unidade, o contexto de versão nem se a escala foi alterada, o projeto registra o número literal e não converte para segundos/milissegundos.
 
 **Uso no projeto:** o scanner de DVARs já acompanha `party_connectToOthers`, `badhost_endGameIfISuck`, `party_hostmigration`, os campos `party_search*`, `party_minplayers`, os parâmetros de migração e os nomes revelados pelo código Ultimate. A análise x64 deve priorizar referências dentro de funções consumidoras reais, não apenas referências da rotina de registro de DVARs.
+
+
+### 7.1 Subsistema `badhost_*` — qualidade/continuidade, não eleição inicial
+
+A lista pública de DVARs também registra:
+- `badhost_endGameIfISuck`;
+- `badhost_maxDoISuckFrames`;
+- `badhost_maxHappyPingTime`;
+- `badhost_minPercentClientsUnhappyToSuck`;
+- `badhost_minTotalClientsForHappyTest`.
+
+As descrições comunitárias associam esses valores a detectar quando o host está com desempenho ruim e a encerrar a partida quando muitos clientes sofrem lag. Um exemplo documenta `badhost_endGameIfISuck=1`, `badhost_maxDoISuckFrames=300`, `badhost_maxHappyPingTime=400`, `badhost_minPercentClientsUnhappyToSuck=0.51` e `badhost_minTotalClientsForHappyTest=3`.
+
+Isso fornece uma interpretação plausível para o grupo de variáveis internas `doWeSuckAsHost` e `badhost_*`: avaliação de qualidade/continuidade do host. **Não prova** que `doWeSuckAsHost` seja o mesmo estado interno que esses DVARs, nem que participe da escolha do primeiro host. O código Ultimate apenas mostra que o toggle força esse bool interno para `false`; a ligação exata deve ser estabelecida pelo call graph no executável x64.
+
+### 7.2 Por que desativar o bandwidth test pode importar
+
+A lista comunitária também documenta `bandwidthtest_enable`, duração, tamanho máximo de pacote, quota, rounds e timeout. Ultimate desativa `bandwidthtest_enable` no preset Force Host. Isso sugere que a ferramenta tenta evitar ou contornar a etapa de teste de capacidade que poderia alimentar a avaliação do host. Ainda assim, a fonte não revela o consumidor nem prova que esse teste seja usado para eleger o host inicial. O scanner do MW Lobby Admin agora agrupa e rastreia os DVARs `badhost_*` e `bandwidthtest_*` para identificar seus consumidores no alvo x64.
