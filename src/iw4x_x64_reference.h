@@ -194,10 +194,11 @@ inline bool parsePlaylistEnvelope(std::string_view input,
         if (!readProtoVarint(input, &offset, &tag) || tag == 0)
             return false;
 
-        const auto fieldNumber = static_cast<std::uint32_t>(tag >> 3u);
+        const std::uint64_t rawFieldNumber = tag >> 3u;
         const auto wireType = static_cast<std::uint8_t>(tag & 7u);
-        if (fieldNumber == 0)
+        if (rawFieldNumber == 0 || rawFieldNumber > 0x1FFFFFFFu)
             return false;
+        const auto fieldNumber = static_cast<std::uint32_t>(rawFieldNumber);
 
         if (fieldNumber == 1) {
             if (wireType != 0)
@@ -224,9 +225,9 @@ inline bool parsePlaylistEnvelope(std::string_view input,
         }
     }
 
-    if (!parsed.hasHash || !parsed.hasBuffer)
-        return false;
-
+    // Proto3 scalar/bytes fields are optional on the wire and default to
+    // zero/empty when omitted. Preserve presence bits for diagnostics, but
+    // accept a structurally valid message with either field omitted.
     *output = parsed;
     return true;
 }
