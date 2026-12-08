@@ -4048,7 +4048,11 @@ bool runResearchGuardSelfTests(QString* failure) {
         return fail(QStringLiteral("statusResponse parser must separate InfoString metadata from score/ping/nickname rows"));
     }
 
-    const std::string compressedPlaylistSample("zlib\\x00\\x80\\xFF", 9);
+    const char playlistSampleBytes[] = {
+        'z', 'l', 'i', 'b', '\\0', static_cast<char>(0x80), static_cast<char>(0xFF)
+    };
+    const std::string compressedPlaylistSample(
+        playlistSampleBytes, sizeof(playlistSampleBytes));
     const std::uint32_t playlistHash =
         iw4x_reference::jenkinsOneAtATime(compressedPlaylistSample);
     auto appendProtoVarint = [](std::string& output, std::uint64_t value) {
@@ -4072,6 +4076,17 @@ bool runResearchGuardSelfTests(QString* failure) {
         iw4x_reference::jenkinsOneAtATime(playlistEnvelope.compressedBuffer) != playlistHash) {
         return fail(QStringLiteral("IW4x playlist protobuf/Jenkins hash regression"));
     }
+    std::string mismatchedPlaylistProto;
+    mismatchedPlaylistProto.push_back(char(0x08));
+    appendProtoVarint(mismatchedPlaylistProto, playlistHash ^ 1u);
+    mismatchedPlaylistProto.push_back(char(0x12));
+    appendProtoVarint(mismatchedPlaylistProto, compressedPlaylistSample.size());
+    mismatchedPlaylistProto.append(compressedPlaylistSample);
+    if (!iw4x_reference::parsePlaylistEnvelope(mismatchedPlaylistProto, &playlistEnvelope) ||
+        iw4x_reference::jenkinsOneAtATime(playlistEnvelope.compressedBuffer) ==
+            playlistEnvelope.hash) {
+        return fail(QStringLiteral("IW4x playlist hash mismatch regression"));
+    }
     std::string badPlaylistProto;
     badPlaylistProto.push_back(char(0x08));
     appendProtoVarint(badPlaylistProto, 0x100000000ull);
@@ -4081,7 +4096,11 @@ bool runResearchGuardSelfTests(QString* failure) {
     if (iw4x_reference::parsePlaylistEnvelope(badPlaylistProto, &playlistEnvelope)) {
         return fail(QStringLiteral("IW4x playlist parser accepted uint32 hash overflow"));
     }
-    const std::string truncatedPlaylistProto("\\x12\\x20abc", 5);
+    const char truncatedPlaylistBytes[] = {
+        char(0x12), char(0x20), 'a', 'b', 'c'
+    };
+    const std::string truncatedPlaylistProto(
+        truncatedPlaylistBytes, sizeof(truncatedPlaylistBytes));
     if (iw4x_reference::parsePlaylistEnvelope(truncatedPlaylistProto, &playlistEnvelope)) {
         return fail(QStringLiteral("IW4x playlist parser accepted a truncated buffer field"));
     }
@@ -5529,7 +5548,7 @@ public:
         stopButton_->setEnabled(false);
         roomDiagnosticButton_ = new QPushButton(QStringLiteral("Captura ampla / salvar PCAP"));
         roomDiagnosticButton_->setToolTip(QStringLiteral(
-            "Captura UDP IPv4 sem restringir a porta remota e salva o PCAP para análise."));
+            "Captura UDP IPv4 sem restringir a porta remota e salva o PCAP para análise. ATENÇÃO: o fluxo IW4x getplaylist transmite a senha da party como corpo OOB UDP; proteja o PCAP e não o compartilhe sem sanitizar."));
         iw4xStatusButton_ = new QPushButton(QStringLiteral("Consultar metadados OOB"));
         iw4xStatusButton_->setToolTip(QStringLiteral(
             "Consulta getinfo/getstatus em um endpoint informado ou observado. A porta remota é variável."));
@@ -5975,6 +5994,7 @@ private:
         report << QStringLiteral("- Maior volume de trafego nao prova, isoladamente, que um endpoint seja o host.");
         report << QStringLiteral("- O roster e o host so sao marcados quando os dados do protocolo fornecem evidencia suficiente.");
         report << QStringLiteral("- playlistResponse e analisado apenas como protobuf/hash: hash Jenkins e calculado sobre o buffer comprimido; o programa nao solicita playlist, nao valida senha e nao injeta a playlist no jogo.");
+        report << QStringLiteral("- CUIDADO COM PCAP: no fluxo IW4x, getplaylist carrega a senha no corpo OOB UDP; o PCAP bruto pode conter essa senha. Restrinja o acesso ao arquivo e sanitize-o antes de compartilhar.");
         report << QStringLiteral("- A validacao do hash nao comprova que o payload descomprimido e uma playlist semantica valida; o IW4x executa adicionalmente zlib inflate e Playlist_ParsePlaylists.");
         report << QStringLiteral("- O PCAP salvo contem os pacotes capturados na interface selecionada e pode ser aberto no Wireshark.");
         return report.join(QLatin1Char('\\n'));
