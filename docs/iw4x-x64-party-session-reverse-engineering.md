@@ -431,7 +431,7 @@ A rotina +0x10FE70 chama, nessa ordem:
 
 O resultado do terceiro helper é comparado com PartyData.lobbySteamID. Isso demonstra que o valor de [global+0xD0] precisa coincidir com o Lobby ID do objeto para o fluxo seguir. É uma associação forte com a sessão/lobby ativo, mas o tipo e o nome do objeto global permanecem não estabelecidos.
 
-O helper +0x23CA40 também usa o mesmo global-base, mas o significado dos flags em +0xD0/+0xD4 e da chamada indireta ainda não está identificado. Não atribuir nomes fictícios a esses flags.
+No helper +0x23CA40, o fluxo observável é mais específico: carrega o ponteiro global em RBX; retorna falso se for nulo; chama +0x23AAB0 com RCX=&[RBX+0xD0]; retorna falso se AL for zero; lê o DWORD [RBX+0xD4]; exige que os bits mascarados por 0xF00000 sejam exatamente 0x800000; e exige que o bit 0x12 desse DWORD esteja ligado. Depois executa chamadas indiretas por slots de função e valida outros campos antes de retornar AL=1. Isso comprova um gate de estado/identidade da sessão, mas os nomes dos campos e das interfaces ainda não estão demonstrados. Não atribuir nomes fictícios a esses flags.
 
 ### 16.4 Ponteiro global antigo continua rejeitado
 
@@ -555,15 +555,19 @@ Ainda falta demonstrar, instrução por instrução, como o motor transforma ess
 
 A ressalva de incompatibilidade genérica foi corrigida com evidência diretamente no Party.cpp IW4x x64. O código comenta literalmente que aplica mudanças em rotinas do tipo SV_DirectConnect “to allow non-party joinees”.
 
-Entre os caminhos modificados na build IW4x de referência:
-- AnonymousAddRequest: pula verificações associadas ao Steam Lobby ID;
-- HandleClientHandshake: remove verificações Steam nesse handshake;
-- SV_UserinfoChanged: impede que o jogo descarte um cliente que não conste previamente na sessão;
-- validação de mismatch de Lobby ID: é ignorada;
-- comparações de “current Steam lobby match” no Steam_JoinLobby: são ignoradas;
-- conexões locais recebem um caminho específico;
-- o timeout de membros da party é ignorado dentro de PartyHost_Frame;
-- patches separados neutralizam o disparo de migração causado pelo Steam_JoinLobby.
+Entre os caminhos modificados na build IW4x x64 de referência (VAs absolutos dessa build):
+- SV_DirectConnect: +0x140235FD6 recebe WORD 0xE990 e +0x140236098 recebe byte 0xEB;
+- SV_UserinfoChanged: +0x140238096 recebe NOP de 2 bytes e +0x14023810C recebe byte 0xEB;
+- AnonymousAddRequest: +0x14010E5D6 recebe byte 0xEB e +0x14010E5FB recebe NOP de 2 bytes;
+- HandleClientHandshake: +0x14010D285 e +0x14010D293 recebem NOP de 2 bytes;
+- conexão local: +0x140112ACE recebe byte 0xEB;
+- validação de Lobby ID mismatch: +0x14010FD84 recebe NOP de 6 bytes;
+- comparação de lobby atual no Steam_JoinLobby: +0x14024C3C9 recebe byte 0xEB;
+- timeout de membros, inlined em PartyHost_Frame: +0x140110214 recebe byte 0xEB;
+- caminho de migração provocado por Steam_JoinLobby: +0x140107310 recebe NOP de 5 bytes e +0x14010731F recebe byte 0xEB;
+- outros pontos de migração: +0x14010EC66 recebe byte 0xEB, +0x140109A69 recebe NOP de 5 bytes (PartyMigrate_Frame) e +0x14010688D recebe byte 0xEB (PartyClient_HostTimedOut).
+
+Os comentários de Party.cpp explicam que, no x64, alguns caminhos foram invertidos/otimizados de forma diferente do x86; por isso, os comprimentos e bytes não são intercambiáveis entre arquiteturas.
 
 Isso explica tecnicamente como um processo IW4x modificado pode atuar como host P2P da party e aceitar participantes que não vieram do mesmo lobby Steam nativo. O Steam_JoinLobby do IW4x também usa um Lobby ID local sintético, mapeado para IP:porta; a camada SteamMatchmaking local não representa uma lista de todos os participantes externos.
 
@@ -581,7 +585,7 @@ O layout de PartyData inclui:
 - partyStatePartMsgBufs[2][1400] em +0x1908;
 - lastEntries[8] em +0x23F8.
 
-O msg_t x64 contém overflowed, readOnly, ponteiros data/splitData, maxsize, cursize, splitSize, readcount, bit e lastEntityRef. Os dois buffers de 1400 bytes e os dois descritores msg_t são uma pista forte de montagem/fragmentação interna do estado da party. Isso não prova que cada fragmento seja enviado em um datagrama UDP de exatamente 1400 bytes: o msg_t pode apontar para buffer, usar cursor/bit e passar por outra camada de transporte.
+O msg_t x64 tem 0x30 bytes e contém overflowed (+0), readOnly (+4), data (+8), splitData (+0x10), maxsize (+0x18), cursize (+0x1C), splitSize (+0x20), readcount (+0x24), bit (+0x28) e lastEntityRef (+0x2C). Os dois descritores ocupam 0x60 bytes, exatamente de +0x18A8 a +0x1907. Os dois buffers de 1400 bytes (0x578 cada) ocupam de +0x1908 a +0x23F7; em seguida começam lastEntries em +0x23F8. Essa contiguidade reforça que os campos pertencem a um subsistema interno de montagem/fragmentação do estado da party, embora não revele por si só o formato no fio. Isso não prova que cada fragmento seja enviado em um datagrama UDP de exatamente 1400 bytes: o msg_t pode apontar para buffer, usar cursor/bit e passar por outra camada de transporte.
 
 O relatório da captura anterior não guardou o PCAP bruto. Por isso, não é possível confirmar hoje:
 - qual pacote inicia ou identifica a sequência de estado;
