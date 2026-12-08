@@ -153,3 +153,26 @@ A próxima investigação deve, para esse hash exato:
 7. validar em duas ou mais máquinas/lobbies controlados se a alteração muda a eleição e se a máquina consegue receber tráfego P2P.
 
 **Estado de segurança:** Force Host automático continua bloqueado. Um preset documentado não é uma prova de compatibilidade nem de sucesso. Nenhuma gravação de memória foi executada nesta transcrição.
+
+
+## 4.1 Listas comunitárias de DVARs — contexto adicional, não prova de implementação
+
+Foram comparadas também listas públicas de comandos/DVARs do MW2:
+- https://github.com/Gerst20051/Game-Mods/blob/master/Modern%20Warfare%202/Commands.txt
+- https://github.com/Gerst20051/Game-Mods/blob/master/Modern%20Warfare%202/Commands%20List.txt
+- https://nextgenupdate.com/forums/call-duty-modern-warfare-2/457835-mw2-codes-explanations.html
+
+Elas mostram presets comunitários diferentes:
+- `party_hostmigration 0`;
+- `party_connecttimeout 1`;
+- `badhost_endGameIfISuck 0`;
+- `party_minplayers 1`;
+- em outro exemplo, `party_connectToOthers 0` junto de `party_hostmigration 0`.
+
+A lista de DVARs descreve `party_connectToOthers=0` como iniciar o próprio lobby em vez de conectar-se a outro lobby, mesmo quando existem outros. Isso é relevante para o caminho de matchmaking/ingresso, mas **não demonstra que o jogo selecionará a máquina como host da sessão pública**. A mesma lista descreve `party_hostmigration` como controle de migração, e `party_minLobbyTime` como tempo mínimo de lobby antes do início automático. São dimensões distintas.
+
+As listas também enumeram parâmetros de migração como `partymigrate_broadcast_interval`, `partymigrate_cpuBonusPing`, `partymigrate_cpuBonusThreshold`, `partymigrate_pingtest_retry`, `partymigrate_pingtest_timeout`, `partymigrate_selectiontime`, `partymigrate_timeout` e `partymigrate_timeoutmax`. Esses nomes apontam para temporização/testes/seleção de substituto durante migração; não são evidência de pesos do algoritmo de eleição inicial.
+
+O valor documentado para `party_connectTimeout` em uma lista é 1000, enquanto os toggles de Force Host observados gravam 1. Como as fontes não provam a unidade, o contexto de versão nem se a escala foi alterada, o projeto registra o número literal e não converte para segundos/milissegundos.
+
+**Uso no projeto:** o scanner de DVARs já acompanha `party_connectToOthers`, `badhost_endGameIfISuck`, `party_hostmigration`, os campos `party_search*`, `party_minplayers`, os parâmetros de migração e os nomes revelados pelo código Ultimate. A análise x64 deve priorizar referências dentro de funções consumidoras reais, não apenas referências da rotina de registro de DVARs.
