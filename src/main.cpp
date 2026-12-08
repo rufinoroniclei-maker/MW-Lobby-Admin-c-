@@ -4064,7 +4064,7 @@ bool runResearchGuardSelfTests(QString* failure) {
     }
 
     const char playlistSampleBytes[] = {
-        'z', 'l', 'i', 'b', '\\0', static_cast<char>(0x80), static_cast<char>(0xFF)
+        'z', 'l', 'i', 'b', '\0', static_cast<char>(0x80), static_cast<char>(0xFF)
     };
     const std::string compressedPlaylistSample(
         playlistSampleBytes, sizeof(playlistSampleBytes));
