@@ -3,6 +3,19 @@
 
 Aplicativo Windows em C++/Qt para observar tráfego UDP de lobbies MW2, decodificar membros de `partystate`, identificar endpoints, marcar o host anunciado pelo pacote e exportar CSV.
 
+## Interface principal
+
+O layout do aplicativo foi simplificado para manter somente as ações de uso diário:
+- captura automática ao abrir o MW2;
+- seleção/atualização da interface de captura;
+- iniciar/parar captura;
+- captura UDP ampla e exportação do PCAP;
+- consulta OOB de metadados públicos (getinfo/getstatus);
+- exportação do roster confirmado para CSV;
+- painel de estado do host.
+
+Botões de varredura manual, leitura avulsa de memória, alterações de firewall, coleta auxiliar e relatórios de teste não fazem parte da interface principal. Os testes automatizados permanecem no pipeline do GitHub Actions. O Force Host continua bloqueado enquanto o perfil do executável Steam x64 não estiver validado.
+
 
 ## Estado atual do Force Host (2026-12-06)
 
