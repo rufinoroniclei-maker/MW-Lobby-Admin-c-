@@ -6262,7 +6262,21 @@ private:
                 if (!gametype.isEmpty())
                     report << QStringLiteral("Modo de jogo: %1").arg(gametype);
 
-                const QString matchTypeText = serverField(QStringLiteral("matchtype"));
+                const QString matchTypeFromInfo = infoFields.value(QStringLiteral("matchtype"));
+                const QString matchTypeFromStatus = statusFields.value(QStringLiteral("matchtype"));
+                if (!matchTypeFromInfo.isEmpty())
+                    report << QStringLiteral("matchtype em infoResponse: %1").arg(matchTypeFromInfo);
+                if (!matchTypeFromStatus.isEmpty())
+                    report << QStringLiteral("matchtype em statusResponse: %1").arg(matchTypeFromStatus);
+                if (!matchTypeFromInfo.isEmpty() && !matchTypeFromStatus.isEmpty() &&
+                    matchTypeFromInfo != matchTypeFromStatus) {
+                    report << QStringLiteral(
+                        "DIFERENCA ENTRE HANDLERS: infoResponse usa Party::getInfo (matchtype de handshake); "
+                        "statusResponse usa ServerInfo::GetInfo (metadados de status). Preservando ambos.");
+                }
+
+                const QString matchTypeText = !matchTypeFromInfo.isEmpty()
+                    ? matchTypeFromInfo : matchTypeFromStatus;
                 iw4x_reference::MatchType matchType = iw4x_reference::MatchType::NoMatch;
                 if (iw4x_reference::parseMatchType(matchTypeText.toStdString(), &matchType)) {
                     const auto matchInfo = iw4x_reference::matchTypeInfo(matchType);
