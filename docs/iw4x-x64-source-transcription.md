@@ -342,7 +342,7 @@ Além de `currentHost` e `potentialHost`, `PartyData` possui `PartyInfo* partyLi
 - `pingBias`, `ping`, `upload`;
 - `desirability`.
 
-Esse é um conjunto explícito de atributos de entradas na lista de busca/party. O campo `desirability` é especialmente relevante e precisa ser seguido nos consumidores da lista. Entretanto, o cabeçalho não prova que ele seja o score final da eleição do host local, nem explica sua fórmula. Não devemos confundir uma lista de parties encontradas para entrar com a escolha do membro que será host da party atual.
+Esse é um conjunto explícito de atributos de entradas na lista de busca/party. O campo `desirability` é especialmente relevante e precisa ser seguido nos consumidores da lista. Na busca textual realizada no commit IW4x fixado, `partyListSize`, `partyList` e `desirability` aparecem na declaração de `Structs.hpp`, mas não encontrei consumidores C++ adicionais no repositório. Portanto, o cabeçalho não prova que `desirability` seja o score final da eleição do host local, nem revela sua fórmula. Também não declara limite fixo para `partyListSize`; não reutilizar o limite 18 de membros como limite de parties encontradas. Não devemos confundir uma lista de parties encontradas para entrar com a escolha do membro que será host da party atual.
 
 ### 8.5 `MigrateData` e `NomineeInfo`
 
