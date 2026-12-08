@@ -5502,7 +5502,7 @@ public:
         // Prioridade 2: NAT aberto + neutralização da migração (Party.cpp).
         // A elegibilidade CanHostServer da referência Scoudcorp é separada.
         auto* iw4xBox = new QGroupBox(QStringLiteral(
-            "PRINCIPAL — IW4x x64: NAT PUNCH PRONTO + NAT ABERTO + BLOQUEIO DE MIGRAÇÃO"));
+            "REFERÊNCIA IW4x — NÃO APLICAR DIRETAMENTE: NAT / MIGRAÇÃO"));
         auto* iw4xLayout = new QVBoxLayout(iw4xBox);
         auto* natPunchRow = new QHBoxLayout();
         auto* natPunchButton = new QPushButton(QStringLiteral(
@@ -5534,7 +5534,7 @@ public:
         iw4xLayout->addLayout(eligibilityRow);
         auto* iw4xRow = new QHBoxLayout();
         steamNatMigrationButton_ = new QPushButton(QStringLiteral(
-            "Aplicar perfil IW4x x64 — NAT punch + NAT aberto + bloquear migração"));
+            "Perfil de referência IW4x — aplicação Steam bloqueada"));
         steamNatMigrationButton_->setCheckable(true);
         steamNatMigrationButton_->setEnabled(false);
         steamNatMigrationButton_->setMinimumHeight(38);
@@ -5822,7 +5822,11 @@ private:
             detected == GameKind::MW2 &&
             proc.compare(QStringLiteral("iw4mp.exe"), Qt::CaseInsensitive) == 0;
         if (forceHostButton_)
-            forceHostButton_->setEnabled(isRetailMw2Process && pid != 0);
+            // O bridge permanece bloqueado até que o perfil Steam x64 seja validado
+        // dinamicamente; detectar o processo não é autorização para escrever memória.
+        forceHostButton_->setEnabled(
+            mw2fh::kSteamX64ForceHostRuntimeValidated &&
+            isRetailMw2Process && pid != 0);
 
         const auto steamProcessIs64 = isRetailMw2Process && pid != 0
             ? processIs64Bit(pid) : std::optional<bool>{};
@@ -5833,7 +5837,10 @@ private:
             // IW4x x64 and this Steam image now have direct code-layout evidence
             // (PartyHost_Frame signature and the +0x10EC66 pre-image). The runtime
             // still enforces the exact SHA-256 and every patch-site pre-image.
-            steamNatMigrationButton_->setEnabled(restorationPending || profileCandidate);
+            // A estratégia copiada como referência do IW4x não pode ser aplicada ao Steam
+            // apenas por coincidência de assinatura/bytes. Manter disponível somente
+            // o botão de rollback quando este próprio app tiver patches pendentes.
+            steamNatMigrationButton_->setEnabled(restorationPending);
             if (!restorationPending && steamNatMigrationStatus_) {
                 if (profileCandidate && steamNatMigrationProcessId_ == 0) {
                     steamNatMigrationStatus_->setText(QStringLiteral(
@@ -5870,7 +5877,7 @@ private:
                 updateDetectedGameUi(GameKind::Unknown, QString());
                 status_->setText(QStringLiteral("Jogo encerrado; captura e sessao do lobby finalizadas."));
             } else if (game_ == GameKind::Unknown) {
-                gameLabel_->setText(QStringLiteral("Jogo: aguardando MW2 Steam / IW4x"));
+                gameLabel_->setText(QStringLiteral("Jogo: aguardando MW2 Steam x64"));
                 if (!running_)
                     status_->setText(QStringLiteral("Aguardando MW2 Steam. A captura iniciara automaticamente."));
             }
@@ -6032,7 +6039,7 @@ private:
         bool accepted = false;
         const QString suggestedEndpoint = bestObservedIw4xEndpoint();
         const QString endpointText = QInputDialog::getText(
-            this, QStringLiteral("Consultar host IW4x"),
+            this, QStringLiteral("Consultar endpoint OOB (teste de protocolo)"),
             QStringLiteral("Endpoint remoto IPv4:porta (a porta e variavel):"),
             QLineEdit::Normal, suggestedEndpoint, &accepted).trimmed();
         if (!accepted || endpointText.isEmpty())
@@ -9637,7 +9644,7 @@ private:
             if (steamNatMigrationButton_) {
                 QSignalBlocker blocker(steamNatMigrationButton_);
                 steamNatMigrationButton_->setChecked(false);
-                steamNatMigrationButton_->setText(QStringLiteral("Aplicar perfil IW4x x64 — NAT punch + NAT aberto + bloquear migração"));
+                steamNatMigrationButton_->setText(QStringLiteral("Perfil de referência IW4x — aplicação Steam bloqueada"));
             }
             if (steamNatMigrationStatus_)
                 steamNatMigrationStatus_->setText(reason);
@@ -9676,7 +9683,7 @@ private:
                 QSignalBlocker blocker(steamNatMigrationButton_);
                 steamNatMigrationButton_->setChecked(false);
                 steamNatMigrationButton_->setText(QStringLiteral(
-                    "Aplicar perfil IW4x x64 — NAT punch + NAT aberto + bloquear migração"));
+                    "Perfil de referência IW4x — aplicação Steam bloqueada"));
             }
             if (steamNatMigrationStatus_)
                 steamNatMigrationStatus_->setText(QStringLiteral(
@@ -9739,7 +9746,7 @@ private:
             if (steamNatMigrationButton_) {
                 QSignalBlocker blocker(steamNatMigrationButton_);
                 steamNatMigrationButton_->setChecked(false);
-                steamNatMigrationButton_->setText(QStringLiteral("Aplicar perfil IW4x x64 — NAT punch + NAT aberto + bloquear migração"));
+                steamNatMigrationButton_->setText(QStringLiteral("Perfil de referência IW4x — aplicação Steam bloqueada"));
             }
             return;
         }
@@ -9753,7 +9760,7 @@ private:
             QSignalBlocker blocker(steamNatMigrationButton_);
             steamNatMigrationButton_->setChecked(!ok);
             steamNatMigrationButton_->setText(ok
-                ? QStringLiteral("Aplicar perfil IW4x x64 — NAT punch + NAT aberto + bloquear migração")
+                ? QStringLiteral("Perfil de referência IW4x — aplicação Steam bloqueada")
                 : QStringLiteral("Tentar restaurar alteracoes MW2 Steam"));
         }
         if (ok) {
