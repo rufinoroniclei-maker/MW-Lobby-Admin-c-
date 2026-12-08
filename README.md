@@ -396,5 +396,6 @@ Consulte [a arquitetura standalone](docs/standalone-mw2-architecture.md). Um ser
 A análise dos fluxos de party/host, OOB, matchtype, Lobby ID local, handshake de clientes externos, NAT punch, migração e estruturas internas foi transcrita em [docs/iw4x-x64-source-transcription.md](docs/iw4x-x64-source-transcription.md).
 
 O modelo semântico de referência utilizado pelo código está em [src/iw4x_x64_reference.h](src/iw4x_x64_reference.h). Ele não é overlay de memória e não deve ser interpretado como layout do executável Steam.
+Na captura ampla, o aplicativo também reconhece `playlistResponse`, decodifica a mensagem protobuf da referência IW4x e compara o Jenkins hash do buffer comprimido. Ele não envia `getplaylist`, não solicita senha e não injeta a playlist no jogo. Como o request IW4x pode transmitir a senha da party em UDP, a captura PCAP ampla apresenta um aviso de privacidade e o arquivo bruto deve ser protegido.
 
 O relatório de consulta OOB identifica `matchtype` 0–3, mostra o caminho de entrada correspondente e descreve corretamente que o XUID em `getinfo` é o do host. Os testes desse mapeamento são executados pelo self-test do pipeline Windows.
