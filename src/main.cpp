@@ -6048,6 +6048,10 @@ private:
         if (pcap_compile(captureHandle_, &filter, bpfForGame(game_), 1,
                          PCAP_NETMASK_UNKNOWN) != 0) {
             const QString error = QString::fromLocal8Bit(pcap_geterr(captureHandle_));
+            if (roomDiagnosticDumper_) {
+                pcap_dump_close(roomDiagnosticDumper_);
+                roomDiagnosticDumper_ = nullptr;
+            }
             pcap_close(captureHandle_);
             captureHandle_ = nullptr;
             status_->setText(QStringLiteral("Falha ao compilar filtro UDP: %1").arg(error));
@@ -6060,6 +6064,10 @@ private:
         if (pcap_setfilter(captureHandle_, &filter) != 0) {
             const QString error = QString::fromLocal8Bit(pcap_geterr(captureHandle_));
             pcap_freecode(&filter);
+            if (roomDiagnosticDumper_) {
+                pcap_dump_close(roomDiagnosticDumper_);
+                roomDiagnosticDumper_ = nullptr;
+            }
             pcap_close(captureHandle_);
             captureHandle_ = nullptr;
             status_->setText(QStringLiteral("Falha ao instalar filtro UDP: %1").arg(error));
