@@ -4023,7 +4023,7 @@ bool runResearchGuardSelfTests(QString* failure) {
     }
     using KickOutcome = iw4x_reference::HostKickOutcome;
     if (iw4x_reference::hostKickOutcome(false, false, true) !=
-            KickOutcome::NotHostKicked ||
+            KickOutcome::RemoteClientDropped ||
         iw4x_reference::hostKickOutcome(true, true, true) !=
             KickOutcome::HostKickDenied ||
         iw4x_reference::hostKickOutcome(true, false, false) !=
