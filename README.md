@@ -3,6 +3,14 @@
 
 Aplicativo Windows em C++/Qt para observar tráfego UDP de lobbies MW2, decodificar membros de `partystate`, identificar endpoints, marcar o host anunciado pelo pacote e exportar CSV.
 
+## Servidor dedicado IW4x
+
+A branch `feature/iw4x-dedicated-server-manager` inclui um gerenciador de servidor dedicado baseado no runtime IW4x instalado localmente. A interface permite selecionar `iw4x.exe`, escolher `userraw/server.cfg`, configurar a porta, iniciar em modo LAN ou público e acompanhar stdout/stderr.
+
+**Importante:** o gerenciador não converte o executável original Steam `iw4mp.exe` em servidor dedicado. É necessário possuir uma instalação IW4x funcional com seus próprios arquivos e configuração. O projeto não distribui executáveis, DLLs, fastfiles ou assets do jogo. A inicialização não altera firewall/roteador e não executa atualizações automáticas.
+
+A base passa a usar **C++20**, mantendo Qt 6 e CMake. Consulte [a arquitetura do servidor](docs/iw4x-dedicated-server-architecture.md).
+
 
 ## Estado atual do Force Host (2026-12-06)
 
