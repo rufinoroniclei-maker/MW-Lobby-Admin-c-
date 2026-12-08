@@ -83,6 +83,14 @@ struct EndpointStats {
     quint64 bytesReceived = 0;
     QMap<QString, quint64> oobCommandsSent;
     QMap<QString, quint64> oobCommandsReceived;
+    quint64 playlistResponsePackets = 0;
+    quint64 playlistHashMatches = 0;
+    quint64 playlistHashMismatches = 0;
+    quint64 playlistDecodeFailures = 0;
+    quint64 lastPlaylistCompressedBytes = 0;
+    quint32 lastPlaylistExpectedHash = 0;
+    quint32 lastPlaylistComputedHash = 0;
+    QString lastPlaylistStatus;
 };
 
 struct Iw4xStatusPlayer {
@@ -4040,6 +4048,44 @@ bool runResearchGuardSelfTests(QString* failure) {
         return fail(QStringLiteral("statusResponse parser must separate InfoString metadata from score/ping/nickname rows"));
     }
 
+    const std::string compressedPlaylistSample("zlib\\x00\\x80\\xFF", 9);
+    const std::uint32_t playlistHash =
+        iw4x_reference::jenkinsOneAtATime(compressedPlaylistSample);
+    auto appendProtoVarint = [](std::string& output, std::uint64_t value) {
+        while (value >= 0x80u) {
+            output.push_back(static_cast<char>((value & 0x7Fu) | 0x80u));
+            value >>= 7u;
+        }
+        output.push_back(static_cast<char>(value));
+    };
+    std::string playlistProto;
+    playlistProto.push_back(char(0x08)); // field 1, uint32 hash
+    appendProtoVarint(playlistProto, playlistHash);
+    playlistProto.push_back(char(0x12)); // field 2, bytes buffer
+    appendProtoVarint(playlistProto, compressedPlaylistSample.size());
+    playlistProto.append(compressedPlaylistSample);
+    iw4x_reference::PlaylistEnvelope playlistEnvelope;
+    if (!iw4x_reference::parsePlaylistEnvelope(playlistProto, &playlistEnvelope) ||
+        !playlistEnvelope.hasHash || !playlistEnvelope.hasBuffer ||
+        playlistEnvelope.hash != playlistHash ||
+        playlistEnvelope.compressedBuffer != compressedPlaylistSample ||
+        iw4x_reference::jenkinsOneAtATime(playlistEnvelope.compressedBuffer) != playlistHash) {
+        return fail(QStringLiteral("IW4x playlist protobuf/Jenkins hash regression"));
+    }
+    std::string badPlaylistProto;
+    badPlaylistProto.push_back(char(0x08));
+    appendProtoVarint(badPlaylistProto, 0x100000000ull);
+    badPlaylistProto.push_back(char(0x12));
+    appendProtoVarint(badPlaylistProto, 1);
+    badPlaylistProto.push_back('x');
+    if (iw4x_reference::parsePlaylistEnvelope(badPlaylistProto, &playlistEnvelope)) {
+        return fail(QStringLiteral("IW4x playlist parser accepted uint32 hash overflow"));
+    }
+    const std::string truncatedPlaylistProto("\\x12\\x20abc", 5);
+    if (iw4x_reference::parsePlaylistEnvelope(truncatedPlaylistProto, &playlistEnvelope)) {
+        return fail(QStringLiteral("IW4x playlist parser accepted a truncated buffer field"));
+    }
+
     PartyPlayerInfo localPlayer;
     localPlayer.internalIp = QStringLiteral("192.168.0.207");
     if (!isLocalPartyPlayer(localPlayer, QSet<QString>{QStringLiteral("192.168.0.207")}))
@@ -5881,17 +5927,30 @@ private:
                 : QStringLiteral("nao observado"));
         report << QStringLiteral("");
         report << QStringLiteral("ENDPOINTS UDP (IP:PORTA REMOTO):");
-        report << QStringLiteral("Endpoint | Enviados | Recebidos | Bytes enviados | Bytes recebidos | Nick conhecido | OOB enviados | OOB recebidos");
+        report << QStringLiteral("Endpoint | Enviados | Recebidos | Bytes enviados | Bytes recebidos | Nick conhecido | OOB enviados | OOB recebidos | Playlist protobuf/hash");
         auto summarizeOob = [](const QMap<QString, quint64>& commands) {
             QStringList values;
             for (auto it = commands.cbegin(); it != commands.cend(); ++it)
                 values << QStringLiteral("%1=%2").arg(it.key()).arg(it.value());
             return values.isEmpty() ? QStringLiteral("-") : values.join(QStringLiteral(", "));
         };
+        auto summarizePlaylist = [](const EndpointStats& value) {
+            if (value.playlistResponsePackets == 0)
+                return QStringLiteral("-");
+            return QStringLiteral("pacotes=%1, hash_ok=%2, divergente=%3, protobuf_invalido=%4, comp=%5B, esperado=0x%6, calculado=0x%7, %8")
+                .arg(value.playlistResponsePackets)
+                .arg(value.playlistHashMatches)
+                .arg(value.playlistHashMismatches)
+                .arg(value.playlistDecodeFailures)
+                .arg(value.lastPlaylistCompressedBytes)
+                .arg(value.lastPlaylistExpectedHash, 8, 16, QLatin1Char('0'))
+                .arg(value.lastPlaylistComputedHash, 8, 16, QLatin1Char('0'))
+                .arg(value.lastPlaylistStatus);
+        };
         quint64 totalSent = 0, totalReceived = 0, totalBytesSent = 0, totalBytesReceived = 0;
         for (auto it = stats_.constBegin(); it != stats_.constEnd(); ++it) {
             const EndpointStats& value = it.value();
-            report << QStringLiteral("%1 | %2 | %3 | %4 | %5 | %6 | %7 | %8")
+            report << QStringLiteral("%1 | %2 | %3 | %4 | %5 | %6 | %7 | %8 | %9")
                 .arg(it.key())
                 .arg(value.packetsSent)
                 .arg(value.packetsReceived)
@@ -5899,7 +5958,8 @@ private:
                 .arg(value.bytesReceived)
                 .arg(value.nick.isEmpty() ? QStringLiteral("(nao identificado)") : value.nick)
                 .arg(summarizeOob(value.oobCommandsSent))
-                .arg(summarizeOob(value.oobCommandsReceived));
+                .arg(summarizeOob(value.oobCommandsReceived))
+                .arg(summarizePlaylist(value));
             totalSent += value.packetsSent;
             totalReceived += value.packetsReceived;
             totalBytesSent += value.bytesSent;
@@ -5914,6 +5974,8 @@ private:
         report << QStringLiteral("- IP:porta representa o endpoint observado pelo seu computador, possivelmente apos NAT.");
         report << QStringLiteral("- Maior volume de trafego nao prova, isoladamente, que um endpoint seja o host.");
         report << QStringLiteral("- O roster e o host so sao marcados quando os dados do protocolo fornecem evidencia suficiente.");
+        report << QStringLiteral("- playlistResponse e analisado apenas como protobuf/hash: hash Jenkins e calculado sobre o buffer comprimido; o programa nao solicita playlist, nao valida senha e nao injeta a playlist no jogo.");
+        report << QStringLiteral("- A validacao do hash nao comprova que o payload descomprimido e uma playlist semantica valida; o IW4x executa adicionalmente zlib inflate e Playlist_ParsePlaylists.");
         report << QStringLiteral("- O PCAP salvo contem os pacotes capturados na interface selecionada e pode ser aberto no Wireshark.");
         return report.join(QLatin1Char('\\n'));
     }
@@ -6655,6 +6717,33 @@ private:
         const bool isOobPacket = parseIw4xOobDatagram(
             QByteArray(reinterpret_cast<const char*>(udpPayload), payLen),
             &oobCommand, &oobBody);
+        const bool isPlaylistResponse = isOobPacket &&
+            oobCommand == QLatin1String("playlistresponse");
+        bool playlistEnvelopeDecoded = false;
+        bool playlistHashMatches = false;
+        quint64 playlistCompressedBytes = 0;
+        quint32 playlistExpectedHash = 0;
+        quint32 playlistComputedHash = 0;
+        QString playlistParseStatus;
+        if (isPlaylistResponse) {
+            iw4x_reference::PlaylistEnvelope envelope;
+            const std::string_view serialized(
+                oobBody.constData(), static_cast<size_t>(oobBody.size()));
+            if (iw4x_reference::parsePlaylistEnvelope(serialized, &envelope)) {
+                playlistEnvelopeDecoded = true;
+                playlistExpectedHash = envelope.hash;
+                playlistCompressedBytes =
+                    static_cast<quint64>(envelope.compressedBuffer.size());
+                playlistComputedHash =
+                    iw4x_reference::jenkinsOneAtATime(envelope.compressedBuffer);
+                playlistHashMatches = playlistExpectedHash == playlistComputedHash;
+                playlistParseStatus = playlistHashMatches
+                    ? QStringLiteral("Protobuf valido; Jenkins hash confirmado; buffer comprimido preservado")
+                    : QStringLiteral("Protobuf valido; Jenkins hash divergente");
+            } else {
+                playlistParseStatus = QStringLiteral("Protobuf Playlist invalido/truncado");
+            }
+        }
         const bool isPartystatePacket = game_ == GameKind::MW2 &&
             hasMw2PartystateMarker(udpPayload, payLen);
         const bool targetGamePort = isTargetPort(srcPort, game_) ||
@@ -6756,6 +6845,10 @@ private:
                                          endpointDirectionKnown, outgoing,
                                          trafficBytes, packetObservedAtMs,
                                          isOobPacket, oobCommand,
+                                         isPlaylistResponse, playlistEnvelopeDecoded,
+                                         playlistHashMatches, playlistCompressedBytes,
+                                         playlistExpectedHash, playlistComputedHash,
+                                         playlistParseStatus,
                                          captureGeneration] {
             if (!self || self->captureGeneration_.load() != captureGeneration)
                 return;
@@ -6785,6 +6878,20 @@ private:
                     traffic.bytesReceived += trafficBytes;
                     if (isOobPacket && !oobCommand.isEmpty())
                         ++traffic.oobCommandsReceived[oobCommand];
+                }
+                if (isPlaylistResponse) {
+                    ++traffic.playlistResponsePackets;
+                    traffic.lastPlaylistStatus = playlistParseStatus;
+                    traffic.lastPlaylistCompressedBytes = playlistCompressedBytes;
+                    traffic.lastPlaylistExpectedHash = playlistExpectedHash;
+                    traffic.lastPlaylistComputedHash = playlistComputedHash;
+                    if (!playlistEnvelopeDecoded) {
+                        ++traffic.playlistDecodeFailures;
+                    } else if (playlistHashMatches) {
+                        ++traffic.playlistHashMatches;
+                    } else {
+                        ++traffic.playlistHashMismatches;
+                    }
                 }
             }
             if (packetLobbyId != 0)
