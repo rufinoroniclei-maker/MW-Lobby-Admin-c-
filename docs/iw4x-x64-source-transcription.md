@@ -419,3 +419,94 @@ Ordem recomendada de investigação:
 7. Somente após confirmar o alvo e o efeito de cada parâmetro, habilitar uma operação transacional reversível.
 
 **Critério de validação:** compilação e testes unitários aprovados não substituem um teste real em uma partida MW2 Steam. Nenhum offset IW4x será tratado como offset Steam sem validação independente.
+
+
+## 13. Troca de playlist da party pública — `getplaylist` / `playlistResponse`
+
+Arquivos: [Party.cpp](https://github.com/iw4x/iw4x-client/blob/e5acc4b041a019e44e6cf96195413468bc50277e/src/Components/Modules/Party.cpp), [Playlist.cpp](https://github.com/iw4x/iw4x-client/blob/e5acc4b041a019e44e6cf96195413468bc50277e/src/Components/Modules/Playlist.cpp), [party.proto](https://github.com/iw4x/iw4x-client/blob/e5acc4b041a019e44e6cf96195413468bc50277e/src/Proto/party.proto), [Cryptography.cpp](https://github.com/iw4x/iw4x-client/blob/e5acc4b041a019e44e6cf96195413468bc50277e/src/Utils/Cryptography.cpp), [Compression.cpp](https://github.com/iw4x/iw4x-client/blob/e5acc4b041a019e44e6cf96195413468bc50277e/src/Utils/Compression.cpp).
+
+### 13.1 Host — processamento de `getplaylist`
+
+O host recebe `getPlaylist` e executa `PlaylistRequest(address, data)`:
+1. lê a senha atual configurada no host;
+2. se houver senha, compara o corpo recebido com a senha usando `CompareConstantTime`;
+3. mantém uma tabela `failedRequests` indexada pelo IPv4 e aplica intervalo de 1000 ms entre tentativas incorretas do mesmo IP;
+4. em senha incorreta, remove entradas expiradas, registra a tentativa, envia `playlistInvalidPassword` e não envia a playlist;
+5. se a validação passar ou não houver senha, usa `CurrentPlaylistBuffer`, que foi criado comprimindo o texto de playlist durante a carga;
+6. calcula JenkinsOneAtATime sobre os bytes comprimidos;
+7. serializa a mensagem protobuf e envia `playlistResponse`.
+
+**Observação de segurança:** o comando OOB é `getplaylist\n{password}`. O corpo da solicitação contém a senha como texto do protocolo. O código observado não aplica criptografia de aplicação a esse campo; por isso um PCAP bruto da consulta pode registrar a senha. O MW Lobby Admin avisa sobre esse risco antes da captura ampla e não imprime nem solicita a senha.
+
+### 13.2 Formato protobuf da resposta
+
+O arquivo `src/Proto/party.proto` declara:
+
+```proto
+message Playlist {
+  uint32 hash = 1;
+  bytes buffer = 2;
+}
+```
+
+No wire format protobuf:
+- campo 1 usa tag `0x08`, wire type 0 (varint), valor uint32 do hash;
+- campo 2 usa tag `0x12`, wire type 2 (length-delimited), seguido pelo comprimento varint e pelos bytes comprimidos.
+
+A ordem dos campos não deve ser assumida pelo decoder; campos desconhecidos podem ser ignorados conforme o wire type protobuf. O leitor deve rejeitar varints truncados/overflow, comprimentos fora do pacote e wire types inválidos.
+
+### 13.3 Hash e descompressão
+
+`JenkinsOneAtATime::Compute` começa com zero e, para cada byte:
+- soma o byte;
+- soma o hash deslocado 10 bits;
+- XOR com o hash deslocado 6 bits.
+
+Ao final:
+- soma deslocado 3 bits;
+- XOR com deslocado 11 bits;
+- soma deslocado 15 bits.
+
+O retorno é uint32. Na fonte, a função recebe `std::string`; para reproduzir exatamente o binário Windows da referência, a promoção de `char` deve ser compatível com o comportamento de signed-char do MSVC para bytes maiores que 0x7F.
+
+Depois do parsing protobuf, o cliente:
+1. exige que esteja aguardando playlist;
+2. exige que o IP:porta do remetente seja igual ao host alvo definido em `Party::Connect`;
+3. valida o hash calculado sobre o buffer ainda comprimido;
+4. descomprime esse buffer por zlib `inflate`;
+5. passa o texto descomprimido a `Playlist_ParsePlaylists`;
+6. só então chama `Party::PlaylistContinue`, que cria o Lobby ID local e chama `Steam_JoinLobby`.
+
+O estado `awaitingPlaylist` expira após 5 segundos. Uma resposta atrasada, inesperada ou de outro endpoint é ignorada; senha inválida, protobuf inválido ou hash divergente encerra a tentativa.
+
+### 13.4 Implementação portável no MW Lobby Admin
+
+Foi acrescentado a `src/iw4x_x64_reference.h`:
+- leitor limitado de varint protobuf;
+- leitura dos campos 1 e 2 da mensagem `Playlist`;
+- salto de campos protobuf desconhecidos nos wire types 0, 1, 2 e 5;
+- rejeição de comprimento truncado, uint32 overflow e wire type inválido;
+- cálculo JenkinsOneAtATime sobre o buffer comprimido.
+
+Na captura ampla, o aplicativo reconhece `playlistResponse`, decodifica o envelope e registra por endpoint:
+- quantidade de respostas;
+- envelopes protobuf válidos ou inválidos;
+- hashes coincidentes ou divergentes;
+- tamanho do buffer comprimido;
+- hash esperado e hash calculado.
+
+**Limite intencional:** o monitor não envia `getplaylist`, não pede senha, não injeta playlists no MW2 e não executa `Playlist_ParsePlaylists`. A validação Jenkins não comprova que o conteúdo descomprimido é uma playlist semanticamente válida. A implementação do jogo também executa zlib inflate e o parser de playlist. O PCAP segue disponível para análise no Wireshark; deve ser tratado como dado sensível porque pode conter a senha no request.
+
+## 14. O que ainda falta para fechar a engenharia reversa do host
+
+Os dados-fonte IW4x permitem reconstruir com precisão o protocolo de entrada, o handshake da party mista, o marcador de host, estruturas de membros/nominees, o roster textual, a troca de playlist e a desativação da migração. O elo que não está publicado como código C++ pronto no repositório é o algoritmo nativo de seleção inicial do host.
+
+As estruturas fornecem seis métricas de nominee, mas não fornecem pesos ou critérios de desempate. Para ir além, é necessário continuar a engenharia reversa do executável Steam x64 alvo:
+1. call graph e consumidores de `PartyHost_Frame`;
+2. produtores/leitores de `potentialHost` e `currentHost`;
+3. referências e branches consumidores de `party_IAmSelected` e dos DVARs de matchmaking;
+4. transição que grava `areWeHost`;
+5. consumo real de NAT punch, separado de NAT type e eligibility;
+6. criação da sessão e atualização dos slots.
+
+A ausência dos corpos dessas rotinas no fonte público deve permanecer registrada como limite de evidência, não preenchida com conjectura.
