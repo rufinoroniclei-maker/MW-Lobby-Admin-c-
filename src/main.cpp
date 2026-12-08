@@ -49,6 +49,7 @@
 #include <QClipboard>
 #include "x64_disassembler.h"
 #include "mw2_forcehost_profile.h"
+#include "iw4x_x64_reference.h"
 #include "iw4x_nat_migration_profile.h"
 #include <QSignalBlocker>
 
@@ -3992,6 +3993,32 @@ bool runResearchGuardSelfTests(QString* failure) {
         return false;
     };
 
+    using iw4x_reference::MatchType;
+    MatchType parsedMatchType = MatchType::NoMatch;
+    if (!iw4x_reference::parseMatchType("1", &parsedMatchType) ||
+        parsedMatchType != MatchType::PublicParty ||
+        iw4x_reference::matchTypeInfo(parsedMatchType).joinFlow !=
+            iw4x_reference::JoinFlow::SteamJoinLobby ||
+        !iw4x_reference::parseMatchType("2", &parsedMatchType) ||
+        parsedMatchType != MatchType::DedicatedMatch ||
+        iw4x_reference::matchTypeInfo(parsedMatchType).joinFlow !=
+            iw4x_reference::JoinFlow::ConnectFromParty ||
+        !iw4x_reference::parseMatchType("3", &parsedMatchType) ||
+        !iw4x_reference::isPartyJoinFlow(parsedMatchType) ||
+        iw4x_reference::parseMatchType("4", &parsedMatchType) ||
+        iw4x_reference::parseMatchType("1x", &parsedMatchType) ||
+        iw4x_reference::parseMatchType("", &parsedMatchType)) {
+        return fail(QStringLiteral("IW4x matchtype mapping/parser regression"));
+    }
+    if (!iw4x_reference::partyHostMarkerValue(
+            iw4x_reference::PartyHostMarkerTransition::PartyHostStartParty) ||
+        !iw4x_reference::partyHostMarkerValue(
+            iw4x_reference::PartyHostMarkerTransition::HostMigration) ||
+        iw4x_reference::partyHostMarkerValue(
+            iw4x_reference::PartyHostMarkerTransition::PartyStopParty)) {
+        return fail(QStringLiteral("IW4x party_host marker transition regression"));
+    }
+
     // OOB packets use the four-byte connectionless marker, command line and body.
     const QByteArray oobSample = QByteArray::fromHex("ffffffff") +
         QByteArray("STATUSRESPONSE\n\\challenge\\probe-123\\hostname\\Test Host\n"
@@ -6079,13 +6106,18 @@ private:
                     const QString primary = values.value(key);
                     return !primary.isEmpty() ? primary : values.value(fallbackKey);
                 };
+                auto serverField = [&](const QString& key) {
+                    const QString fromInfo = infoFields.value(key);
+                    return !fromInfo.isEmpty() ? fromInfo : statusFields.value(key);
+                };
+
                 const QString hostname = field(infoFields, QStringLiteral("hostname"),
                                                 QStringLiteral("sv_hostname"));
                 if (!hostname.isEmpty())
-                    report << QStringLiteral("Hostname informado pelo IW4x: %1").arg(hostname);
+                    report << QStringLiteral("Hostname informado pelo endpoint: %1").arg(hostname);
                 const QString xuid = infoFields.value(QStringLiteral("xuid"));
                 if (!xuid.isEmpty())
-                    report << QStringLiteral("XUID/SteamID informado pelo getinfo: %1").arg(xuid);
+                    report << QStringLiteral("XUID do processo host (getinfo): %1").arg(xuid);
                 const QString mapname = field(infoFields, QStringLiteral("mapname"),
                                                QStringLiteral("ui_mapname"));
                 const QString gametype = field(infoFields, QStringLiteral("gametype"),
@@ -6094,12 +6126,35 @@ private:
                     report << QStringLiteral("Mapa: %1").arg(mapname);
                 if (!gametype.isEmpty())
                     report << QStringLiteral("Modo de jogo: %1").arg(gametype);
-                for (const QString& key : {QStringLiteral("clients"), QStringLiteral("bots"),
-                                           QStringLiteral("sv_maxclients"), QStringLiteral("protocol"),
-                                           QStringLiteral("version"), QStringLiteral("matchtype"),
-                                           QStringLiteral("sv_running"), QStringLiteral("isPrivate")}) {
-                    const QString value = !infoFields.value(key).isEmpty()
-                        ? infoFields.value(key) : statusFields.value(key);
+
+                const QString matchTypeText = serverField(QStringLiteral("matchtype"));
+                iw4x_reference::MatchType matchType = iw4x_reference::MatchType::NoMatch;
+                if (iw4x_reference::parseMatchType(matchTypeText.toStdString(), &matchType)) {
+                    const auto matchInfo = iw4x_reference::matchTypeInfo(matchType);
+                    report << QStringLiteral("MATCHTYPE IW4x: %1 (%2)")
+                        .arg(QString::fromLatin1(matchInfo.label), matchTypeText);
+                    report << QStringLiteral("Fluxo de entrada declarado pelo IW4x: %1")
+                        .arg(QString::fromLatin1(matchInfo.joinFlowLabel));
+                    if (!matchInfo.joinable)
+                        report << QStringLiteral("RESULTADO: o endpoint informa que nao ha partida/party disponivel para conexao.");
+                } else if (!matchTypeText.isEmpty()) {
+                    report << QStringLiteral("MATCHTYPE: valor desconhecido/invalido (%1)").arg(matchTypeText);
+                } else {
+                    report << QStringLiteral("MATCHTYPE: nao informado na resposta OOB.");
+                }
+
+                for (const QString& key : {
+                         QStringLiteral("gamename"), QStringLiteral("gametype"),
+                         QStringLiteral("fs_game"), QStringLiteral("clients"),
+                         QStringLiteral("bots"), QStringLiteral("sv_maxclients"),
+                         QStringLiteral("protocol"), QStringLiteral("version"),
+                         QStringLiteral("checksum"), QStringLiteral("mapname"),
+                         QStringLiteral("isPrivate"), QStringLiteral("hc"),
+                         QStringLiteral("securityLevel"), QStringLiteral("sv_running"),
+                         QStringLiteral("matchtype"), QStringLiteral("wwwDownload"),
+                         QStringLiteral("wwwUrl"), QStringLiteral("usermaphash"),
+                         QStringLiteral("aimAssist"), QStringLiteral("voiceChat")}) {
+                    const QString value = serverField(key);
                     if (!value.isEmpty())
                         report << QStringLiteral("%1: %2").arg(key, value);
                 }
@@ -6115,11 +6170,19 @@ private:
                     report << QStringLiteral("A resposta statusResponse chegou, mas nenhuma linha de jogador correspondeu ao formato score ping \"nome\".");
 
                 report << QStringLiteral("");
-                report << QStringLiteral("OBSERVACOES:");
-                report << QStringLiteral("- O codigo IW4x x64 implementa getstatus/statusResponse e monta o roster com PartyHost_GetMemberName quando esta em party host.");
-                report << QStringLiteral("- O codigo IW4x x64 implementa getinfo/infoResponse e inclui o XUID do processo host.");
-                report << QStringLiteral("- getstatus entrega nomes, score e ping; nao entrega SteamID individual nem IP individual por jogador.");
-                report << QStringLiteral("- O nickname do host pode ser conferido contra a lista retornada; esta resposta nao marca um campo HOST separado.");
+                report << QStringLiteral("OBSERVACOES / TRANSCRICAO DO CODIGO IW4x x64:");
+                report << QStringLiteral("- matchtype 0 = NO_MATCH; 1 = PARTY_LOBBY publico; 2 = DEDICATED_MATCH; 3 = PRIVATE_PARTY.");
+                report << QStringLiteral("- matchtype 1 e 3 usam Steam_JoinLobby; matchtype 2 usa CL_ConnectFromParty.");
+                report << QStringLiteral("- getinfo inclui hostname, gametype, fs_game, XUID do processo host, clients, bots, sv_maxclients, protocol, version, mapname, isPrivate, securityLevel, sv_running e matchtype, entre outros campos.");
+                report << QStringLiteral("- O XUID em getinfo pertence ao host; nao e uma lista de XUIDs dos participantes.");
+                report << QStringLiteral("- getstatus em party chama PartyHost_GetMemberName por slot. Score e ping sao definidos como zero porque nao sao relevantes nesse caminho.");
+                report << QStringLiteral("- getstatus fornece nickname/score/ping, nao XUID individual nem IP individual por jogador.");
+                report << QStringLiteral("- A linha de getstatus nao marca explicitamente qual nickname e HOST; nao atribua host apenas por ordem ou por maior trafego.");
+                report << QStringLiteral("- party_host e um marcador read-only no IW4x: setado no PartyHost_StartParty e no caminho de host migration; limpo por Party_StopParty.");
+                report << QStringLiteral("- PartyData.currentHost, PartyData.potentialHost e PartyData.migrateData.bestHost.nominee sao campos/estruturas diferentes.");
+                report << QStringLiteral("- NomineeInfo expõe upload, NAT, onLSP, connectivity, cpuSpeed e avgPing; o codigo-fonte consultado nao revela os pesos/ordem do algoritmo nativo que compara esses valores.");
+                report << QStringLiteral("- NAT punch pronto, tipo NAT, conectividade de peer e elegibilidade de host sao sinais separados.");
+                report << QStringLiteral("- O IW4x altera handshake/aceitacao de non-party joinees no processo host. Isso explica a compatibilidade mista; nao prova que esses hooks devam ser copiados para iw4mp.exe Steam.");
 
                 if (!rawResponses.isEmpty()) {
                     report << QStringLiteral("");
