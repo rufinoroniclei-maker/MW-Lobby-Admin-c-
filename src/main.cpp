@@ -3994,8 +3994,8 @@ bool runResearchGuardSelfTests(QString* failure) {
 
     // OOB packets use the four-byte connectionless marker, command line and body.
     const QByteArray oobSample = QByteArray::fromHex("ffffffff") +
-        QByteArray("STATUSRESPONSE\\n\\challenge\\probe-123\\hostname\\Test Host\\n"
-                   "15 42 \\"Player One\\"\\n");
+        QByteArray("STATUSRESPONSE\n\\challenge\\probe-123\\hostname\\Test Host\n"
+                   "15 42 \"Player One\"\n");
     QString oobCommand;
     QByteArray oobBody;
     if (!parseIw4xOobDatagram(oobSample, &oobCommand, &oobBody) ||
