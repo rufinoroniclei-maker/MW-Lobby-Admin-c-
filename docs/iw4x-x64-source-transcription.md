@@ -178,9 +178,11 @@ Arquivo: [Dvar.cpp](https://github.com/iw4x/iw4x-client/blob/e5acc4b041a019e44e6
 A implementação IW4x registra/restaura `party_host` como DVAR read-only (`DVAR_ROM`) porque a build x64 compila o registro e setters originais para fora.
 
 O projeto cria explicitamente o marcador e liga os pontos de transição:
-- `PartyHost_StartParty`: estabelece `party_host = true`;
-- caminho de host migration: estabelece `party_host = true`;
-- `Party_StopParty`: estabelece `party_host = false`.
+- call site `PartyHost_StartParty` na RVA `+0x1122DF`: estabelece `party_host = true`;
+- call site do caminho de host migration na RVA `+0x111DB8`: estabelece `party_host = true`;
+- call site `Party_StopParty` na RVA `+0x10C1DC`: estabelece `party_host = false`.
+
+A função de wrapper do IW4x chama `Dvar_SetBool(dvar, value)` e, separadamente, `Dvar_SetBool(Game::party_host, true/false)`. Isso mostra que o marcador fica sincronizado com as transições de start/migration/stop; não é a seleção de nominee.
 
 A função `Party::IsInLobby()` verifica, em conjunto:
 - não estar no modo dedicado;
@@ -229,6 +231,8 @@ A referência IW4x faz duas alterações distintas:
 1. Coloca o estado de login/LSP no valor 2 e substitui `NET_IsNatPunchReady` por um retorno `true`. O próprio comentário explica que o IWnet não fornece o evento real de NAT punch para o cliente; o projeto simula que a etapa está pronta.
 2. Define um inteiro global usado pelo código nativo como estado de NAT aberto.
 
+As referências identificadas nessa build IW4x são RVA `+0x1B2500` para `NET_IsNatPunchReady`, global `+0x6784F04` para o estado LSP inicial e global `+0x426830` para o tipo/estado NAT que a referência define como aberto. São endereços IW4x, não pontos de patch Steam.
+
 O comentário do projeto classifica a simulação como arriscada, ainda que sem problemas conhecidos naquela implementação. Isto **não** é uma operação no roteador, não cria automaticamente uma regra de port forwarding e não demonstra que cada par consiga estabelecer conexão UDP.
 
 Na estrutura `NomineeInfo`, o código também expõe `NAT` e `connectivity`; em `ClientInfo`, existe `natType`, endereço e `voiceConnectivityBits`. Esses dados são distintos da prontidão global de NAT punch.
@@ -247,7 +251,7 @@ Não existe base para colapsar tudo em um booleano `openNat` ou afirmar que `NET
 Arquivo: [Party.cpp](https://github.com/iw4x/iw4x-client/blob/e5acc4b041a019e44e6cf96195413468bc50277e/src/Components/Modules/Party.cpp)
 
 A referência IW4x desativa a migração em vários pontos:
-- `PartyMigrate_HandlePacket` é substituído por uma função que retorna 0;
+- `PartyMigrate_HandlePacket` no ponto de entrada RVA `+0x1152E0` é substituído por uma função que retorna 0;
 - o caminho de timeout no interior de `PartyHost_Frame` é pulado;
 - `PartyMigrate_Frame` é ignorado;
 - o ramo `PartyClient_HostTimedOut` é alterado;
@@ -378,7 +382,7 @@ Essas VAs são úteis para identificar símbolos e relações dentro da referên
 - limites mínimos para que um cliente possa hospedar;
 - o algoritmo de busca/seleção completo de `PartyHost_Frame`.
 
-O código público chama rotinas nativas do motor por endereço e fornece structs/patches. Os corpos completos dessas rotinas não aparecem como funções C++ reproduzíveis nesse repositório. Portanto, não é correto afirmar que NAT aberto, maior upload ou menor ping, individualmente, garantem a eleição.
+O código público chama rotinas nativas do motor por endereço e fornece structs/patches. A busca no repositório fixado encontra `PartyHost_Frame` apenas em um comentário de `Party.cpp` que explica a inlining do timeout x64; não há corpo C++ de `PartyHost_Frame`, `PartyHost_SearchForGames`, `PartyHost_SetUpPotentialHost`, `PartyHost_TestPotentialHost` ou `PartyMigrate_DetermineBestHost` no código consultado. `Functions.hpp/Functions.cpp` expõem algumas APIs de host, mas não o comparador da eleição. Portanto, não é correto afirmar que NAT aberto, maior upload ou menor ping, individualmente, garantem a eleição.
 
 A referência comunitária Croella que motivou o perfil Force Host modifica slots, timeout e DVARs de matchmaking no contexto de `PartyHost_Frame`. Isso fornece uma hipótese de ajuste de parâmetros durante a busca, mas não prova sozinho que tais valores provoquem vitória numa build Steam diferente.
 
