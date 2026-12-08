@@ -1210,6 +1210,40 @@ bool runProcessDiagnosticSelfTests(QString* failure) {
         return fail(QStringLiteral("portas MW2/Steam esperadas devem entrar no inventario"));
     if (isDiagnosticNetworkPort(80, GameKind::MW2))
         return fail(QStringLiteral("porta web generica nao deve ser classificada como porta MW2/Steam"));
+
+    QString command;
+    QByteArray body;
+    const QByteArray infoPacket =
+        QByteArray::fromHex("ffffffff") +
+        QByteArray("infoResponse\\n\\challenge\\abc123\\hostname\\IW4x Host\\xuid\\ABCDEF");
+    if (!parseIw4xOobDatagram(infoPacket, &command, &body) ||
+        command != QLatin1String("inforesponse"))
+        return fail(QStringLiteral("OOB IW4x infoResponse nao foi reconhecido"));
+    const auto info = parseIw4xInfoString(body);
+    if (info.value(QStringLiteral("challenge")) != QLatin1String("abc123") ||
+        info.value(QStringLiteral("hostname")) != QLatin1String("IW4x Host") ||
+        info.value(QStringLiteral("xuid")) != QLatin1String("ABCDEF"))
+        return fail(QStringLiteral("InfoString IW4x nao extraiu challenge/hostname/XUID"));
+
+    const QByteArray statusPacket =
+        QByteArray::fromHex("ffffffff") +
+        QByteArray("statusResponse\\n\\challenge\\abc123\\sv_hostname\\IW4x Host\\sv_maxclients\\18\\n") +
+        QByteArray("0 0 \\"mw2 dedi gwar2\\"\\n") +
+        QByteArray("0 0 \\"Steam Player\\"\\n\\n");
+    if (!parseIw4xOobDatagram(statusPacket, &command, &body) ||
+        command != QLatin1String("statusresponse"))
+        return fail(QStringLiteral("OOB IW4x statusResponse nao foi reconhecido"));
+    const auto statusInfo = parseIw4xInfoString(body);
+    const auto players = parseIw4xStatusPlayers(body);
+    if (statusInfo.value(QStringLiteral("challenge")) != QLatin1String("abc123") ||
+        statusInfo.value(QStringLiteral("sv_maxclients")) != QLatin1String("18") ||
+        players.size() != 2 ||
+        players.at(0).name != QLatin1String("mw2 dedi gwar2") ||
+        players.at(1).name != QLatin1String("Steam Player"))
+        return fail(QStringLiteral("Roster IW4x score/ping/nickname nao foi decodificado corretamente"));
+
+    if (parseIw4xOobDatagram(QByteArray("not-an-oob-packet"), &command, &body))
+        return fail(QStringLiteral("pacote sem marcador FF FF FF FF foi aceito como OOB"));
     if (failure) failure->clear();
     return true;
 }
