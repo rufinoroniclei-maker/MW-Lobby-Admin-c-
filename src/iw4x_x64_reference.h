@@ -263,7 +263,8 @@ struct PartyStateTransferSnapshot {
     std::int32_t lastMemberIndex = -1;
     std::int32_t unfinishedPartServerTimes[kPartyStatePartCount]{};
     std::size_t partBufferCapacity = kPartyStatePartBufferBytes;
-    std::int32_t lastAcknowledgedStateBySlot[kMaxPartyMembers]{};
+    // Per-member ACK timestamps live in PartyMember::lastPartyStateAck,
+    // represented separately by PartyMemberConnectivitySnapshot.
 };
 
 // src/Proto/party.proto (IW4x source):
