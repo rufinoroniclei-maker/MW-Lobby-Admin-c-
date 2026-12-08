@@ -402,9 +402,10 @@ A referência comunitária Croella que motivou o perfil Force Host modifica slot
 | Perfil Steam x64 | Exige busca e validação independente no hash Steam alvo |
 
 Código transcrito:
-- `src/iw4x_x64_reference.h`: enumerações `MatchType`, parser numérico, fluxo de entrada, transições do marcador `party_host`, métricas de nominee e modelos semânticos de host/NAT.
-- `src/main.cpp`: relatório OOB interpreta os quatro tipos de `matchtype`, identifica o XUID como identidade do host e imprime as semânticas descobertas no código IW4x.
-- `runResearchGuardSelfTests`: testa os valores 0–3, fluxos Steam_JoinLobby/CL_ConnectFromParty, recusa de valores inválidos e transições do marcador.
+- `src/iw4x_x64_reference.h`: enumerações `MatchType`, parser numérico, fluxo de entrada, transições do marcador `party_host`, `NomineeMetrics), modelos de NAT e snapshots semânticos de `PartyHostDetails`, `PartyHostData`, membros, migração, bandwidth test e PartyState multipart.
+- `src/iw4x_x64_reference.h`: parser protobuf da mensagem Playlist, defaults proto3, leitor de varint e hash Jenkins compatível com a implementação MSVC de referência.
+- `src/main.cpp`: relatório OOB interpreta os quatro tipos de `matchtype`, identifica o XUID como identidade do host e imprime as semânticas descobertas no código IW4x; a captura ampla decodifica `playlistResponse` e valida o hash sem carregar a playlist no jogo.
+- `runResearchGuardSelfTests`: testa valores 0–3, fluxos Steam_JoinLobby/CL_ConnectFromParty, transições do marcador, distinção entre currentHost/potentialHost/migration nominee, protobuf de playlist, defaults, campos desconhecidos, truncamento, overflow e vetor Jenkins binário.
 
 ## 12. Próximas provas necessárias no alvo Steam x64
 
