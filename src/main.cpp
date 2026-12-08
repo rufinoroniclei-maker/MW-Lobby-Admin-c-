@@ -3991,6 +3991,28 @@ bool runResearchGuardSelfTests(QString* failure) {
         if (failure) *failure = QStringLiteral("Research guard self-test: ") + message;
         return false;
     };
+
+    // OOB packets use the four-byte connectionless marker, command line and body.
+    const QByteArray oobSample = QByteArray::fromHex("ffffffff") +
+        QByteArray("STATUSRESPONSE\\n\\challenge\\probe-123\\hostname\\Test Host\\n"
+                   "15 42 \\"Player One\\"\\n");
+    QString oobCommand;
+    QByteArray oobBody;
+    if (!parseIw4xOobDatagram(oobSample, &oobCommand, &oobBody) ||
+        oobCommand != QStringLiteral("statusresponse") ||
+        !oobBody.startsWith(QByteArray("\\challenge\\probe-123"))) {
+        return fail(QStringLiteral("OOB parser must normalize commands and preserve the response body"));
+    }
+    const auto oobFields = parseIw4xInfoString(oobBody);
+    const auto oobPlayers = parseIw4xStatusPlayers(oobBody);
+    if (oobFields.value(QStringLiteral("challenge")) != QStringLiteral("probe-123") ||
+        oobFields.value(QStringLiteral("hostname")) != QStringLiteral("Test Host") ||
+        oobPlayers.size() != 1 || oobPlayers.first().score != 15 ||
+        oobPlayers.first().ping != 42 ||
+        oobPlayers.first().name != QStringLiteral("Player One")) {
+        return fail(QStringLiteral("statusResponse parser must separate InfoString metadata from score/ping/nickname rows"));
+    }
+
     PartyPlayerInfo localPlayer;
     localPlayer.internalIp = QStringLiteral("192.168.0.207");
     if (!isLocalPartyPlayer(localPlayer, QSet<QString>{QStringLiteral("192.168.0.207")}))
