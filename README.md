@@ -370,3 +370,10 @@ A referencia Scoudcorp/Ultimate e configurada como Win32/x86 e usa estruturas/en
 Os botoes de preset de console foram renomeados como **legados/experimentais**. Eles apenas copiam texto e nao aplicam configuracoes. Force Host automatico continua desabilitado: nao ha escrita de memoria, injecao de DLL, detour ou alteracao automatica do matchmaking.
 
 O pipeline Windows executa os novos testes Capstone dentro de `--self-test`: decodificacao integral dos 81 bytes da amostra real de `PartyHost_Frame`, tres CALLs diretos e resolucao de uma referencia RIP-relative rotulada como `requireOpenNat`.
+
+
+## Arquitetura standalone MW2 Steam x64
+
+O MW Lobby Admin é um aplicativo independente. **Não requer IW4x, `iw4x.exe`, `iw4x.dll` ou launcher**. O código IW4x serve exclusivamente como referência de engenharia reversa. O alvo de integração é o executável original `iw4mp.exe` da Steam x64, com perfis e endereços validados por hash.
+
+Consulte [a arquitetura standalone](docs/standalone-mw2-architecture.md). Um servidor dedicado real compatível com o cliente original é uma linha de pesquisa separada: exige implementar um runtime de jogo e protocolo compatível, não apenas iniciar o cliente com parâmetros ou bloquear migração. Não será anunciado como funcional até passar por testes reais com clientes Steam.
