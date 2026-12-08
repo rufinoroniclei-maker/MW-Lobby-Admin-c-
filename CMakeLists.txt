@@ -60,6 +60,7 @@ qt_add_executable(MW-Lobby-Admin-Roni
     src/x64_disassembler.h
     src/mw2_forcehost_profile.h
     src/iw4x_nat_migration_profile.h
+    src/iw4x_x64_reference.h
 )
 
 target_compile_definitions(MW-Lobby-Admin-Roni PRIVATE
