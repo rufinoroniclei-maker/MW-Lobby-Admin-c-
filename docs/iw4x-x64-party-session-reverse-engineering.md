@@ -608,3 +608,83 @@ A ausência de um pacote de texto 0partystate na captura anterior não elimina a
 8. Somente depois validar um parser: usar limites de pacote, índices, challenge e chaves de sessão reais; nada de assumir o parser MW2KT 0partystate até casar com bytes da sessão IW4x/Steam observada.
 
 Nenhuma escrita em memória, hook, patch de bytes ou alteração de DVAR foi executada nesta etapa. O progresso desta etapa é documental e de análise estática.
+
+
+## 22. Fluxo completo de conexão com um host P2P IW4x
+
+O código Party.cpp, ServerInfo.cpp e Playlist.cpp permite reconstruir o caminho do cliente que entra na party. Este fluxo também evita confundir a party hospedada pelo cliente com um servidor dedicado.
+
+### 22.1 Descoberta e validação inicial
+
+1. Party::Connect recebe um endereço IP:porta como target. Se as estatísticas locais ainda não estiverem carregadas, o endereço fica pendente e o fluxo só continua depois que LiveStorage_DoWeHaveStats(0) retornar verdadeiro.
+2. O cliente grava target, marca Container.valid, gera um challenge aleatório e envia OOB getinfo ao endpoint.
+3. O host trata getInfo em Party.cpp e responde infoResponse com metadados, incluindo matchtype, mapname, gametype, isPrivate, securityLevel, versão, contagem e capacidade.
+4. O cliente só aceita a resposta enquanto Container.valid estiver ativo e o endereço de origem for exatamente Container.target. Compara também o challenge, verifica nível de segurança, mapa/gametype, senha e compatibilidade de usermap/mod.
+
+O getinfo/infoResponse é o caminho de descoberta e validação do tipo de sessão. Ele não é, por si só, a entrada final na party.
+
+### 22.2 O significado de matchtype
+
+O código diferencia explicitamente:
+- matchtype 0: NO_MATCH, não aceita conexão;
+- matchtype 1: PARTY_LOBBY, party pública; usa getplaylist e depois Steam_JoinLobby;
+- matchtype 2: DEDICATED_MATCH, partida com CL_ConnectFromParty;
+- matchtype 3: PRIVATE_PARTY, party privada; vai para PlaylistContinue sem buscar playlist pública.
+
+No ServerInfo::GetInfo, matchtype 1 é definido quando Party::IsEnabled() e party_host estão ativos. O matchtype 2 depende de Dedicated::IsRunning(). Portanto, o caso do host de party P2P que estamos investigando deve ser distinguido do caminho dedicado, não classificado automaticamente como servidor dedicado.
+
+### 22.3 Playlist pública e autenticação
+
+Para matchtype 1, o cliente envia getplaylist com o valor da senha configurada e inicia um timeout de cinco segundos para a resposta.
+
+No host, Playlist::PlaylistRequest:
+- consulta a senha configurada;
+- se houver senha, compara-a em tempo constante com o payload do pedido;
+- aplica uma limitação de novas tentativas inválidas por IP durante 1000 ms, para dificultar tentativa acelerada de senha;
+- responde playlistInvalidPassword se a senha não conferir;
+- se a requisição for aceita, pega CurrentPlaylistBuffer, que é comprimido com Zlib no caminho de carregamento da playlist;
+- calcula JenkinsOneAtATime sobre o buffer comprimido;
+- monta Proto::Party::Playlist com os campos hash e buffer;
+- serializa o protobuf e envia playlistResponse.
+
+No cliente, Playlist::PlaylistResponse:
+- ignora respostas se não estiver aguardando playlist;
+- exige que a origem seja Party::Target();
+- faz ParseFromString do protobuf;
+- recalcula JenkinsOneAtATime do buffer e compara com o hash recebido;
+- descomprime via Zlib;
+- chama Playlist_ParsePlaylists;
+- somente então chama Party::PlaylistContinue.
+
+Assim, playlistResponse é um protobuf contendo buffer compactado e checksum, não uma lista simples de jogadores. Seu tamanho/formato não deve ser confundido com statusResponse.
+
+### 22.4 Ponte local para o Lobby ID Steam
+
+Party::PlaylistContinue:
+- limpa xblive_privateserver e g_lobbyCreateInProgress;
+- gera um SteamID local usando Sys_Milliseconds(), accountType 8, universe 1 e accountInstance 0x40000;
+- registra LobbyMap[id.bits] = Container.target;
+- chama Steam_JoinLobby(id, 0).
+
+Party::GetLobbyInfo intercepta as consultas pelas chaves addr e port e devolve o IP e a porta do Container.target guardados em LobbyMap. Se o target for loopback, há um ajuste para o IP local real quando disponível.
+
+Isso é uma ponte: o Lobby ID sintético é usado internamente para satisfazer o fluxo de UI/cliente; o mapa de rede aponta ao IP:porta externo do host. Não significa que o lobby Steam oficial contém todos os participantes externos.
+
+### 22.5 Como isso se liga aos non-party joinees
+
+Depois da ponte local, as alterações em AnonymousAddRequest, HandleClientHandshake, SV_DirectConnect e SV_UserinfoChanged removem as premissas de que o cliente precisa estar previamente registrado no mesmo lobby Steam. Isso torna compatível o cenário de um cliente IW4x hospedando uma party e recebendo clientes por um caminho de sessão P2P modificado.
+
+### 22.6 Separação entre os três protocolos úteis para o Lobby Admin
+
+| Comando/resposta | Finalidade | Dados principais |
+|---|---|---|
+| getinfo / infoResponse | descobrir e validar a sessão | challenge, matchtype, hostname/mapa/gametype, capacidade, segurança |
+| getplaylist / playlistResponse | obter a playlist antes de entrar em uma party pública | protobuf com buffer Zlib e hash Jenkins; pode exigir senha |
+| getstatus / statusResponse | consultar metadados e roster de nomes | InfoString, seguida de linhas score ping "nickname" |
+
+O statusResponse não substitui infoResponse nem playlistResponse. Para monitorar jogadores de um host já conhecido, getstatus é a rota de roster mais simples encontrada no código; para entender a conexão completa, os três pares de mensagens devem ser observados separadamente.
+
+Fontes:
+- [Party.cpp](https://github.com/iw4x/iw4x-client/blob/e64b4675db5cbf29f47464eff9aea10d9a67ac3f/src/Components/Modules/Party.cpp)
+- [Playlist.cpp](https://github.com/iw4x/iw4x-client/blob/e64b4675db5cbf29f47464eff9aea10d9a67ac3f/src/Components/Modules/Playlist.cpp)
+- [ServerInfo.cpp](https://github.com/iw4x/iw4x-client/blob/e64b4675db5cbf29f47464eff9aea10d9a67ac3f/src/Components/Modules/ServerInfo.cpp)
