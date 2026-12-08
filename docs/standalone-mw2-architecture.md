@@ -1,15 +1,19 @@
 # Arquitetura standalone — MW Lobby Admin
 
-## Objetivo
+## Objetivo principal confirmado
 
-Entregar o MW Lobby Admin como um aplicativo Windows independente, sem exigir IW4x, `iw4x.exe`, `iw4x.dll`, launcher ou runtime de terceiros. O alvo primário é o executável original MW2 Steam x64 (`iw4mp.exe`), identificado por perfil de build e hash.
+Entregar o MW Lobby Admin como um aplicativo Windows independente que acompanha e controla externamente o jogo original MW2 Steam x64 (`iw4mp.exe`). O jogo continua executando a partida; o nosso EXE fornece monitoramento, diagnóstico e controles próprios de lobby/host.
+
+Não usar, iniciar, carregar ou depender de IW4x, `iw4x.exe`, `iw4x.dll`, launcher ou runtime de terceiros. O código-fonte do IW4x será exclusivamente uma referência técnica para compreender comportamentos e algoritmos.
+
+O escopo principal não é criar um servidor dedicado autônomo. O alvo é administrar a sessão P2P criada pelo próprio jogo Steam, incluindo identificar o host, entender a eleição inicial, monitorar jogadores e, quando comprovado, controlar o estado do host.
 
 O código-fonte do IW4x será usado somente como referência técnica para compreender funções, estados, protocolos e fluxos de lobby/servidor. Não serão carregados componentes do IW4x nem copiados seus endereços de memória para o binário Steam.
 
 ## Linguagem e distribuição
 
 - **C++** continua sendo a linguagem principal: a base existente é C++/Qt, e a integração com Win32, processos x64, sockets, memória e captura de rede é nativa.
-- Manter o padrão de linguagem já suportado pelo projeto até que uma necessidade concreta justifique elevar a versão. C++20 pode ser adotado após o build e os testes da base, mas não é requisito para a arquitetura standalone.
+- Manter **C++17**, já configurado e usado pela base. C++17 é plenamente adequado para Win32 x64, Qt, sockets, captura Npcap e integração de processo; elevar para C++20 não entrega benefício funcional necessário neste estágio.
 - Qt é a camada de interface; CMake é o sistema de build.
 - O produto final desejado é um único `MW-Lobby-Admin.exe` distribuível. Dependências de runtime devem ser ligadas estaticamente ou empacotadas de forma controlada. Não depender de `iw4x.exe`, `iw4x.dll` nem de um launcher externo.
 - O projeto não redistribui executáveis, DLLs, fastfiles ou outros assets proprietários do jogo.
@@ -49,10 +53,8 @@ O código-fonte do IW4x será usado somente como referência técnica para compr
 - Só disponibilizar Force Host quando o perfil da build, pré-condições, transições e rollback estiverem comprovados.
 - Não prometer servidor dedicado enquanto o processo ainda for uma partida P2P cujo host é um cliente.
 
-### 7. Servidor dedicado standalone (pesquisa separada)
-Um servidor dedicado verdadeiro para o protocolo/cliente MW2 Steam original não é criado simplesmente por abrir uma porta, definir um DVAR ou impedir migração. Ele exige um runtime servidor que implemente handshake, autenticação/sessão, protocolo de rede, sincronização de estado, lógica de jogo, mapas e demais recursos compatíveis.
-
-Esse runtime será um projeto separado e incremental, iniciado por análise documental e testes offline. Não será apresentado como funcional até que clientes Steam originais consigam conectar, jogar e completar uma partida de teste. O executável MW Lobby Admin poderá gerenciar esse runtime quando existir; não dependerá do IW4x.
+### 7. Limite do escopo
+Não desenvolver um servidor dedicado independente nesta linha principal. O programa administra o processo de jogo original e a sessão P2P do MW2 Steam. Não prometer que abrir portas, alterar NAT ou bloquear migração transforma o cliente em servidor dedicado.
 
 ## Módulos de software
 
