@@ -3940,6 +3940,10 @@ QString lobbyParameterCategory(const QString& name) {
     if (name == QStringLiteral("party_hostmigration") ||
         name.startsWith(QStringLiteral("partymigrate_")))
         return QStringLiteral("Migracao do host");
+    if (name.startsWith(QStringLiteral("badhost_")))
+        return QStringLiteral("Qualidade do host / criterio de encerramento");
+    if (name.startsWith(QStringLiteral("bandwidthtest_")))
+        return QStringLiteral("Teste de largura de banda / capacidade de rede");
     if (name == QStringLiteral("requireOpenNat") ||
         name == QStringLiteral("Live_CanHostServer") ||
         name == QStringLiteral("CanHostServer") ||
@@ -7729,6 +7733,18 @@ private:
             QStringLiteral("partymigrate_timeout"),
             QStringLiteral("partymigrate_timeoutmax"),
             QStringLiteral("badhost_endGameIfISuck"),
+            QStringLiteral("badhost_debug"),
+            QStringLiteral("badhost_maxDoISuckFrames"),
+            QStringLiteral("badhost_maxHappyPingTime"),
+            QStringLiteral("badhost_minPercentClientsUnhappyToSuck"),
+            QStringLiteral("badhost_minTotalClientsForHappyTest"),
+            QStringLiteral("bandwidthtest_announceinterval"),
+            QStringLiteral("bandwidthtest_duration"),
+            QStringLiteral("bandwidthtest_enable"),
+            QStringLiteral("bandwidthtest_maxpacketsize"),
+            QStringLiteral("bandwidthtest_quota"),
+            QStringLiteral("bandwidthtest_rounds"),
+            QStringLiteral("bandwidthtest_timeout"),
             QStringLiteral("onlinegame"),
             QStringLiteral("onlinegameandhost"),
             QStringLiteral("onlineunrankedgameandhost"),
@@ -8309,7 +8325,18 @@ private:
             QStringLiteral("party_searchPauseTime"),
             QStringLiteral("party_maxTeamDiff"),
             QStringLiteral("bandwidthtest_enable"),
+            QStringLiteral("bandwidthtest_duration"),
+            QStringLiteral("bandwidthtest_maxpacketsize"),
+            QStringLiteral("bandwidthtest_quota"),
+            QStringLiteral("bandwidthtest_rounds"),
+            QStringLiteral("bandwidthtest_timeout"),
             QStringLiteral("party_autoTeams"),
+            QStringLiteral("party_connectToOthers"),
+            QStringLiteral("badhost_endGameIfISuck"),
+            QStringLiteral("badhost_maxDoISuckFrames"),
+            QStringLiteral("badhost_maxHappyPingTime"),
+            QStringLiteral("badhost_minPercentClientsUnhappyToSuck"),
+            QStringLiteral("badhost_minTotalClientsForHappyTest"),
             QStringLiteral("partymigrate_pingtest_retry"),
             QStringLiteral("partymigrate_pingtest_timeout"),
             QStringLiteral("partymigrate_selectiontime"),
@@ -8807,7 +8834,14 @@ private:
             QStringLiteral("bandwidthtest_enable"), QStringLiteral("party_connectTimeout"),
             QStringLiteral("party_minplayers"), QStringLiteral("party_maxplayers"),
             QStringLiteral("party_matchedPlayerCount"), QStringLiteral("party_searchPauseTime"),
-            QStringLiteral("party_maxTeamDiff"), QStringLiteral("partymigrate_pingtest_retry"),
+            QStringLiteral("party_maxTeamDiff"), QStringLiteral("party_connectToOthers"),
+            QStringLiteral("badhost_endGameIfISuck"), QStringLiteral("badhost_maxDoISuckFrames"),
+            QStringLiteral("badhost_maxHappyPingTime"),
+            QStringLiteral("badhost_minPercentClientsUnhappyToSuck"),
+            QStringLiteral("badhost_minTotalClientsForHappyTest"),
+            QStringLiteral("bandwidthtest_duration"), QStringLiteral("bandwidthtest_maxpacketsize"),
+            QStringLiteral("bandwidthtest_quota"), QStringLiteral("bandwidthtest_rounds"),
+            QStringLiteral("bandwidthtest_timeout"), QStringLiteral("partymigrate_pingtest_retry"),
             QStringLiteral("partymigrate_pingtest_timeout"), QStringLiteral("partymigrate_selectiontime"),
             QStringLiteral("partymigrate_cpuBonusThreshold"), QStringLiteral("partymigrate_cpuBonusPing"),
             QStringLiteral("partymigrate_broadcast_interval"), QStringLiteral("partymigrate_timeout"),
