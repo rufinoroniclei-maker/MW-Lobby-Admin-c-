@@ -1215,7 +1215,7 @@ bool runProcessDiagnosticSelfTests(QString* failure) {
     QByteArray body;
     const QByteArray infoPacket =
         QByteArray::fromHex("ffffffff") +
-        QByteArray("infoResponse\\n\\challenge\\abc123\\hostname\\IW4x Host\\xuid\\ABCDEF");
+        QByteArray("infoResponse\n\\challenge\\abc123\\hostname\\IW4x Host\\xuid\\ABCDEF");
     if (!parseIw4xOobDatagram(infoPacket, &command, &body) ||
         command != QLatin1String("inforesponse"))
         return fail(QStringLiteral("OOB IW4x infoResponse nao foi reconhecido"));
@@ -1227,9 +1227,9 @@ bool runProcessDiagnosticSelfTests(QString* failure) {
 
     const QByteArray statusPacket =
         QByteArray::fromHex("ffffffff") +
-        QByteArray("statusResponse\\n\\challenge\\abc123\\sv_hostname\\IW4x Host\\sv_maxclients\\18\\n") +
-        QByteArray("0 0 \\"mw2 dedi gwar2\\"\\n") +
-        QByteArray("0 0 \\"Steam Player\\"\\n\\n");
+        QByteArray("statusResponse\n\\challenge\\abc123\\sv_hostname\\IW4x Host\\sv_maxclients\\18\n") +
+        QByteArray("0 0 \\"mw2 dedi gwar2\\"\n") +
+        QByteArray("0 0 \\"Steam Player\\"\n\n");
     if (!parseIw4xOobDatagram(statusPacket, &command, &body) ||
         command != QLatin1String("statusresponse"))
         return fail(QStringLiteral("OOB IW4x statusResponse nao foi reconhecido"));
