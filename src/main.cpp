@@ -5406,191 +5406,72 @@ public:
         auto* root = new QWidget(this);
         auto* layout = new QVBoxLayout(root);
 
-        // Jogo detectado
+        // Interface principal: controles operacionais, sem botoes de teste/sondas internas.
         auto* gameRow = new QHBoxLayout();
-        gameLabel_ = new QLabel(QStringLiteral("Jogo: detectando..."));
-        detectButton_ = new QPushButton(QStringLiteral("Detectar MW2/MW3"));
-        gameRow->addWidget(gameLabel_, 1);
-        gameRow->addWidget(detectButton_);
-        autoCaptureCheck_ = new QCheckBox(QStringLiteral("Captura automatica ao abrir MW2 (recomendado)"));
+        gameLabel_ = new QLabel(QStringLiteral("Jogo: detectando MW2 Steam x64..."));
+        autoCaptureCheck_ = new QCheckBox(QStringLiteral("Captura automatica"));
         autoCaptureCheck_->setChecked(true);
+        gameRow->addWidget(gameLabel_, 1);
         gameRow->addWidget(autoCaptureCheck_);
         layout->addLayout(gameRow);
 
-        auto* top = new QHBoxLayout();
-        auto* adapterLabel = new QLabel(QStringLiteral("Interface (somente Realtek):"));
-        top->addWidget(adapterLabel);
+        auto* adapterRow = new QHBoxLayout();
+        adapterRow->addWidget(new QLabel(QStringLiteral("Interface de rede:")));
         adapters_ = new QComboBox();
-        adapters_->setMinimumWidth(400);
+        adapters_->setMinimumWidth(360);
         adapters_->setToolTip(QStringLiteral(
-            "Somente interfaces identificadas como Realtek pela descricao do Windows/Npcap aparecem aqui."));
-        top->addWidget(adapters_, 1);
-        refreshButton_ = new QPushButton(QStringLiteral("Atualizar Realtek"));
-        top->addWidget(refreshButton_);
-        layout->addLayout(top);
+            "Interface Npcap identificada como Realtek. A captura utiliza somente a interface selecionada."));
+        adapterRow->addWidget(adapters_, 1);
+        refreshButton_ = new QPushButton(QStringLiteral("Atualizar interfaces"));
+        adapterRow->addWidget(refreshButton_);
+        layout->addLayout(adapterRow);
 
-        auto* controls = new QHBoxLayout();
+        auto* actions = new QHBoxLayout();
         startButton_ = new QPushButton(QStringLiteral("Iniciar captura"));
         stopButton_ = new QPushButton(QStringLiteral("Parar captura"));
         stopButton_->setEnabled(false);
-        memNickButton_ = new QPushButton(QStringLiteral("Ler nicks da memoria"));
-        blockButton_ = new QPushButton(QStringLiteral("Bloquear IP"));
-        unblockButton_ = new QPushButton(QStringLiteral("Desbloquear IP"));
-        exportButton_ = new QPushButton(QStringLiteral("Exportar CSV"));
-        roomDiagnosticButton_ = new QPushButton(QStringLiteral("Diagnosticar sala IW4x + Steam"));
-        iw4xStatusButton_ = new QPushButton(QStringLiteral("Consultar host IW4x / jogadores"));
-        iw4xStatusButton_->setToolTip(QStringLiteral(
-            "Envia consultas UDP OOB getinfo/getstatus ao endpoint selecionado. Le somente hostname, metadados publicos e nomes do roster; nao altera o jogo."));
+        roomDiagnosticButton_ = new QPushButton(QStringLiteral("Captura ampla / salvar PCAP"));
         roomDiagnosticButton_->setToolTip(QStringLiteral(
-            "Inicia uma captura UDP ampla, sem restringir portas a 28960/3000/3001. Ao finalizar, salva o PCAP e um relatorio de endpoints observados."));
-        copyPartyDiagnosticButton_ = new QPushButton(QStringLiteral("Copiar diagnostico dos jogadores"), root);
+            "Captura UDP IPv4 sem restringir a porta remota e salva o PCAP para análise."));
+        iw4xStatusButton_ = new QPushButton(QStringLiteral("Consultar metadados OOB"));
+        iw4xStatusButton_->setToolTip(QStringLiteral(
+            "Consulta getinfo/getstatus em um endpoint informado ou observado. A porta remota é variável."));
+        exportButton_ = new QPushButton(QStringLiteral("Exportar jogadores CSV"));
+        actions->addWidget(startButton_);
+        actions->addWidget(stopButton_);
+        actions->addWidget(roomDiagnosticButton_);
+        actions->addWidget(iw4xStatusButton_);
+        actions->addStretch();
+        actions->addWidget(exportButton_);
+        layout->addLayout(actions);
+
+        // Mantido oculto: recebe habilitação interna quando um diagnóstico de roster fica disponível.
+        copyPartyDiagnosticButton_ = new QPushButton(QStringLiteral("Copiar diagnóstico dos jogadores"), root);
         copyPartyDiagnosticButton_->hide();
         copyPartyDiagnosticButton_->setEnabled(false);
-        controls->addWidget(startButton_);
-        controls->addWidget(stopButton_);
-        controls->addWidget(roomDiagnosticButton_);
-        controls->addWidget(iw4xStatusButton_);
-        controls->addWidget(memNickButton_);
-        controls->addWidget(blockButton_);
-        controls->addWidget(unblockButton_);
-        controls->addStretch();
-        controls->addWidget(exportButton_);
-        layout->addLayout(controls);
 
-        // Force Host
-        auto* fhBox = new QGroupBox(QStringLiteral("FORCE HOST DIRETO — EXPERIMENTAL / ELEIÇÃO AINDA NÃO VALIDADA"));
-        auto* fh = new QVBoxLayout(fhBox);
-        auto* r1 = new QHBoxLayout();
-        r1->addWidget(new QLabel(QStringLiteral("Processo:")));
         processNameEdit_ = new QLineEdit(QStringLiteral("iw4mp.exe"));
-        processNameEdit_->setMaximumWidth(160);
-        r1->addWidget(processNameEdit_);
+        processNameEdit_->hide();
         offsetEdit_ = new QLineEdit(QStringLiteral("—"));
-        offsetEdit_->setMaximumWidth(160);
-        offsetEdit_->setReadOnly(true);
         offsetEdit_->hide();
         patternEdit_ = new QLineEdit(defaultAobFor(GameKind::MW2), root);
         patternEdit_->hide();
-        r1->addStretch();
-        fh->addLayout(r1);
 
-        auto* reportRow = new QHBoxLayout();
-        generateReportButton_ = new QPushButton(QStringLiteral("GERAR RELATORIO COMPLETO"));
-        generateReportButton_->setMinimumHeight(44);
-        generateReportButton_->setToolTip(QStringLiteral(
-            "Executa os testes locais e gera o diagnostico completo do iw4mp.exe Steam x64 em modo somente leitura."));
-        saveReportButton_ = new QPushButton(QStringLiteral("SALVAR TXT"));
-        saveReportButton_->setMinimumHeight(44);
-        saveReportButton_->setEnabled(false);
-        saveReportButton_->setToolTip(QStringLiteral("Salva o ultimo relatorio completo em um arquivo de texto .txt."));
-        reportRow->addWidget(generateReportButton_, 2);
-        reportRow->addWidget(saveReportButton_, 1);
-        fh->addLayout(reportRow);
-
-        auto* r3 = new QHBoxLayout();
-        forceHostButton_ = new QPushButton(QStringLiteral("Force Host direto experimental"));
+        auto* hostBox = new QGroupBox(QStringLiteral("CONTROLE DE HOST"));
+        auto* hostLayout = new QHBoxLayout(hostBox);
+        forceHostButton_ = new QPushButton(QStringLiteral("Force Host — aguardando validação"));
         forceHostButton_->setCheckable(true);
         forceHostButton_->setEnabled(false);
         forceHostButton_->setMinimumHeight(38);
-        r3->addWidget(forceHostButton_);
-        forceHostStatus_ = new QLabel(QStringLiteral("Aguardando iw4mp.exe Steam x64"));
+        forceHostStatus_ = new QLabel(QStringLiteral(
+            "A engenharia reversa IW4x x64 está em andamento. O controle será habilitado quando o perfil Steam x64 e o resultado da eleição forem validados."));
         forceHostStatus_->setWordWrap(true);
-        r3->addWidget(forceHostStatus_, 1);
-        fh->addLayout(r3);
-        // A estratégia IW4x x64 fica acima do Force Host direto experimental.
-        // Prioridade 1: NAT punch readiness (função concreta do Network.cpp).
-        // Prioridade 2: NAT aberto + neutralização da migração (Party.cpp).
-        // A elegibilidade CanHostServer da referência Scoudcorp é separada.
-        auto* iw4xBox = new QGroupBox(QStringLiteral(
-            "REFERÊNCIA IW4x — NÃO APLICAR DIRETAMENTE: NAT / MIGRAÇÃO"));
-        auto* iw4xLayout = new QVBoxLayout(iw4xBox);
-        auto* natPunchRow = new QHBoxLayout();
-        auto* natPunchButton = new QPushButton(QStringLiteral(
-            "PRIORIDADE 1 — NET_IsNatPunchReady: retornar true"));
-        natPunchButton->setEnabled(false);
-        natPunchButton->setToolTip(QStringLiteral(
-            "Reproduz IW4x x64 Network.cpp: RVA +0x1B2500 recebe B0 01 C3 90 90 90: retorno true seguido de 3 NOPs, cobrindo as duas instrucoes originais (6 bytes). "
-            "O botão principal aplica o stub junto com NAT aberto e bloqueio de migração, após validar o processo."));
-        natPunchRow->addWidget(natPunchButton);
-        auto* natPunchStatus = new QLabel(QStringLiteral(
-            "IW4x x64: NET_IsNatPunchReady -> B0 01 C3. Isso libera a verificação de prontidão do NAT; "
-            "não equivale à decisão Live_CanHostServer e não elege sozinho o host."));
-        natPunchStatus->setWordWrap(true);
-        natPunchRow->addWidget(natPunchStatus, 1);
-        iw4xLayout->addLayout(natPunchRow);
-        auto* eligibilityRow = new QHBoxLayout();
-        auto* eligibilityButton = new QPushButton(QStringLiteral(
-            "PRIORIDADE 3 — Live_CanHostServer / elegibilidade de host"));
-        eligibilityButton->setEnabled(false);
-        eligibilityButton->setToolTip(QStringLiteral(
-            "Scoudcorp x86 retorna true em Live_CanHostServer(int). Essa função não aparece no IW4x atual; "
-            "a lógica equivalente do Steam x64 precisa ser localizada separadamente."));
-        eligibilityRow->addWidget(eligibilityButton);
-        auto* eligibilityStatus = new QLabel(QStringLiteral(
-            "Scoudcorp: Live_CanHostServer(int) -> true (referência Win32/x86, VA 0x5C7430). "
-            "Não existe essa função literal no código-fonte IW4x x64 atual; não copiamos seu endereço x86."));
-        eligibilityStatus->setWordWrap(true);
-        eligibilityRow->addWidget(eligibilityStatus, 1);
-        iw4xLayout->addLayout(eligibilityRow);
-        auto* iw4xRow = new QHBoxLayout();
-        steamNatMigrationButton_ = new QPushButton(QStringLiteral(
-            "Perfil de referência IW4x — aplicação Steam bloqueada"));
-        steamNatMigrationButton_->setCheckable(true);
-        steamNatMigrationButton_->setEnabled(false);
-        steamNatMigrationButton_->setMinimumHeight(38);
-        iw4xRow->addWidget(steamNatMigrationButton_);
-        steamNatMigrationStatus_ = new QLabel(QStringLiteral(
-            "Aguardando iw4mp.exe Steam x64."));
-        steamNatMigrationStatus_->setWordWrap(true);
-        iw4xRow->addWidget(steamNatMigrationStatus_, 1);
-        iw4xLayout->addLayout(iw4xRow);
-        auto* iw4xNote = new QLabel(QStringLiteral(
-            "Perfil x64 derivado do IW4x funcional: NET_IsNatPunchReady em +0x1B2500 recebe B0 01 C3 + 3 NOPs (6 bytes alinhados); "
-            "NAT global=1; três pontos de migração do Party.cpp. O relatório Steam confirma o pré-byte 0xCD "
-            "em +0x10EC66 dentro do Jcc em +0x10EC64. A aplicação exige SHA-256 exato, PE/ASLR, página "
-            "executável, fronteiras Capstone e pré-imagem das instruções conhecidas. Isso libera a verificação "
-            "de NAT pronto e desativa migração, mas não substitui a decisão de elegibilidade de host nem "
-            "garante eleição inicial. Sem migração, se o host cair a sala pode terminar. Pontos extras do "
-            "IW4x permanecem somente leitura até confirmação adicional."));
-        iw4xNote->setWordWrap(true);
-        iw4xLayout->addWidget(iw4xNote);
-        auto* natScanRow = new QHBoxLayout();
-        natMigrationScanButton_ = new QPushButton(QStringLiteral(
-            "Analisar funcoes NAT / Party / migracao (somente leitura)"));
-        natMigrationScanButton_->setMinimumHeight(36);
-        natMigrationScanButton_->setToolTip(QStringLiteral(
-            "Valida o iw4mp.exe perfilado, enumera secoes PE/.pdata, procura strings e referencias RIP-relative e decodifica funcoes candidatas. Nunca escreve na memoria."));
-        natMigrationScanStatus_ = new QLabel(QStringLiteral(
-            "Scanner de funcoes aguardando iw4mp.exe Steam x64."));
-        natMigrationScanStatus_->setWordWrap(true);
-        natScanRow->addWidget(natMigrationScanButton_);
-        natScanRow->addWidget(natMigrationScanStatus_, 1);
-        iw4xLayout->addLayout(natScanRow);
-        layout->addWidget(iw4xBox);
-        layout->addWidget(fhBox);
-
-        // Monitor de coleta observacional: registra amostras sem escrever na memoria do jogo.
-        auto* monitorBox = new QGroupBox(QStringLiteral("MONITOR DE COLETA EM TEMPO REAL (somente leitura)"));
-        auto* monitorLayout = new QVBoxLayout(monitorBox);
-        auto* monitorControls = new QHBoxLayout();
-        monitorStartButton_ = new QPushButton(QStringLiteral("Iniciar coleta"));
-        monitorStopButton_ = new QPushButton(QStringLiteral("Parar coleta"));
-        monitorStopButton_->setEnabled(false);
-        monitorElapsedLabel_ = new QLabel(QStringLiteral("Tempo: 00:00 / 02:00"));
-        monitorElapsedLabel_->setMinimumWidth(190);
-        monitorStateLabel_ = new QLabel(QStringLiteral("Aguardando inicio"));
-        monitorControls->addWidget(monitorStartButton_);
-        monitorControls->addWidget(monitorStopButton_);
-        monitorControls->addWidget(monitorElapsedLabel_);
-        monitorControls->addWidget(monitorStateLabel_, 1);
-        monitorLayout->addLayout(monitorControls);
-        monitorDetailsLabel_ = new QLabel(QStringLiteral("Registros: 0 | Endpoints: 0 | Jogadores: 0 | Partystate: aguardando"));
-        monitorDetailsLabel_->setWordWrap(true);
-        monitorLayout->addWidget(monitorDetailsLabel_);
-        layout->addWidget(monitorBox);
+        hostLayout->addWidget(forceHostButton_);
+        hostLayout->addWidget(forceHostStatus_, 1);
+        layout->addWidget(hostBox);
 
         search_ = new QLineEdit();
-        search_->setPlaceholderText(QStringLiteral("Filtrar..."));
+        search_->setPlaceholderText(QStringLiteral("Filtrar jogadores..."));
         layout->addWidget(search_);
 
         table_ = new QTableWidget(0, 4);
@@ -5605,11 +5486,10 @@ public:
         table_->setSortingEnabled(true);
         layout->addWidget(table_, 1);
 
-        status_ = new QLabel(QStringLiteral("Pronto."));
+        status_ = new QLabel(QStringLiteral("Pronto — aguardando MW2 Steam."));
         layout->addWidget(status_);
         setCentralWidget(root);
 
-        connect(detectButton_, &QPushButton::clicked, this, [this] { detectAndApplyGame(); });
         connect(refreshButton_, &QPushButton::clicked, this, [this] {
             loadAdapters();
             autoCaptureAttemptedPid_ = 0;
@@ -5635,50 +5515,11 @@ public:
             else if (enabled)
                 monitorGameProcess();
         });
-        connect(memNickButton_, &QPushButton::clicked, this, [this] { readNicksFromMemory(); });
-        connect(blockButton_, &QPushButton::clicked, this, [this] { changeFirewall(true); });
-        connect(unblockButton_, &QPushButton::clicked, this, [this] { changeFirewall(false); });
         connect(exportButton_, &QPushButton::clicked, this, [this] { exportCsv(); });
-        connect(copyPartyDiagnosticButton_, &QPushButton::clicked, this, [this] {
-            if (lastPartyDiagnosticReport_.isEmpty())
-                return;
-            QApplication::clipboard()->setText(lastPartyDiagnosticReport_);
-            status_->setText(QStringLiteral("Diagnostico partystate copiado para a area de transferencia."));
-        });
-        connect(monitorStartButton_, &QPushButton::clicked, this, [this] { startTelemetryCollection(); });
-        connect(monitorStopButton_, &QPushButton::clicked, this, [this] { stopTelemetryCollection(); });
-        connect(search_, &QLineEdit::textChanged, this, [this] { filterRows(); });
-        connect(generateReportButton_, &QPushButton::clicked, this,
-                [this] { generateCompleteDiagnosticReport(); });
-        connect(saveReportButton_, &QPushButton::clicked, this,
-                [this] { saveReportToTxt(); });
         connect(forceHostButton_, &QPushButton::toggled, this, [this](bool on) {
             if (on) startForceHost(); else stopForceHost();
         });
-        connect(steamNatMigrationButton_, &QPushButton::toggled, this, [this](bool on) {
-            if (on) startMw2SteamNatMigrationPattern(); else stopMw2SteamNatMigrationPattern();
-        });
-        connect(natMigrationScanButton_, &QPushButton::clicked, this, [this] {
-            const DWORD pid = monitoredProcessId_;
-            if (pid == 0 || game_ != GameKind::MW2) {
-                natMigrationScanStatus_->setText(QStringLiteral(
-                    "Abra o MW2 pela Steam antes de iniciar o scan."));
-                return;
-            }
-            natMigrationScanButton_->setEnabled(false);
-            natMigrationScanStatus_->setText(QStringLiteral(
-                "Lendo secoes PE, strings, referencias RIP e funcoes .pdata..."));
-            QApplication::setOverrideCursor(Qt::WaitCursor);
-            const QString report = buildMw2SteamNatMigrationReadOnlyScan(pid);
-            QApplication::restoreOverrideCursor();
-            lastNatMigrationScanReport_ = report;
-            QApplication::clipboard()->setText(report);
-            natMigrationScanButton_->setEnabled(true);
-            natMigrationScanStatus_->setText(QStringLiteral(
-                "Relatorio copiado. Cole o conteudo completo nesta conversa."));
-            status_->setText(QStringLiteral(
-                "Scan NAT/Party/migracao concluido em modo somente leitura; relatorio copiado."));
-        });
+        connect(search_, &QLineEdit::textChanged, this, [this] { filterRows(); });
 
         loadAdapters();
         monitorGameProcess();
@@ -6113,6 +5954,12 @@ private:
                 QMap<QString, QString> statusFields;
                 QList<Iw4xStatusPlayer> players;
                 QStringList rawResponses;
+                QMap<QString, int> observedCommands;
+                int datagramsFromEndpoint = 0;
+                int datagramsFromOtherEndpoints = 0;
+                int nonOobDatagrams = 0;
+                int challengeMismatches = 0;
+                int unexpectedOobCommands = 0;
                 QElapsedTimer waitTimer;
                 waitTimer.start();
 
@@ -6139,38 +5986,61 @@ private:
                     if (received <= 0)
                         continue;
                     if (sender.sin_addr.s_addr != target.sin_addr.s_addr ||
-                        sender.sin_port != target.sin_port)
+                        sender.sin_port != target.sin_port) {
+                        ++datagramsFromOtherEndpoints;
                         continue;
+                    }
+                    ++datagramsFromEndpoint;
 
                     const QByteArray packet(buffer, received);
                     QString command;
                     QByteArray body;
-                    if (!parseIw4xOobDatagram(packet, &command, &body))
+                    if (!parseIw4xOobDatagram(packet, &command, &body)) {
+                        ++nonOobDatagrams;
                         continue;
+                    }
+                    ++observedCommands[command];
 
                     if (command == QLatin1String("infoResponse")) {
                         const auto fields = parseIw4xInfoString(body);
-                        if (fields.value(QStringLiteral("challenge")).toLatin1() != challenge)
+                        if (fields.value(QStringLiteral("challenge")).toLatin1() != challenge) {
+                            ++challengeMismatches;
                             continue;
+                        }
                         infoFields = fields;
                         gotInfo = true;
                         rawResponses << QStringLiteral("infoResponse:\n%1")
                             .arg(QString::fromUtf8(body).trimmed());
                     } else if (command == QLatin1String("statusResponse")) {
                         const auto fields = parseIw4xInfoString(body);
-                        if (fields.value(QStringLiteral("challenge")).toLatin1() != challenge)
+                        if (fields.value(QStringLiteral("challenge")).toLatin1() != challenge) {
+                            ++challengeMismatches;
                             continue;
+                        }
                         statusFields = fields;
                         players = parseIw4xStatusPlayers(body);
                         gotStatus = true;
                         rawResponses << QStringLiteral("statusResponse:\n%1")
                             .arg(QString::fromUtf8(body).trimmed());
+                    } else {
+                        ++unexpectedOobCommands;
                     }
                 }
 
                 closesocket(querySocket);
                 report << QStringLiteral("Resposta getinfo: %1").arg(gotInfo ? QStringLiteral("recebida e challenge validado") : QStringLiteral("nao recebida"));
                 report << QStringLiteral("Resposta getstatus: %1").arg(gotStatus ? QStringLiteral("recebida e challenge validado") : QStringLiteral("nao recebida"));
+                report << QStringLiteral("Datagramas recebidos do endpoint consultado: %1").arg(datagramsFromEndpoint);
+                report << QStringLiteral("Datagramas recebidos de outros endpoints (ignorados): %1").arg(datagramsFromOtherEndpoints);
+                report << QStringLiteral("Datagramas do endpoint sem cabecalho OOB valido: %1").arg(nonOobDatagrams);
+                report << QStringLiteral("Respostas com challenge diferente/ausente: %1").arg(challengeMismatches);
+                report << QStringLiteral("Outros comandos OOB recebidos: %1").arg(unexpectedOobCommands);
+                if (!observedCommands.isEmpty()) {
+                    QStringList commandSummary;
+                    for (auto it = observedCommands.cbegin(); it != observedCommands.cend(); ++it)
+                        commandSummary << QStringLiteral("%1=%2").arg(it.key()).arg(it.value());
+                    report << QStringLiteral("Comandos OOB observados: %1").arg(commandSummary.join(QStringLiteral(", ")));
+                }
 
                 auto field = [](const QMap<QString, QString>& values,
                                 const QString& key, const QString& fallbackKey = QString()) {
