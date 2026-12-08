@@ -390,3 +390,11 @@ O pipeline Windows executa os novos testes Capstone dentro de `--self-test`: dec
 O MW Lobby Admin é um aplicativo independente. **Não requer IW4x, `iw4x.exe`, `iw4x.dll` ou launcher**. O código IW4x serve exclusivamente como referência de engenharia reversa. O alvo de integração é o executável original `iw4mp.exe` da Steam x64, com perfis e endereços validados por hash.
 
 Consulte [a arquitetura standalone](docs/standalone-mw2-architecture.md). Um servidor dedicado real compatível com o cliente original é uma linha de pesquisa separada: exige implementar um runtime de jogo e protocolo compatível, não apenas iniciar o cliente com parâmetros ou bloquear migração. Não será anunciado como funcional até passar por testes reais com clientes Steam.
+
+## Transcrição detalhada da referência IW4x x64
+
+A análise dos fluxos de party/host, OOB, matchtype, Lobby ID local, handshake de clientes externos, NAT punch, migração e estruturas internas foi transcrita em [docs/iw4x-x64-source-transcription.md](docs/iw4x-x64-source-transcription.md).
+
+O modelo semântico de referência utilizado pelo código está em [src/iw4x_x64_reference.h](src/iw4x_x64_reference.h). Ele não é overlay de memória e não deve ser interpretado como layout do executável Steam.
+
+O relatório de consulta OOB identifica `matchtype` 0–3, mostra o caminho de entrada correspondente e descreve corretamente que o XUID em `getinfo` é o do host. Os testes desse mapeamento são executados pelo self-test do pipeline Windows.
