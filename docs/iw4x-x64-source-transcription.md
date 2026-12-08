@@ -195,7 +195,7 @@ O código separa:
 - `PartyData.currentHost`;
 - `PartyData.potentialHost`;
 - `PartyData.areWeHost`;
-- `MigrateData.bestHost.nominee);
+- `MigrateData.bestHost.nominee`;
 - marcador `party_host`.
 
 O MW Lobby Admin deve manter esses conceitos separados. Não deve marcar um candidato como host só porque seu nickname aparece primeiro, porque tem mais tráfego ou porque um DVAR chamado host aparece no binário.
