@@ -399,3 +399,10 @@ O modelo semântico de referência utilizado pelo código está em [src/iw4x_x64
 Na captura ampla, o aplicativo também reconhece `playlistResponse`, decodifica a mensagem protobuf da referência IW4x e compara o Jenkins hash do buffer comprimido. Ele não envia `getplaylist`, não solicita senha e não injeta a playlist no jogo. Como o request IW4x pode transmitir a senha da party em UDP, a captura PCAP ampla apresenta um aviso de privacidade e o arquivo bruto deve ser protegido.
 
 O relatório de consulta OOB identifica `matchtype` 0–3, mostra o caminho de entrada correspondente e descreve corretamente que o XUID em `getinfo` é o do host. Os testes desse mapeamento são executados pelo self-test do pipeline Windows.
+
+
+## Engenharia reversa comparativa de ferramentas Force Host
+
+A investigação comparativa de MW2 Lobby Tools, Scoudcorp/Ultimate, GRIIM e WiiZARDD foi transcrita em [docs/force-host-tools-comparative-analysis.md](docs/force-host-tools-comparative-analysis.md). O código fonte de Ultimate revela um preset adicional com `party_connectTimeout`, `bandwidthtest_enable`, `party_autoTeams`, `party_maxTeamDiff`, `requireOpenNat`, um indicador interno de avaliação do host e o tipo NAT. A referência original MW2 Lobby Tools usa uma configuração diferente, inclusive valor oposto para `requireOpenNat`.
+
+Os parâmetros foram transcritos como **referência semântica somente** em `src/mw2_forcehost_profile.h`, no namespace `legacy_scoud_reference`. Não foram copiados endereços absolutos x86 nem habilitadas gravações no executável Steam x64. GRIIM e WiiZARDD não publicam o código que implementa Force Host; seus INI/README não permitem provar o mecanismo interno. A próxima etapa é localizar e validar os DVARs e seus consumidores no hash Steam x64 exato.
