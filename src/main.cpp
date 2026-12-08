@@ -4057,6 +4057,9 @@ bool runResearchGuardSelfTests(QString* failure) {
         playlistSampleBytes, sizeof(playlistSampleBytes));
     const std::uint32_t playlistHash =
         iw4x_reference::jenkinsOneAtATime(compressedPlaylistSample);
+    if (playlistHash != 0x53D8BD5Du) {
+        return fail(QStringLiteral("IW4x JenkinsOneAtATime signed-byte golden vector regression"));
+    }
     auto appendProtoVarint = [](std::string& output, std::uint64_t value) {
         while (value >= 0x80u) {
             output.push_back(static_cast<char>((value & 0x7Fu) | 0x80u));
