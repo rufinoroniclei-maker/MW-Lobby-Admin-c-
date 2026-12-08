@@ -482,18 +482,22 @@ O estado `awaitingPlaylist` expira após 5 segundos. Uma resposta atrasada, ines
 ### 13.4 Implementação portável no MW Lobby Admin
 
 Foi acrescentado a `src/iw4x_x64_reference.h`:
-- leitor limitado de varint protobuf;
+- leitor limitado de varint protobuf, com limite para o número de campo;
 - leitura dos campos 1 e 2 da mensagem `Playlist`;
+- aplicação dos defaults proto3 (hash zero e buffer vazio) quando um campo não está presente, mantendo flags de presença;
 - salto de campos protobuf desconhecidos nos wire types 0, 1, 2 e 5;
-- rejeição de comprimento truncado, uint32 overflow e wire type inválido;
-- cálculo JenkinsOneAtATime sobre o buffer comprimido.
+- rejeição de varint truncado/overflow, comprimento fora do pacote e wire type inválido;
+- cálculo JenkinsOneAtATime sobre o buffer comprimido, reproduzindo o comportamento signed-char da build MSVC upstream.
 
 Na captura ampla, o aplicativo reconhece `playlistResponse`, decodifica o envelope e registra por endpoint:
 - quantidade de respostas;
 - envelopes protobuf válidos ou inválidos;
+- presença de `hash`/`buffer` versus defaults proto3;
 - hashes coincidentes ou divergentes;
 - tamanho do buffer comprimido;
 - hash esperado e hash calculado.
+
+Os self-tests cobrem payload binário com bytes acima de `0x7F`, hash incorreto, campos ausentes/default, campos desconhecidos, truncamento e overflow do hash uint32.
 
 **Limite intencional:** o monitor não envia `getplaylist`, não pede senha, não injeta playlists no MW2 e não executa `Playlist_ParsePlaylists`. A validação Jenkins não comprova que o conteúdo descomprimido é uma playlist semanticamente válida. A implementação do jogo também executa zlib inflate e o parser de playlist. O PCAP segue disponível para análise no Wireshark; deve ser tratado como dado sensível porque pode conter a senha no request.
 
