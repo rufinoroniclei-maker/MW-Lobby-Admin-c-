@@ -12,8 +12,7 @@ if(NOT MW2_LOBBY_ADMIN_GIT_COMMIT)
     set(MW2_LOBBY_ADMIN_GIT_COMMIT "unknown")
 endif()
 
-# IW4x and the new server/runtime modules target modern C++20.
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
@@ -61,8 +60,6 @@ qt_add_executable(MW-Lobby-Admin-Roni
     src/x64_disassembler.h
     src/mw2_forcehost_profile.h
     src/iw4x_nat_migration_profile.h
-    src/iw4x_server_manager.cpp
-    src/iw4x_server_manager.h
 )
 
 target_compile_definitions(MW-Lobby-Admin-Roni PRIVATE
