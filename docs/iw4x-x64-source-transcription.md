@@ -1,0 +1,417 @@
+# Transcrição técnica — IW4x x64 party, host, NAT, handshake e migração
+
+**Referência fixada:** `iw4x/iw4x-client` commit `e5acc4b041a019e44e6cf96195413468bc50277e`  
+**Data da revisão:** 08/12/2026  
+**Objetivo:** traduzir o comportamento documentado no código IW4x x64 para o MW Lobby Admin, mantendo o aplicativo independente e o executável original Steam x64 como alvo de integração.
+
+> Importante: os endereços absolutos citados neste documento pertencem ao executável IW4x x64 usado pelo projeto de referência. Não são offsets para o `iw4mp.exe` Steam. Os nomes e layouts de structs são modelo semântico de referência; não autorizam dereferenciar essas estruturas em outro processo.
+
+## 1. Resultado principal da leitura
+
+O cenário de uma party IW4x hospedada por um cliente e recebendo jogadores MW2 Steam não é explicado por um único ajuste de NAT ou por uma opção chamada Force Host. No código IW4x, há um conjunto de alterações no processo host:
+
+1. O host passa a anunciar um estado de party por `party_host`.
+2. O endpoint do host é exposto por handlers OOB `getInfo`/`infoResponse` e `getStatus`/`statusResponse`.
+3. O cliente que entra consulta o endpoint por IP:porta, valida challenge e interpreta `matchtype`.
+4. Para party, o IW4x cria um Lobby ID local e mapeia esse ID ao endereço de rede observado.
+5. O host modifica verificações de conexão/handshake que normalmente rejeitariam clientes que não pertencem à party original.
+6. O IW4x informa ao motor que o NAT punch está pronto e define seu estado de NAT como aberto.
+7. A implementação de referência desativa caminhos de migração porque a migração nativa não funciona corretamente naquela build.
+
+Esses elementos descrevem como a referência IW4x se comporta. O MW Lobby Admin deve reproduzir no processo Steam somente o comportamento que tiver equivalente demonstrado no alvo Steam x64. Os hooks que fazem clientes externos entrarem em um host IW4x não devem ser copiados indiscriminadamente para o cliente Steam.
+
+## 2. Fluxo de entrada OOB — do endpoint até a conexão
+
+### 2.1 Framing de rede
+
+Arquivo: [Network.cpp](https://github.com/iw4x/iw4x-client/blob/e5acc4b041a019e44e6cf96195413468bc50277e/src/Components/Modules/Network.cpp)
+
+O envio connectionless é composto por:
+
+- quatro bytes `FF FF FF FF`;
+- comando ASCII;
+- newline;
+- corpo do comando.
+
+O código `Network::SendCommand` monta `command + '\\n' + data`. `Network::Send` acrescenta o marcador de quatro bytes e `SendRaw` transmite o datagrama UDP. O separador pode ser newline ou espaço; esta implementação escolhe newline.
+
+O dispatcher normaliza o nome do comando para minúsculas. Portanto, o registro `getInfo` é alcançado também por um comando enviado como `getinfo`. O corpo começa após o marcador, o nome do comando e o separador.
+
+**Transcrição no MW Lobby Admin:** o parser `parseIw4xOobDatagram` reconhece o marcador, normaliza o comando e preserva o corpo; as consultas ativas enviam `getinfo\\nchallenge` e `getstatus\\nchallenge`. A resposta só é aceita quando IP, porta e challenge correspondem ao destino consultado.
+
+### 2.2 Cliente IW4x: `Party::Connect`
+
+Arquivo: [Party.cpp](https://github.com/iw4x/iw4x-client/blob/e5acc4b041a019e44e6cf96195413468bc50277e/src/Components/Modules/Party.cpp)
+
+Fluxo demonstrado no código:
+
+1. Recebe um `Network::Address` com IP e porta. Não pressupõe que o endpoint remoto use a porta local 28960.
+2. Antes de conectar, verifica se os dados/statistics do usuário estão carregados.
+3. Se ainda não estiverem disponíveis, guarda o último destino, inicia a leitura e aguarda até 10 segundos. Expirado esse prazo, aborta.
+4. Quando os dados estão prontos, adiciona o destino à lista de nós e registra o estado local da tentativa.
+5. Gera um challenge aleatório.
+6. Envia `getinfo` ao endpoint e aguarda `infoResponse`.
+
+**Consequência:** o endpoint é um par IP:porta aprendido/selecionado. Não há uma porta remota fixa no fluxo de conexão descrito.
+
+### 2.3 Validação de `infoResponse`
+
+O handler confere se a resposta veio do endereço esperado e compara o challenge retornado com o challenge que o cliente enviou. Depois interpreta:
+
+- `matchtype`;
+- `securityLevel`;
+- `mapname` e `gametype`;
+- `isPrivate`;
+- `usermaphash`;
+- `wwwDownload` e `wwwUrl`;
+- `fs_game`, quando o suporte a mod loading está compilado;
+- versão e quantidade de clientes no caminho dedicado.
+
+Respostas incompatíveis ou inconsistentes são recusadas. O IW4x também verifica mapa instalado, DLC, nome de mapa personalizado, hash do mapa e necessidade de senha.
+
+Isso é importante para o nosso diagnóstico: receber um `infoResponse` não significa que a sessão já esteja conectada. A resposta apenas descreve o modo oferecido e permite que o cliente escolha o caminho de entrada correto.
+
+### 2.4 Os quatro valores de `matchtype`
+
+A enumeração `JoinContainer::MatchType` no Party.cpp define:
+
+| Valor | Constante | Significado | Caminho de entrada |
+|---:|---|---|---|
+| 0 | `NO_MATCH` | Nenhuma partida ativa/conectável | Recusar |
+| 1 | `PARTY_LOBBY` | Party pública | `Steam_JoinLobby`, precedido por `getplaylist` |
+| 2 | `DEDICATED_MATCH` | Partida em servidor dedicado | `CL_ConnectFromParty` |
+| 3 | `PRIVATE_PARTY` | Party privada | `Steam_JoinLobby` via `PlaylistContinue` |
+
+O código do cliente IW4x:
+- recusa `NO_MATCH`;
+- recusa valores fora do intervalo 0–3;
+- para o tipo 2, valida clients/maxClients e chama `CL_ConnectFromParty`;
+- para o tipo 1, solicita `getplaylist` com a senha e aguarda a resposta;
+- para o tipo 3, continua pelo caminho da party privada.
+
+**Implementação no MW Lobby Admin:** `src/iw4x_x64_reference.h` contém a enumeração semântica e o parser de valores. O relatório OOB agora mostra nome e fluxo de entrada, sem tratar `matchtype` como um número sem significado.
+
+### 2.5 Lobby ID local — não confundir com roster Steam compartilhado
+
+O IW4x gera um Lobby ID com os campos SteamID:
+- accountID derivado de `Sys_Milliseconds()`;
+- universe 1;
+- accountType 8;
+- accountInstance `0x40000`.
+
+Em seguida registra `LobbyMap[lobbyId] = targetAddress` e chama `Steam_JoinLobby`. Quando o código de matchmaking local pergunta por `addr` ou `port`, `GetLobbyInfo` resolve os valores pelo mapa local.
+
+A interface Steam local do IW4x declara um membro e não implementa descoberta de lobbies públicos nesse caminho. Portanto, esse ID funciona como ponte local entre a API de lobby esperada pelo motor e o endpoint IP:porta conhecido pelo IW4x. Não prova que todos os jogadores Steam sejam membros de um lobby Steam real compartilhado.
+
+## 3. O que o host IW4x publica
+
+Arquivo: [Party.cpp](https://github.com/iw4x/iw4x-client/blob/e5acc4b041a019e44e6cf96195413468bc50277e/src/Components/Modules/Party.cpp)
+
+### 3.1 Campos de `getinfo`
+
+O handler `getInfo` gera uma InfoString com challenge e vários campos:
+
+| Campo | Origem/semântica no código |
+|---|---|
+| `challenge` | Challenge recebido na consulta |
+| `gamename` | Literal `IW4` |
+| `hostname` | `sv_hostname` |
+| `gametype` | DVAR de gametype |
+| `fs_game` | Diretório de mod |
+| `xuid` | SteamID/XUID do usuário Steam no processo host |
+| `clients` | Contagem efetiva calculada pelo host |
+| `bots` | Contagem de bots/espectadores |
+| `sv_maxclients` | Limite máximo de jogadores |
+| `protocol` | Protocolo do jogo |
+| `version` | Revisão IW4x |
+| `checksum` | Valor temporal usado pela implementação |
+| `mapname` | Mapa atual ou `ui_mapname` quando necessário |
+| `isPrivate` | Se há senha configurada |
+| `hc` | Estado hardcore |
+| `securityLevel` | Nível de segurança anunciado |
+| `sv_running` | Estado de servidor de jogo iniciado |
+| `aimAssist` | Estado de aim assist |
+| `voiceChat` | Estado de voz |
+| `usermaphash` | Hash de mapa custom quando aplicável |
+| `sv_motd` | MOTD quando disponível |
+| `matchtype` | Modo de conexão 0–3 |
+| `wwwDownload`, `wwwUrl` | Configuração de download rápido |
+
+A contagem tem dois caminhos:
+- se `svs_clientCount` indica servidor ativo, percorre clientes ativos;
+- caso contrário, usa `PartyHost_CountMembers(g_lobbyData)`, o limite de `party_maxplayers` (fallback 18) e ajusta a contagem para excluir bots/espectadores ativos.
+
+O XUID publicado por `getinfo` é o do processo host. Não é o conjunto de XUIDs dos participantes.
+
+### 3.2 Campos de `getstatus`
+
+Arquivo: [ServerInfo.cpp](https://github.com/iw4x/iw4x-client/blob/e5acc4b041a019e44e6cf96195413468bc50277e/src/Components/Modules/ServerInfo.cpp)
+
+O handler `getStatus`:
+1. chama `GetInfo()`;
+2. acrescenta o challenge recebido;
+3. percorre os slots até `MAX_CLIENTS`;
+4. em modo dedicado, usa dados de clientes ativos, score e ping do servidor;
+5. em modo party, chama `PartyHost_GetMemberName(g_lobbyData, slot)`;
+6. em modo party, score e ping são fixados em zero;
+7. ignora slots sem nome e exclui bots/espectadores quando já há estado de cliente ativo;
+8. envia InfoString, newline, linhas `score ping "nickname"` e newline final por `statusResponse`.
+
+**Limite comprovado:** `statusResponse` é um roster textual de nomes/score/ping. Não serializa o XUID individual nem IP individual de cada jogador. A resposta também não contém um marcador explícito de host para cada linha.
+
+### 3.3 Como interpretar a resposta
+
+O MW Lobby Admin deve conservar separadas estas fontes:
+
+- `getinfo.xuid`: XUID do host;
+- `getinfo.matchtype`: tipo de serviço/modo de conexão;
+- `statusResponse`: nomes e métricas de roster;
+- `partystate`: potencial fonte de slot, SteamID/XUID, endereços e host anunciado;
+- endpoint de origem: IP:porta do host/respondente observado na rede.
+
+Nenhuma dessas fontes deve ser usada isoladamente para inventar os campos que outra fonte não transmite.
+
+## 4. Marcador de host — `party_host` não é comando Force Host
+
+Arquivo: [Dvar.cpp](https://github.com/iw4x/iw4x-client/blob/e5acc4b041a019e44e6cf96195413468bc50277e/src/Components/Modules/Dvar.cpp)
+
+A implementação IW4x registra/restaura `party_host` como DVAR read-only (`DVAR_ROM`) porque a build x64 compila o registro e setters originais para fora.
+
+O projeto cria explicitamente o marcador e liga os pontos de transição:
+- `PartyHost_StartParty`: estabelece `party_host = true`;
+- caminho de host migration: estabelece `party_host = true`;
+- `Party_StopParty`: estabelece `party_host = false`.
+
+A função `Party::IsInLobby()` verifica, em conjunto:
+- não estar no modo dedicado;
+- `party_enable` habilitado;
+- `party_host` verdadeiro.
+
+**Conclusão:** `party_host` representa o estado local de estar hospedando a party. Não é o mecanismo que escolhe o candidato nem um comando para forçar a eleição.
+
+O código separa:
+- `PartyData.currentHost`;
+- `PartyData.potentialHost`;
+- `PartyData.areWeHost`;
+- `MigrateData.bestHost.nominee);
+- marcador `party_host`.
+
+O MW Lobby Admin deve manter esses conceitos separados. Não deve marcar um candidato como host só porque seu nickname aparece primeiro, porque tem mais tráfego ou porque um DVAR chamado host aparece no binário.
+
+## 5. Aceitação de clientes externos — o que torna a party mista possível
+
+Arquivo: [Party.cpp](https://github.com/iw4x/iw4x-client/blob/e5acc4b041a019e44e6cf96195413468bc50277e/src/Components/Modules/Party.cpp)
+
+O código IW4x documenta uma família de alterações para permitir participantes que não pertencem à party original:
+
+| Área | Alvo referenciado no binário IW4x x64 | Intenção declarada no código |
+|---|---:|---|
+| `SV_DirectConnect` | `+0x235FD6`, `+0x236098` | Contornar verificações de ingresso de não-membro |
+| `SV_UserinfoChanged` | `+0x238096`, `+0x23810C` | Evitar descartar cliente ausente da sessão |
+| `AnonymousAddRequest` | `+0x10E5D6`, `+0x10E5FB` | Contornar a verificação de Lobby ID para a vaga anônima |
+| `HandleClientHandshake` | `+0x10D285`, `+0x10D293` | Contornar checagens Steam do handshake |
+| conexões locais | `+0x112ACE` | Permitir conexão local |
+| mismatch de Lobby ID | `+0x10FD84` | Pular validação de correspondência do Lobby ID |
+| `Steam_JoinLobby` | `+0x24C3C9` | Ignorar comparação com lobby Steam atual |
+| timeout de membros | `+0x110214` | Pular timeout inlined em `PartyHost_Frame` |
+| início de migração associado ao join | `+0x107310`, `+0x10731F` | Contornar caminho que provoca migração |
+
+Os endereços acima são apenas identificadores da build IW4x. O valor importante para a engenharia reversa é a função lógica: o host aceita clientes fora da lista original da party e permite que prossigam pelo handshake e registro de sessão.
+
+**Portabilidade:** essas alterações foram feitas dentro do processo host IW4x. Elas não são implementações a aplicar no MW2 Steam cliente. O nosso alvo é encontrar a lógica equivalente necessária ao cliente Steam tornar-se elegível/ser escolhido como host, não emular todos os hooks usados para permitir que terceiros entrem em uma party IW4x.
+
+## 6. NAT e conectividade — quatro sinais separados
+
+Arquivos: [Network.cpp](https://github.com/iw4x/iw4x-client/blob/e5acc4b041a019e44e6cf96195413468bc50277e/src/Components/Modules/Network.cpp) e [Party.cpp](https://github.com/iw4x/iw4x-client/blob/e5acc4b041a019e44e6cf96195413468bc50277e/src/Components/Modules/Party.cpp)
+
+A referência IW4x faz duas alterações distintas:
+
+1. Coloca o estado de login/LSP no valor 2 e substitui `NET_IsNatPunchReady` por um retorno `true`. O próprio comentário explica que o IWnet não fornece o evento real de NAT punch para o cliente; o projeto simula que a etapa está pronta.
+2. Define um inteiro global usado pelo código nativo como estado de NAT aberto.
+
+O comentário do projeto classifica a simulação como arriscada, ainda que sem problemas conhecidos naquela implementação. Isto **não** é uma operação no roteador, não cria automaticamente uma regra de port forwarding e não demonstra que cada par consiga estabelecer conexão UDP.
+
+Na estrutura `NomineeInfo`, o código também expõe `NAT` e `connectivity`; em `ClientInfo`, existe `natType`, endereço e `voiceConnectivityBits`. Esses dados são distintos da prontidão global de NAT punch.
+
+O projeto deve representar, no mínimo, sinais separados:
+- prontidão do NAT punch;
+- classificação/tipo NAT por participante;
+- conectividade dos peers;
+- estado/ligação LSP;
+- elegibilidade para ser host.
+
+Não existe base para colapsar tudo em um booleano `openNat` ou afirmar que `NET_IsNatPunchReady == true` elege o host.
+
+## 7. Migração — caminho separado da eleição inicial
+
+Arquivo: [Party.cpp](https://github.com/iw4x/iw4x-client/blob/e5acc4b041a019e44e6cf96195413468bc50277e/src/Components/Modules/Party.cpp)
+
+A referência IW4x desativa a migração em vários pontos:
+- `PartyMigrate_HandlePacket` é substituído por uma função que retorna 0;
+- o caminho de timeout no interior de `PartyHost_Frame` é pulado;
+- `PartyMigrate_Frame` é ignorado;
+- o ramo `PartyClient_HostTimedOut` é alterado;
+- o caminho de migração associado a `Steam_JoinLobby` é contornado.
+
+O comentário explica que `party_hostmigration` em x64 é compilado como sempre verdadeiro, não existindo o DVAR editável da build x86; por isso a referência pula também os caminhos nativos. O projeto afirma que a migração não funciona corretamente nessa build.
+
+Isso é uma decisão de estabilidade da implementação IW4x, não uma prova de que impedir migração faça a máquina ser escolhida como host inicial. No comportamento de falha, se o host parar, a sessão pode terminar.
+
+Há ainda uma alteração específica do módulo Dedicated para ignorar um teste de “bad host”. Ela pertence ao caminho de servidor dedicado e não deve ser misturada com o controle de uma party listen-host.
+
+## 8. Estruturas do código-fonte IW4x x64
+
+Arquivo: [Structs.hpp](https://github.com/iw4x/iw4x-client/blob/e5acc4b041a019e44e6cf96195413468bc50277e/src/Game/Structs.hpp)
+
+O cabeçalho declara estruturas para até 18 participantes. Os campos relevantes são:
+
+### 8.1 `SessionDynamicData` e `ClientInfo`
+
+`ClientInfo` inclui:
+- flags de registro e registro de voz;
+- XUID;
+- tipo NAT;
+- endereço de rede;
+- bits de conectividade de voz;
+- horário do último teste de conectividade;
+- estado de mute e slot privado.
+
+`SessionDynamicData` inclui:
+- estado/handle da sessão e XSESSION_INFO;
+- slots privados e públicos;
+- flags de sessão e estado QoS;
+- vetor `users[18]`;
+- bits de conectividade;
+- controller de criação/tempo de exclusão;
+- vetor `internalRegisteredUsers[18]` com XUID.
+
+A identidade do jogador, o endereço e o estado NAT são campos separados.
+
+### 8.2 `PartyMember`
+
+Inclui:
+- status e headset;
+- gamertag/clan;
+- qport e challenge;
+- timestamps de pacote, heartbeat e ACK de PartyState;
+- XNADDR;
+- map-pack flags e dados de ranking/time;
+- NAT;
+- campo de 64 bits chamado `player`;
+- estado de migração, ping e nomination.
+
+O nome do campo `player` não autoriza tratá-lo como XUID. O XUID explicitamente declarado está em `ClientInfo.xuid`; a relação entre ambos exige prova adicional.
+
+### 8.3 `PartyHostDetails` e `PartyData`
+
+`PartyHostDetails` contém:
+- party-list slot;
+- endpoint `netadr_t`;
+- XSESSION_INFO;
+- último pacote recebido/enviado;
+- quantidade de slots privados/públicos;
+- hostNum;
+- aceitação e challenge.
+
+`PartyData` mantém separadamente:
+- ponteiros para session/presenceSession/searchSession;
+- `MigrateData`;
+- lista/array de PartyMember;
+- subparties;
+- `currentHost` e `potentialHost`;
+- estado de host;
+- Lobby Steam ID;
+- `areWeHost`, `joiningAnotherParty`, `searchingForGames`, `inParty`;
+- tempos de estado, timeout e flags;
+- contadores e buffers de serialização multipart de PartyState;
+- ACK e timestamps relacionados.
+
+O próprio cabeçalho possui `static_assert(sizeof(PartyData) == 0x2408)` para a build x64 de referência. O tamanho não comprova que a build Steam alvo possua o mesmo layout.
+
+### 8.4 `MigrateData` e `NomineeInfo`
+
+`NomineeInfo` disponibiliza seis métricas:
+- `upload`;
+- `NAT`;
+- `onLSP`;
+- `connectivity`;
+- `cpuSpeed`;
+- `avgPing`.
+
+`MigrateData` mantém flags/tempo de migração, arbitrator, estado de decisão, `BestHostData bestHost`, host esperado e dados de bandwidth test. O array por cliente de bandwidth test guarda bytes recebidos, além de índices, rounds, nome do cliente e tempos.
+
+Isso confirma que o subsistema de migração possui dados para avaliar nominees e medir upload/ping/conectividade. Não revela pesos, ordenação, limites ou desempate do comparador nativo.
+
+## 9. Funções nativas referenciadas pelo IW4x x64
+
+Arquivo: [Functions.cpp](https://github.com/iw4x/iw4x-client/blob/e5acc4b041a019e44e6cf96195413468bc50277e/src/Game/Functions.cpp) e [Functions.hpp](https://github.com/iw4x/iw4x-client/blob/e5acc4b041a019e44e6cf96195413468bc50277e/src/Game/Functions.hpp)
+
+O mapa de funções da referência declara, entre outras:
+
+| Função | VA na referência IW4x | Papel declarado |
+|---|---:|---|
+| `PartyHost_CountMembers` | `0x140105770` | Conta membros |
+| `PartyHost_GetMemberAddressBySlot` | `0x1402415D0` | Obtém endereço por slot |
+| `PartyHost_GetMemberName` | `0x1401108C0` | Obtém nome por slot |
+| `Party_InParty` | `0x14010A5F0` | Estado de party |
+| `Party_StopParty` | `0x14010BFE0` | Finaliza party |
+| `Party_GetMaxPlayers` | `0x1402418B0` | Obtém limite de jogadores |
+| `Steam_JoinLobby` | `0x14024C320` | Entrada pelo lobby Steam |
+
+A declaração de `PartyHost_GetMemberAddressBySlot` tem ABI `netadr_t*(int unk, void* party, int slot)`; o primeiro argumento extra não está explicado pelo cabeçalho. Não o reescrevemos como `PartyData*, slot` por suposição.
+
+Essas VAs são úteis para identificar símbolos e relações dentro da referência IW4x. Não devem ser usadas como chamadas/offsets no Steam x64. O projeto Steam deve localizar o equivalente por disassembly da imagem específica, tabela .pdata, ABI, chamadores e invariantes runtime.
+
+## 10. O que é e o que não é conhecido sobre eleição de host
+
+**Conhecido a partir do código:**
+- O motor mantém `currentHost`, `potentialHost`, `areWeHost` e o marcador `party_host` como estados distintos.
+- O motor mantém uma estrutura `MigrateData.bestHost` separada.
+- `NomineeInfo` contém upload, NAT, LSP, conectividade, CPU e ping médio.
+- `PartyHost_StartParty` e o caminho de migração atualizam o marcador `party_host`.
+- O código IW4x usa/expõe funções nativas para contar membros e recuperar nome/endereço por slot.
+
+**Não publicado integralmente no código C++ IW4x consultado:**
+- o comparador que escolhe o candidato inicial;
+- pesos/ordem das métricas de upload, NAT, LSP, connectivity, CPU e ping;
+- critérios de desempate;
+- limites mínimos para que um cliente possa hospedar;
+- o algoritmo de busca/seleção completo de `PartyHost_Frame`.
+
+O código público chama rotinas nativas do motor por endereço e fornece structs/patches. Os corpos completos dessas rotinas não aparecem como funções C++ reproduzíveis nesse repositório. Portanto, não é correto afirmar que NAT aberto, maior upload ou menor ping, individualmente, garantem a eleição.
+
+A referência comunitária Croella que motivou o perfil Force Host modifica slots, timeout e DVARs de matchmaking no contexto de `PartyHost_Frame`. Isso fornece uma hipótese de ajuste de parâmetros durante a busca, mas não prova sozinho que tais valores provoquem vitória numa build Steam diferente.
+
+## 11. Transcrição para o MW Lobby Admin
+
+| Componente do aplicativo | Ação baseada no IW4x |
+|---|---|
+| Parser OOB | Mantém marcador, comando normalizado, newline e InfoString |
+| Consulta de endpoint | Valida remetente IP:porta e challenge |
+| Modelo `matchtype` | Distingue party pública, dedicated match e party privada |
+| Relatório `getinfo` | Exibe host XUID, hostname, mapa, slots, clientes e protocolo |
+| Relatório `getstatus` | Exibe roster textual sem inventar SteamID/IP individual |
+| Captura passiva | Registra comandos OOB por endpoint |
+| Modelo de host | Mantém marcador, current host, potential host e nominee separados |
+| Modelo NAT | Mantém NAT punch, tipo NAT, LSP e conectividade separados |
+| Perfil de migração | Mantém eleição inicial separada do failover |
+| Perfil Steam x64 | Exige busca e validação independente no hash Steam alvo |
+
+Código transcrito:
+- `src/iw4x_x64_reference.h`: enumerações `MatchType`, parser numérico, fluxo de entrada, transições do marcador `party_host`, métricas de nominee e modelos semânticos de host/NAT.
+- `src/main.cpp`: relatório OOB interpreta os quatro tipos de `matchtype`, identifica o XUID como identidade do host e imprime as semânticas descobertas no código IW4x.
+- `runResearchGuardSelfTests`: testa os valores 0–3, fluxos Steam_JoinLobby/CL_ConnectFromParty, recusa de valores inválidos e transições do marcador.
+
+## 12. Próximas provas necessárias no alvo Steam x64
+
+Ordem recomendada de investigação:
+
+1. Confirmar no hash Steam alvo as funções equivalentes a `PartyHost_StartParty`, `PartyHost_Frame`, `PartyHost_SetUpPotentialHost` e `PartyHost_TestPotentialHost`.
+2. Mapear o produtor e os consumidores de `potentialHost` e `currentHost`; não inferir semântica pelo nome de um campo.
+3. Seguir referências a `party_IAmSelected`, `party_matchedPlayerCount`, `party_minplayers`, `party_maxplayers`, `party_searchPauseTime` e `party_maxTeamDiff` até os branches que as usam.
+4. Localizar o caminho real que atualiza `areWeHost` e distinguir o estado de eleição de uma flag de UI/DVAR.
+5. Mapear o consumidor Steam de NAT punch e separá-lo de NAT type, conectividade e decisão de host.
+6. Capturar PartyState desde a criação da party até todos os ACKs e reconstruir o formato multipart antes de ampliar o parser.
+7. Somente após confirmar o alvo e o efeito de cada parâmetro, habilitar uma operação transacional reversível.
+
+**Critério de validação:** compilação e testes unitários aprovados não substituem um teste real em uma partida MW2 Steam. Nenhum offset IW4x será tratado como offset Steam sem validação independente.
