@@ -472,9 +472,9 @@ Como users[] começa em SessionData+0x238, os offsets por slot i são:
 - XUID explícito: +0x240 + 0x38*i;
 - NAT: +0x248 + 0x38*i;
 - netadr_t: +0x24C + 0x38*i;
-- porta do netadr_t: +0x258 + 0x38*i.
+- porta do netadr_t: +0x254 + 0x38*i.
 
-netadr_t no IW4x x64 tem 20 bytes: tipo +0, IP +4, porta +12, campo IPX +14. A ordem dos bytes do IP precisa ser interpretada conforme a representação in_addr/endianness do código, não formatada cegamente como texto.
+netadr_t no IW4x x64 tem 20 bytes: tipo +0, IP +4 (união de 4 bytes), porta +8 (uint16), campo IPX +0xA (10 bytes). O endereço é network-order; Network::Address::setPort usa htons e getPort usa ntohs. A ordem dos bytes do IP deve ser lida pelos bytes da união, sem tratar a união como um campo de 8 bytes.
 
 RegisteredUser tem 16 bytes, com active em +0 e XUID em +8; a lista começa em SessionData+0x638. Essa lista representa usuários registrados, enquanto users[] inclui também NAT e endereço. Não misturar os dois arrays nem assumir que um registro ativo representa um cliente já ativo no mapa.
 
@@ -688,3 +688,181 @@ Fontes:
 - [Party.cpp](https://github.com/iw4x/iw4x-client/blob/e64b4675db5cbf29f47464eff9aea10d9a67ac3f/src/Components/Modules/Party.cpp)
 - [Playlist.cpp](https://github.com/iw4x/iw4x-client/blob/e64b4675db5cbf29f47464eff9aea10d9a67ac3f/src/Components/Modules/Playlist.cpp)
 - [ServerInfo.cpp](https://github.com/iw4x/iw4x-client/blob/e64b4675db5cbf29f47464eff9aea10d9a67ac3f/src/Components/Modules/ServerInfo.cpp)
+
+
+## 23. Separação comprovável: busca de party, host atual e migração
+
+Nesta seção cruzo as estruturas e declarações oficiais IW4x com o inventário público do OpenIW4 (decompilação do motor IW4) e o mapa de símbolos mw2-recompiled (MW2 TU6 para Xbox 360). As duas últimas fontes não são a build Steam x64; servem para validar nomes e a arquitetura do subsistema, não para transportar endereços ou afirmar que todos os detalhes de outra compilação são idênticos.
+
+### 23.1 Três estados diferentes
+
+| Conceito | Campo / subsistema | Papel observável |
+|---|---|---|
+| Host atual | PartyData.currentHost | Endpoint/sessão do host atualmente aceito |
+| Candidato durante busca de party | PartyData.potentialHost e PartyHost_TestPotentialHost | Candidato consultado durante o processo de procurar/entrar em outra party |
+| Candidato de migração | PartyData.migrateData.bestHost e PartyMember.migrateNominated | Nominee escolhido/negociado quando há migração |
+
+PartyHostDetails é usado tanto por currentHost quanto por potentialHost. Ele contém endereço netadr_t, XSESSION_INFO, tempo do último pacote, tempo do último pacote enviado, slots públicos/privados, hostNum, flag accepted e challenge. Portanto, os dois campos têm um formato que descreve host/endereço/sessão, mas são instâncias distintas.
+
+MigrateData.bestHost não é um alias de potentialHost: BestHostData contém índice nominee, NomineeInfo, lastHeardFrom e lastSentTo. NomineeInfo, por sua vez, contém upload, NAT, onLSP, connectivity, cpuSpeed e avgPing. Esses são dados de qualificação de nominee para failover, não os mesmos campos de PartyHostDetails.
+
+### 23.2 Funções que separam procura de party e migração
+
+O inventário público do código IW4 decompilado declara, em partyhost.cpp:
+- PartyHost_SetUpPotentialHost(party, controller, PartyInfo* host, localAddr, port, partyIndex);
+- PartyHost_TestPotentialHost(party, controller, partyIndex, PartyInfo**, localAddr*, port*);
+- PartyHost_SearchForGames(party);
+- PartyHost_FindAnotherGameToJoin(party, controller).
+
+A presença de PartyInfo*, índice de party e endereço local/porta nessa família deixa claro que potentialHost participa do fluxo de seleção/entrada em outra party ou busca de jogo. PartyInfo guarda sessão, slots ocupados/livres, ping, upload e desirability. O cabeçalho não demonstra qual score vence nem se todos os campos participam da comparação; os corpos de OpenIW4 estão marcados __UNIMPLEMENTED__.
+
+O inventário de partymigrate.cpp, também com corpos __UNIMPLEMENTED__, é separado:
+- GetOurNominee, GetOurNomineeUpload, GetOurNomineeNAT, GetOurNomineeLSPConnection, GetOurNomineeXUID;
+- PartyMigrate_SendNomineeMsg, PartyMigrate_SendOurNominee, PartyMigrate_AnnounceOurNominee, PartyMigrate_SetOurNominee;
+- PartyMigrate_CanWeTalkToAllClients, PartyMigrate_DoWeHavePartyData, PartyMigrate_DoWeHaveNecessaryMapPacks, PartyMigrate_CanWeHost;
+- IsTheirNomineeBetter, PartyMigrate_HandleNomineeMsg, PartyMigrate_HandleFindBestCommand, PartyMigrate_HandleToMsg, PartyMigrate_HandleSessionInfoMsg;
+- PartyMigrate_DetermineBestHost, PartyMigrate_To, PartyMigrate_Frame, PartyMigrate_RequestFindBestHost.
+
+Isso permite afirmar com segurança arquitetural que a busca inicial de uma party (PartyHost_*) e a eleição por failover (PartyMigrate_*) são subsistemas distintos. Não permite recuperar o algoritmo comparador completo: esses corpos estão vazios na decompilação e não são implementados pelo componente IW4x, que chama funções nativas do motor.
+
+### 23.3 O que os critérios de migração significam — e o que não significam
+
+O layout expõe métricas candidatas de migração:
+- upload;
+- tipo NAT;
+- ligação ao serviço LSP;
+- conectividade;
+- CPU;
+- ping médio;
+- tempo desde a última comunicação;
+- resultado/estado de bandwidth test.
+
+Também há PartyMember.migrateHeardFrom, migratePingTime, migratePing, migrateNominated e migrateNomineeInfo. Isso demonstra que a migração mantém estado por membro e uma estrutura global para o melhor nominee. Não prova a ordem dos critérios, os pesos, o desempate nem que NAT aberto sempre vence.
+
+O projeto IW4x x64 observado modifica justamente o fluxo de failover: PartyMigrate_HandlePacket() retorna zero; o handler de pacote é substituído; e o componente pula PartyMigrate_Frame, o ramo de PartyClient_HostTimedOut e a lógica de timeout inlined em PartyHost_Frame. O comentário do código diz que a migração nativa é desabilitada porque não funciona corretamente para essa build. Logo, o comportamento Force Host de Croella não deve ser interpretado a partir desses patches de migração: são objetivos diferentes.
+
+## 24. O que o código permite comprovar sobre membros e identidade
+
+### 24.1 Adição de membro recebe identidade e endereço como argumentos separados
+
+O inventário OpenIW4 lista PartyHost_AddPlayerAtSlot com argumentos distintos:
+- netadr_t addr;
+- ponteiro unsigned __int64* xuid;
+- remoteClientIndex;
+- XNKID privatePartyId;
+- gamertag;
+- clanAbbrev;
+- headset, rank, prestige, player card, map-pack flags, invited e NAT.
+
+PartyHost_ClaimAnonymousSpot recebe, separadamente, endereço, XUID, índice remoto, private-party ID, challenge, gamertag e dados adicionais. O desenho sugere uma etapa em que um membro inicialmente anônimo é associado a uma identidade quando conclui o handshake.
+
+O que isto comprova: a implementação nativa foi desenhada para tratar endereço de transporte, XUID, índice de cliente, challenge e nickname como dados separados. Não se deve usar nickname como chave única nem deduzir XUID pelo IP.
+
+O que não comprova: os corpos estão __UNIMPLEMENTED__; portanto, ainda não revela qual array recebe cada argumento, a regra de slot, nem se PartyMember.player é igual a ClientInfo.xuid.
+
+### 24.2 APIs do IW4x e uso real
+
+No IW4x x64:
+- PartyHost_GetMemberName(PartyData*, slot) devolve const char* e é usado em ServerInfo.cpp e Download.cpp para construir listas de jogadores em party não dedicada;
+- PartyHost_CountMembers(PartyData*) é usado por Party.cpp e Console.cpp para exibir contagem;
+- PartyHost_GetMemberAddressBySlot(int unk, void* party, slot) é declarado como retorno netadr_t*, mas não encontrei uso/call site no código C++ público do componente.
+
+A declaração x64 de GetMemberAddressBySlot tem um argumento inteiro extra que não aparece na declaração decompilada x86 (PartyData*, slot). Isso é uma incompatibilidade de ABI real, não um detalhe que possamos ignorar. O significado do primeiro argumento também não está documentado. Até desassemblar a função nativa no binário x64 e validar a chamada, não é correto dizer que o retorno corresponde diretamente a SessionDynamicData.users[slot].addr ou a PartyMember.xnaddr.
+
+### 24.3 Roster por protocolo versus informações internas
+
+O caminho getstatus/statusResponse só serializa nome, score e ping. O uso de PartyHost_GetMemberName para obter o nome do slot é confirmado no código IW4x. O handler não serializa XUID nem IP de cada membro.
+
+Portanto, há duas fontes diferentes:
+- roster externo: nicknames e estatísticas básicas via statusResponse;
+- inventário interno: XUID, NAT, endereço, XNADDR, slot e status, potencialmente disponíveis apenas no processo host por leitura de estruturas/acessores nativos.
+
+A leitura interna precisa de um PartyData* validado em runtime e de confirmação do layout de SessionData. Não há atualmente uma API OOB identificada que devolva todos esses IDs aos clientes remotos.
+
+## 25. Protocolo de estado da party: o que sabemos e onde termina a prova
+
+### 25.1 Funções de escrita e envio encontradas
+
+O inventário do partyhost.cpp IW4 declara:
+- PartyHost_WritePartyStateMember;
+- PartyHost_WritePartyStateFullHeader;
+- PartyHost_WritePartyStatePartHeader;
+- PartyHost_WritePartyStateHeader;
+- PartyHost_WritePartyStateMembers;
+- PartyHost_RemapClientAddr;
+- PartyHost_SendPartyStateToPlayer;
+- PartyHost_SendPartyStates;
+- PartyHost_HandleClientPartyStateAckForMember;
+- PartyHost_HandleClientPartyStateAck.
+
+Os nomes e parâmetros demonstram um processo em etapas: escrever registro individual, escrever cabeçalho completo/fragmento, escrever grupo de membros, enviar para cada jogador e acompanhar ACK de estado. A estrutura PartyData complementa essa evidência com dois msg_t, dois buffers de 1400 bytes, contador de pacotes, índice do último membro e unfinishedPartServerTimes[2]. Em cada PartyMember também existe lastPartyStateAck.
+
+Limite: os corpos do OpenIW4 para essas funções são stubs vazios. Os campos e nomes indicam o fluxo de serialização, mas não revelam o layout de bits/bytes, os opcodes, o critério de divisão, a ordem de membros ou a confirmação de cada fragmento. Não é possível reconstruir honestamente o pacote completo apenas com os cabeçalhos.
+
+### 25.2 Distinção de três famílias de tráfego
+
+O mapa de símbolos público do MW2 TU6 (Xbox 360) separa:
+- PartyHost_PacketDispatch e PartyClient_PacketDispatch: mensagens de controle/membros da party;
+- PartyMigrate_PacketDispatch: mensagens findbest, nominee, migrateto, nomigrate, sessinfo;
+- CL_MigrationPacketDispatch: mensagens mstart, mdata, ping, pinga, mhead, mstate.
+
+A documentação do mesmo repositório descreve mhead como cabeçalho do save state e mdata como blocos de 1200 bytes que transferem o estado completo do jogo durante host migration. Esse tráfego não é a mesma coisa que partyStatePartMsgs[2], que guardam o estado dos membros da party.
+
+Isso ajuda a evitar uma confusão comum: party state/roster, negociação de nominee e transferência do estado completo da partida são três protocolos distintos.
+
+O mapa TU6 é uma referência de arquitetura de MW2 para Xbox 360, não uma captura do Steam x64. Ele serve para identificar as famílias de mensagens, não para usar os seus endereços ou presumir identidade de payload entre builds.
+
+### 25.3 Evidência adicional do PartyClient_HandlePartyState
+
+A análise pública do TU6 identifica o consumidor PartyClient_HandlePartyState e observa que ele grava ui_mapname a partir do conteúdo recebido na mensagem de party state. O leitor de nome aceita até 1024 bytes nessa rotina analisada. Isso demonstra que party state pode transportar metadados de mapa além dos dados de membros.
+
+Não usamos esse limite como limite do Steam x64: ele pertence ao TU6 e precisa ser medido na build que o usuário executa. Também não é prova de que o Steam use o mesmo opcode, ordem de campos ou codificação.
+
+## 26. Correção de offset — netadr_t dentro de ClientInfo
+
+A revisão do layout revelou um erro na tabela anterior de SessionData: netadr_t não tem o IP representado como um campo de 8 bytes. O tipo correto do IW4x é:
+
+| Campo de netadr_t | Offset |
+|---|---:|
+| type | +0x00 |
+| IP union (4 bytes) | +0x04 |
+| port (uint16, network byte order) | +0x08 |
+| ipx[10] | +0x0A |
+| sizeof | 0x14 |
+
+Como ClientInfo.addr começa em ClientInfo+0x14, e users[] começa em SessionData+0x238 com stride 0x38, os offsets corretos por slot são:
+- início de netadr_t: SessionData+0x24C + 0x38*i;
+- IP: SessionData+0x250 + 0x38*i;
+- porta: SessionData+0x254 + 0x38*i.
+
+O offset +0x258 indicado na versão anterior era incorreto e foi substituído. Não confundir netadr_t com XNADDR: neste último, o campo wPortOnline fica em XNADDR+0x08, mas é outro tipo e outra representação.
+
+## 27. Matriz final de evidências: confirmado, provável e ainda sem prova
+
+| Dúvida | Estado | Base da evidência |
+|---|---|---|
+| PartyHost_Frame recebe PartyData* no Steam x64? | Alta confiança estática | Assinatura/ABI + nove offsets que coincidem com a estrutura IW4x; falta leitura real em runtime |
+| currentHost e potentialHost são a mesma coisa? | Não | Campos distintos e estruturas independentes em PartyData |
+| potentialHost é candidato da busca? | Fortemente sustentado | Família PartyHost_SetUpPotentialHost / TestPotentialHost / SearchForGames; corpos indisponíveis |
+| migrateData.bestHost é o mesmo candidato? | Não | Estrutura MigrateData separada e família PartyMigrate_* separada |
+| O que escolhe o host inicial? | Ainda sem prova do algoritmo final | Rotinas nativas do motor não implementadas no componente IW4x; consumidor party_IAmSelected do Steam ainda sem semântica completa |
+| O que escolhe o host após queda? | Arquitetura conhecida, score final não | GetOurNominee, IsTheirNomineeBetter, DetermineBestHost, métricas NAT/upload/LSP/CPU/ping; corpos indisponíveis |
+| party_host força a eleição? | Não | DVAR ROM usado como marcador, setado por StartParty/migração e limpo em StopParty |
+| O IW4x x64 usa migração nativa normalmente? | Não nesta build | Handler retorna 0 e componentes pulam o caminho de migração/timeout |
+| Dá para obter nicknames via protocolo? | Sim, se host responder compatível | getstatus/statusResponse usa PartyHost_GetMemberName |
+| Dá para obter XUID/IP por nickname via statusResponse? | Não | Esses campos não são serializados na lista textual |
+| O accessor por slot revela endereço? | Sim, pela assinatura | Declarado como netadr_t*; a relação exata com arrays internos ainda não provada |
+| partyState tem escrita multipart/ACK? | Fortemente sustentado | Writer/header/part/send/ACK function inventory + dois msg_t e lastPartyStateAck |
+| Conhecemos o wire format exato? | Não | Corpos indisponíveis; PCAP bruto não fornecido |
+
+## 28. Próximas provas que fechariam o restante
+
+1. No Steam x64 alvo, observar RCX na entrada de PartyHost_Frame +0x10FE70 e validar [RCX] como SessionData* somente quando o ponteiro estiver legível e estável; confirmar users[] e partyMembers[] contra nomes e slots mostrados na partida.
+2. Disassemblar o Steam x64 PartyHost_SetUpPotentialHost/TestPotentialHost por semelhança de função e consumidores de potentialHost +0x1774..+0x17E3; recuperar o produtor que escreve PartyData.potentialHost.
+3. Completar a função Steam +0x261FD0 e seus chamadores antes de atribuir semântica a party_IAmSelected; localizar também o caminho que atualiza currentHost e areWeHost.
+4. Disassemblar o acessor Steam equivalente a PartyHost_GetMemberAddressBySlot, confirmar ABI completa e mapear seu retorno com PartyMember.xnaddr e SessionData.users[i].addr.
+5. Capturar PCAP/PCAPNG com payload bruto desde o início da criação da party até um segundo membro entrar, incluindo pacotes de direção host→cliente e ACKs. Só então correlacionar bytes com partyStatePacketCount, partyStateLastMemberIndex e lastPartyStateAck.
+6. Manter a transferência mhead/mdata de host migration separada do estado de roster. Validar ambos em capturas diferentes e não usar um parser para a outra família.
+7. Só depois produzir um parser Steam x64 ou um perfil Force Host; não usar os endereços absolutos TU6/IW4x como patch points.
+
+Nenhum patch, hook, escrita de memória, alteração de DVAR ou probe de rede foi executado. Esta etapa acrescenta análise documental e corrige um offset de porta que estava errado na versão anterior.
