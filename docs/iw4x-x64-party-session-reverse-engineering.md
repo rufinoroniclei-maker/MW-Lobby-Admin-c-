@@ -943,3 +943,66 @@ Uma implementação não será marcada como funcional apenas porque compila ou p
 - comportamento de falha e restauração.
 
 Nenhuma memória do jogo foi modificada nesta etapa. O Force Host Steam x64 continua fechado até completar as provas de compatibilidade acima.
+
+
+## 30. Cross-play funcional no código IW4x atual — revisão upstream de 08/12/2026
+
+Fonte revisada: iw4x/iw4x-client, commit e5acc4b041a019e44e6cf96195413468bc50277e. Arquivos principais: Components/Modules/Party.cpp, ServerInfo.cpp e Network.cpp.
+
+Esta revisão confirma que o cenário misto não depende de um único toggle de NAT. O cliente IW4x implementa um conjunto de compatibilizações no processo que hospeda a party.
+
+### 30.1 Caminho de entrada do cliente Steam
+
+A rotina Party::Connect recebe Network::Address com IP e porta, aguarda o carregamento das estatísticas do usuário e envia getinfo com challenge. O handler infoResponse valida o endpoint e o challenge, interpreta matchtype e segue pelo fluxo de playlist/Steam_JoinLobby quando o tipo é party. O LobbyMap guarda o Lobby ID gerado localmente associado ao endereço IP:porta de destino.
+
+No lado host, Party.cpp documenta patches para:
+- permitir clientes que não pertencem à party original em SV_DirectConnect;
+- não descartar o cliente em SV_UserinfoChanged por ausência de registro prévio na sessão;
+- contornar as verificações de Steam em HandleClientHandshake;
+- contornar a verificação de Lobby ID em AnonymousAddRequest;
+- ignorar a comparação de Steam lobby em Steam_JoinLobby;
+- permitir conexões locais e xpartygo em lobbies públicos.
+
+**Conclusão:** a compatibilidade de clientes externos é um conjunto de alterações do caminho de handshake/aceitação do host IW4x. Não é explicada apenas por abrir NAT, nem pelo cliente Steam enviar getinfo. Esses hooks estão no processo host IW4x; não devem ser transplantados automaticamente para o cliente Steam controlado pelo MW Lobby Admin.
+
+### 30.2 NAT punch, NAT anunciado e migração
+
+O código atual de Network.cpp:
+- coloca o estado de login/LSP em 2 para evitar que a interface aguarde indefinidamente;
+- substitui NET_IsNatPunchReady por retorno true (mov al, 1; ret);
+- comenta explicitamente que isso simula prontidão de NAT punch e que é uma escolha arriscada, embora não tenham observado problemas na implementação.
+
+Party.cpp também define um estado global de NAT como 1, separadamente do retorno de NET_IsNatPunchReady.
+
+O código atual ainda desativa migração em múltiplos pontos:
+- PartyMigrate_HandlePacket retorna 0;
+- PartyMigrate_Frame é pulado;
+- o caminho PartyClient_HostTimedOut é alterado;
+- o timeout de membros inlined em PartyHost_Frame é pulado;
+- o caminho de migração associado a Steam_JoinLobby é contornado.
+
+**Conclusão:** prontidão de NAT punch, tipo NAT anunciado, manutenção da conexão e migração são mecanismos distintos. O Force Host do aplicativo não deve resumir esses estados em um único campo "NAT aberto".
+
+### 30.3 getinfo e getstatus na revisão atual
+
+O handler getInfo inclui hostname, gametype, fs_game, XUID do usuário Steam que executa o host, clients, bots, sv_maxclients, protocol, version, checksum, mapname, isPrivate, securityLevel, sv_running e matchtype.
+
+O handler getStatus:
+- constrói a InfoString com challenge;
+- em modo dedicado, percorre clientes ativos e obtém score/ping/nome do estado do servidor;
+- em modo party, obtém o nome por PartyHost_GetMemberName(g_lobbyData, slot); score e ping são definidos como zero porque não são relevantes nesse modo;
+- ignora slots sem nome e filtra bots/espectadores quando o cliente já está ativo;
+- envia statusResponse com InfoString, newline, linhas score/ping/nickname e newline final.
+
+Isso confirma a interpretação anterior: statusResponse pode entregar os nomes da party, mas não serializa XUID/IP individual. O XUID anunciado por getinfo é do host, não dos participantes.
+
+### 30.4 Consequência para o projeto
+
+A implementação do MW Lobby Admin deve ter dois perfis conceituais independentes:
+
+1. **Cliente Steam original:** identificar o caminho de eleição/eligibilidade local e ajustar apenas parâmetros comprovados para o hash Steam alvo.
+2. **Host IW4x de referência:** entender as alterações de handshake, aceitação de clientes externos, NAT punch e migração que tornam o cenário misto funcional.
+
+Não devemos tentar fazer o cliente Steam imitar todos os hooks do host IW4x. Primeiro precisamos localizar o equivalente Steam do caminho de elegibilidade/seleção de host. O conjunto de compatibilidade cruzada do host IW4x serve para explicar por que clientes Steam conseguem entrar, não prova que os mesmos patches existam ou sejam necessários no processo Steam.
+
+Fonte fixada: https://github.com/iw4x/iw4x-client/tree/e5acc4b041a019e44e6cf96195413468bc50277e
