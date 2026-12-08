@@ -172,8 +172,7 @@ struct PartySearchCandidateSnapshot {
 
 struct PartySearchListSnapshot {
     bool known = false;
-    std::int32_t candidateCount = 0;
-    PartySearchCandidateSnapshot candidates[kMaxPartyMembers]{};
+    std::int32_t candidateCount = 0; // Source uses PartyData::partyListSize; no fixed cap is declared here.
 };
 
 struct SessionClientSnapshot {
