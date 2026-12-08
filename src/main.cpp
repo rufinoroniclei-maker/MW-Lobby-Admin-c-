@@ -6326,7 +6326,7 @@ private:
         stopButton_->setEnabled(true);
         adapters_->setEnabled(false);
         refreshButton_->setEnabled(false);
-        detectButton_->setEnabled(false);
+        if (detectButton_) detectButton_->setEnabled(false);
         status_->setText(automatic
             ? QStringLiteral("Captura automatica ativa; aguardando entrada no lobby MW2...")
             : QStringLiteral("Capturando..."));
