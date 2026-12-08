@@ -866,3 +866,80 @@ O offset +0x258 indicado na versão anterior era incorreto e foi substituído. N
 7. Só depois produzir um parser Steam x64 ou um perfil Force Host; não usar os endereços absolutos TU6/IW4x como patch points.
 
 Nenhum patch, hook, escrita de memória, alteração de DVAR ou probe de rede foi executado. Esta etapa acrescenta análise documental e corrige um offset de porta que estava errado na versão anterior.
+
+
+## 29. Premissa funcional IW4x e continuação da engenharia reversa
+
+A partir desta etapa, a referência operacional aceita é que **IW4x x64 funciona como host de party e consegue receber clientes MW2 Steam no cenário misto relatado pelo usuário**. A investigação não deve voltar a tratar esse comportamento como improvável apenas porque o matchmaking padrão Steam/IW4x é separado. A pergunta técnica passa a ser: quais estados, funções e mensagens tornam esse cenário possível e quais partes podem ser reproduzidas no aplicativo independente para o cliente Steam original?
+
+Essa premissa não significa que o MW Lobby Admin vá carregar IW4x, usar iw4x.exe/iw4x.dll ou transplantar endereços do binário IW4x. A implementação continua sendo C++/Qt externa ao iw4mp.exe Steam x64.
+
+### 29.1 Modelo funcional adotado
+
+1. O processo IW4x do jogador anfitrião atua como listen-host/host da party.
+2. Clientes MW2 Steam podem participar da mesma sessão no cenário misto observado.
+3. O endpoint do host é um par IPv4:porta variável; não se presume 28960, 3000 ou 3001.
+4. O host da party, o servidor dedicado e o serviço de matchmaking são conceitos separados.
+5. Eleição inicial, manutenção do host e migração após perda do host permanecem três fluxos separados.
+6. A existência de um handler OOB no código IW4x prova que o recurso está implementado nessa referência; a resposta de um endpoint específico ainda é uma evidência de rede que precisa ser observada, não presumida.
+
+### 29.2 Implementação de protocolo no aplicativo
+
+A interface foi reduzida aos controles operacionais. Botões de varredura manual, leitura avulsa de memória, alterações de firewall, coleta auxiliar e relatórios de teste foram retirados do layout. Os testes continuam no CI.
+
+O parser OOB continua reconhecendo o cabeçalho connectionless FF FF FF FF, normaliza o nome do comando e preserva o corpo. A consulta ativa getinfo/getstatus valida origem IP:porta e challenge antes de aceitar uma resposta.
+
+A consulta agora também registra:
+- quantidade de datagramas recebidos do endpoint consultado;
+- datagramas recebidos de outros endpoints e descartados;
+- datagramas sem cabeçalho OOB válido;
+- comandos OOB inesperados;
+- respostas com challenge ausente ou divergente;
+- nomes e contagens de comandos OOB observados.
+
+A captura UDP ampla registra por endpoint os comandos OOB transmitidos e recebidos, sem confundir tráfego bidirecional com identidade de host. Esses contadores são evidência de protocolo, não prova isolada de função de servidor.
+
+Foram adicionados testes de regressão para statusResponse, incluindo normalização do comando, extração da InfoString (challenge, hostname) e parsing de linhas score ping "nickname".
+
+### 29.3 Próximas etapas de engenharia reversa
+
+**A. Caminho de host inicial**
+- Mapear todos os chamadores e consumidores de PartyHost_Frame.
+- Seguir a escrita/leitura de potentialHost, party_IAmSelected, party_matchedPlayerCount, party_minplayers, party_maxplayers, party_searchPauseTime, party_maxTeamDiff e requireOpenNat.
+- Diferenciar registro de DVAR, leitura de valor, teste de elegibilidade e decisão final.
+- Localizar as rotinas que criam a party, anunciam o endpoint e promovem o candidato a currentHost/areWeHost.
+
+**B. NAT e conectividade**
+- Separar o predicado NET_IsNatPunchReady de classificação NAT, abertura efetiva de socket, conectividade de peers e elegibilidade de host.
+- Identificar o consumidor do resultado de NAT punch e os estados que ele habilita.
+- Não tratar NAT_OPEN ou um retorno true isolado como garantia de eleição.
+
+**C. Manutenção e migração**
+- Mapear currentHost, potentialHost, migrateData.bestHost, nominee e timeouts.
+- Seguir a rotina de host timeout até o ponto em que a migração é iniciada ou cancelada.
+- Manter o fluxo de seleção inicial separado do fluxo de failover.
+- Avaliar o custo de desabilitar migração: perda do host pode encerrar a sala.
+
+**D. PartyState e roster**
+- Manter getstatus/statusResponse como fonte de nomes/score/ping quando houver resposta.
+- Manter PartyState como fonte potencial de SteamID/XUID, endpoints, Lobby ID e host anunciado.
+- Correlacionar por Lobby ID, challenge, sequência, slot e identidade; não por nickname isolado ou IP público compartilhado.
+- Capturar e decodificar datagramas brutos antes de alterar os offsets do parser.
+
+**E. Compatibilidade Steam x64**
+- Reproduzir as rotinas por semântica, não por RVA IW4x.
+- Confirmar cada função Steam a partir de entrada .pdata, unwind, disassembly integral, chamadores e consumidores.
+- Validar o PartyData* recebido em runtime e os objetos apontados por session, currentHost e potentialHost.
+- Para qualquer futura escrita, exigir hash exato, tipo de DVAR, valores originais, transação, confirmação e rollback.
+
+### 29.4 Critério de conclusão
+
+Uma implementação não será marcada como funcional apenas porque compila ou porque o código IW4x contém a função. Para cada recurso, o projeto deverá registrar separadamente:
+- evidência documental no IW4x;
+- equivalente localizado no Steam x64;
+- ABI e estrutura confirmadas;
+- teste automatizado;
+- resultado observado em lobby real;
+- comportamento de falha e restauração.
+
+Nenhuma memória do jogo foi modificada nesta etapa. O Force Host Steam x64 continua fechado até completar as provas de compatibilidade acima.
