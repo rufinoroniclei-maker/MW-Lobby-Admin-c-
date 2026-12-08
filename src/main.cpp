@@ -6304,6 +6304,17 @@ private:
                 QStringLiteral("Finalize a captura atual antes de iniciar o diagnostico amplo."));
             return;
         }
+        const auto privacyChoice = QMessageBox::warning(
+            this, QStringLiteral("Privacidade da captura ampla"),
+            QStringLiteral(
+                "O protocolo IW4x getplaylist envia a senha da party no corpo OOB UDP. "
+                "Um PCAP bruto pode registrar essa senha se ela for usada na sessao. "
+                "Guarde o arquivo com seguranca e sanitize-o antes de compartilhar.\n\n"
+                "Deseja continuar com a captura ampla?"),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (privacyChoice != QMessageBox::Yes)
+            return;
+
         const QString directory = QDir::current().filePath(QStringLiteral("diagnostics"));
         QDir().mkpath(directory);
         const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
