@@ -158,3 +158,47 @@ Próxima evolução recomendada, ainda somente leitura:
 - IW4x Functions.hpp: https://github.com/iw4x/iw4x-client/blob/main/src/Game/Functions.hpp
 - IW4x Network.hpp: https://github.com/iw4x/iw4x-client/blob/main/src/Components/Modules/Network.hpp
 - IW4x Dedicated.cpp: https://github.com/iw4x/iw4x-client/blob/main/src/Components/Modules/Dedicated.cpp
+
+
+## 9. Cruzamento adicional com o relatório runtime Steam x64 (07/12/2026)
+
+O relatório MW-Lobby-Admin-Relatorio-20261207-215936.txt foi localizado na biblioteca e consultado. Ele não contém o PCAP bruto, mas registra uma varredura do executável Steam com hash exato informado.
+
+### 9.1 PartyHost_Frame no Steam x64
+
+- RVA +0x10FE70, entrada .pdata exata, tamanho 0x51.
+- UNWIND_INFO legível e estruturalmente coerente.
+- 19 instruções decodificadas integralmente.
+- Três CALLs diretos para +0x23CA30, +0x23CA40 e +0x23C6B0.
+- Após as chamadas, a rotina compara [RDI+0x1800] com RAX e [RDI+0x1870] com zero.
+- Os papéis desses campos e o tipo do objeto apontado por RDI permanecem sem validação.
+
+O helper +0x23CA40 possui entrada .pdata exata e corpo de 0x118 bytes. A análise observa leitura de [RBX+0xD0] e [RBX+0xD4], além de uma chamada indireta. Ainda não foi demonstrado que RBX seja PartyData ou SessionData, nem a semântica dos campos.
+
+### 9.2 Evidência de código compartilhado no caminho de migração
+
+O relatório registra que a referência IW4x altera o byte +0x10EC66 de uma instrução condicional cuja sequência original no Steam é 0F 84 CD 00 00 00, iniciada em +0x10EC64.
+
+Isso é uma correspondência de bytes e controle de fluxo entre as referências IW4x e o Steam x64. Não é autorização para aplicar o patch: antes seriam necessários confirmar função/ramo, propósito semântico, estado original em runtime e efeito colateral no alvo exato. O patch continua fora do escopo desta análise somente leitura.
+
+### 9.3 DVARs e helpers ainda não resolvidos
+
+- party_host: string não encontrada no binário Steam analisado.
+- party_hostmigration: string presente, mas sem XREF RIP validado.
+- party_IAmSelected: uma referência RIP, sem semântica confirmada.
+- requireOpenNat: duas strings, uma referência RIP.
+- xblive_hostingprivateparty e xblive_privatematch: referências RIP encontradas.
+- party_connectTimeout, party_minplayers, party_maxplayers, party_matchedPlayerCount, party_searchPauseTime e party_maxTeamDiff: referências encontradas em rotina de configuração/consumo próxima de RVA +0x10A740; o relatório alerta que isso pode ser registro/inicialização de DVARs, não leitura em decisão de host.
+- A referência requireOpenNat em +0x292600 prepara RCX=&requireOpenNat, DL=1 e R8D=0x2000 e chama +0x274840. A ABI e a semântica do helper +0x274840 ainda não foram estabelecidas. A antiga hipótese +0x1B4840 foi rejeitada porque o endereço cai no interior de outra função .pdata.
+
+### 9.4 Cadeias de estruturas rejeitadas
+
+A tentativa de seguir o global g_lobbyData apontou para um objeto cujo primeiro campo levava à string somente leitura "gameSession". A hipótese de layout PartyData/SessionData derivada da referência Croella foi rejeitada para essa cadeia; nenhum offset de publicSlots deve ser lido a partir dela.
+
+O contador g_svsClientCount foi observado como zero na amostra. Mesmo quando diferente de zero, é apenas indício de servidor local ativo, não prova de que a máquina seja o host da party P2P.
+
+### 9.5 Limite da evidência de rede
+
+O relatório da captura registra 735 segundos e 29 endpoints UDP, sem roster armazenado e sem pacote partystate observado. Não há payload bruto associado a este relatório. Assim, os campos internos descritos na fonte IW4x ainda não foram mapeados para bytes de datagramas reais desta sessão.
+
+**Conclusão desta etapa:** agora temos uma trilha de análise estática mais estreita no Steam x64 (PartyHost_Frame e seus três helpers, além do helper de requireOpenNat), mas ainda não temos ABI, layout de PartyData/SessionData nem parser de roster validado para o hash Steam. Nenhuma escrita, hook ou patch foi aplicado.
