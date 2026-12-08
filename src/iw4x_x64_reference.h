@@ -119,6 +119,102 @@ struct NatConnectivitySnapshot {
     std::int32_t peerConnectivity = -1;
 };
 
+// Semantic capacities from the IW4x x64 source. These values describe the
+// reference protocol/structures only; they are not Steam target offsets.
+inline constexpr std::size_t kMaxPartyMembers = 18;
+inline constexpr std::size_t kPartyStatePartCount = 2;
+inline constexpr std::size_t kPartyStatePartBufferBytes = 1400;
+
+struct PartyHostDetailsSnapshot {
+    bool known = false;
+    std::int32_t partyListSlot = -1;
+    std::string_view address{};
+    std::uint16_t port = 0;
+    std::int32_t lastPacketTime = 0;
+    std::int32_t lastPacketSentTime = 0;
+    std::int32_t privateSlots = 0;
+    std::int32_t publicSlots = 0;
+    std::int32_t hostNum = -1;
+    bool accepted = false;
+    bool challengePresent = false;
+};
+
+struct PartyHostControlSnapshot {
+    PartyHostDetailsSnapshot currentHost{};
+    PartyHostDetailsSnapshot potentialHost{};
+    bool hostDataKnown = false;
+    std::int32_t partyStateChangeTime = 0;
+    std::int32_t partyStateLastSendTime = 0;
+    std::int32_t expectedPlayers = 0;
+    std::int32_t vetoPassTime = 0;
+    bool vetoPossible = false;
+    bool preloadingMap = false;
+    bool firstLobby = false;
+    bool migrateAfterRound = false;
+    bool stopAfterRound = false;
+    std::int32_t partyCreationTime = 0;
+};
+
+struct PartyMemberConnectivitySnapshot {
+    bool known = false;
+    std::int32_t slot = -1;
+    std::string_view nickname{};
+    std::int32_t qport = 0;
+    bool challengePresent = false;
+    std::int32_t lastPacketTime = 0;
+    std::int32_t lastHeartbeatTime = 0;
+    std::int32_t lastPartyStateAck = 0;
+    std::int32_t natType = -1;
+    std::int32_t voiceConnectivityBits = 0;
+    bool heardFromForMigration = false;
+    std::int32_t migrationPingTime = 0;
+    std::int32_t migrationPing = -1;
+    bool migrationNominated = false;
+    NomineeMetrics migrationMetrics{};
+};
+
+struct BandwidthTestSnapshot {
+    bool known = false;
+    std::int32_t testIndex = -1;
+    std::int32_t testClientNum = -1;
+    std::int32_t arbitratorStartTime = 0;
+    std::int32_t announceTime = 0;
+    std::int32_t winnerClientNum = -1;
+    std::int32_t receivedBytesPerClient[kMaxPartyMembers]{};
+    std::int32_t roundsComplete = 0;
+    bool inProgress = false;
+    bool receiving = false;
+    std::int32_t receiveIndex = 0;
+    std::int32_t receiveBytes = 0;
+};
+
+struct MigrationRuntimeSnapshot {
+    bool known = false;
+    bool migrationActive = false;
+    bool weAreArbitrating = false;
+    std::int32_t arbitratorClientNum = -1;
+    std::int32_t indexBits = 0;
+    std::int32_t startTime = 0;
+    std::int32_t timeoutDuration = 0;
+    std::int32_t lastBroadcastTime = 0;
+    bool decidedOurNominee = false;
+    std::int32_t bestHostNominee = -1;
+    NomineeMetrics bestHostMetrics{};
+    std::int32_t bestHostLastHeardFrom = 0;
+    std::int32_t bestHostLastSentTo = 0;
+    std::int32_t expectedNewHost = -1;
+    BandwidthTestSnapshot bandwidthTest{};
+};
+
+struct PartyStateTransferSnapshot {
+    bool known = false;
+    std::int32_t packetCount = 0;
+    std::int32_t lastMemberIndex = -1;
+    std::int32_t unfinishedPartServerTimes[kPartyStatePartCount]{};
+    std::size_t partBufferCapacity = kPartyStatePartBufferBytes;
+    std::int32_t lastAcknowledgedStateBySlot[kMaxPartyMembers]{};
+};
+
 // src/Proto/party.proto (IW4x source):
 // message Playlist { uint32 hash = 1; bytes buffer = 2; }
 // The hash is JenkinsOneAtATime over the compressed buffer bytes.
