@@ -263,7 +263,7 @@ O scanner pode, sob ação explícita do usuário e somente para o endpoint que 
 
 Isto é uma consulta ativa e pontual, não captura passiva. Deve ficar separada do botão de captura e não deve ser repetida em loop agressivo. A compatibilidade com o host observado ainda precisa de teste: a existência do handler no IW4x não prova que o endpoint da captura do usuário o implemente.
 
-## 11. Fluxo de entrada IW4x e a falsa impressão de um lobby Steam compartilhado
+## 11. Fluxo de entrada IW4x e mapeamento local do endpoint da party
 
 Arquivos IW4x consultados: `Party.cpp` e `Steam/Interfaces/SteamMatchmaking.cpp`.
 
@@ -326,17 +326,37 @@ A lista de nomes usada em `statusResponse` vem de `PartyHost_GetMemberName`. A c
 
 O `PartyData` no código oficial x64 tem `static_assert(sizeof(PartyData) == 0x2408)`. Isso valida o layout da build IW4x que compila esse cabeçalho, mas não valida automaticamente o mesmo tamanho/offsets para o executável Steam alvo do usuário.
 
-## 13. Ressalva de compatibilidade Steam ↔ IW4x
+## 13. Host de party, sessão mista e servidor dedicado são conceitos diferentes
 
-A FAQ pública de suporte do IW4x/AlterWare afirma que o serviço do IW4x é separado dos serviços MW2 Steam e que o cliente IW4x oficial não joga na mesma sessão com clientes da versão Steam original. A página pública espelhada da FAQ X Labs relata a mesma limitação.
+A ressalva anterior misturava três conceitos e estava formulada de maneira excessiva. Para o cenário investigado, o modelo correto é:
 
-Isso entra em conflito com a descrição do usuário de um lobby misto IW4x + Steam. A descrição observada pelo usuário deve ser mantida como evidência da sessão, mas não permite concluir que o host está executando o cliente oficial IW4x sem modificações. Possibilidades a diferenciar:
-- cliente oficial IW4x;
-- build modificada com camada de compatibilidade;
-- ferramenta externa que altera um cliente Steam x64 e é chamada informalmente de "IW4x Force Host";
-- serviço super-peer/DediGamer baseado no executável MW2 e não no cliente IW4x oficial.
+- **Cliente IW4x:** processo do jogo executado por um jogador.
+- **Host da party/lobby:** esse cliente assume o papel de coordenador/host da sessão multiplayer e mantém o estado de party.
+- **Servidor dedicado:** processo separado/configurado para hospedar partidas sem ser o cliente de um jogador.
 
-O endpoint `103.137.15.3:30014` e o nickname `mw2 dedi gwar2` continuam sendo a associação relatada pelo usuário/captura anterior. A captura textual disponível não contém payload bruto para identificar binário remoto, protocolo ou implementação de comandos. Não usar o nome no lobby como prova de que o processo remoto é o IW4x oficial.
+O fato de IW4x estar atuando como host não significa que ele seja um servidor dedicado. O código de party trabalha com `PartyData`, `currentHost`, `potentialHost`, `PartyHost_Frame` e `party_host`. A referência Force Host intercepta `PartyHost_Frame` no processo do jogo e ajusta campos de matchmaking e slots. Isso descreve uma função de host dentro do cliente.
+
+### 13.1 Evidência do modo listen-host
+
+O arquivo oficial `iw4x/iw4-server-configs/userraw/partyserver.cfg` define `dedicated 0` e comenta explicitamente que o valor zero significa listen server. Essa configuração é uma referência adicional de que party/lobby pode operar em modo não dedicado. Não devemos chamar automaticamente o host de servidor dedicado só porque ele aceita conexões de outros jogadores.
+
+Fonte: https://github.com/iw4x/iw4-server-configs/blob/main/userraw/partyserver.cfg
+
+### 13.2 Sobre a FAQ de separação Steam/IW4x
+
+A FAQ oficial de suporte diz que os serviços/matchmaking padrão do IW4x são separados dos serviços MW2 Steam. Essa observação descreve a separação dos ecossistemas oficiais de matchmaking; ela não deve ser usada, isoladamente, para negar a sessão mista descrita pelo usuário nem para descartar um mecanismo de Force Host que faça clientes Steam convergirem para um host de party.
+
+Para este projeto, o fato empírico fornecido pelo usuário é o cenário de referência: um cliente IW4x usa Force Host e recebe/atrai jogadores MW2 Steam na mesma sala. O host deve ser modelado como **host de party/sessão P2P**, não como servidor dedicado.
+
+A FAQ continua sendo contexto sobre o matchmaking padrão, mas não é prova de impossibilidade para o cenário modificado em investigação:
+- FAQ: https://forum.alterware.dev/t/iw4x-frequently-asked-questions/845
+- Site do projeto: https://iw4x.io/en
+
+### 13.3 Interpretação da captura
+
+Na captura anterior, o endpoint associado pelo usuário ao host `mw2 dedi gwar2` foi `103.137.15.3:30014`, enquanto o cliente Steam local utilizava UDP `28960`. Isso é coerente com uma sessão em que o cliente Steam conecta a um host de party em porta remota variável.
+
+Não precisamos supor um daemon dedicado remoto para explicar o fluxo. A hipótese operacional correta é que o processo IW4x do jogador anfitrião participa da rede do jogo e assume o papel de host da party/sessão. A confirmação da implementação exata ainda depende dos payloads brutos e da identificação do processo remoto, mas a classificação funcional de host P2P vem da descrição e observação do usuário.
 
 ## 14. Próximas validações prioritárias
 
@@ -348,3 +368,17 @@ O endpoint `103.137.15.3:30014` e o nickname `mw2 dedi gwar2` continuam sendo a 
 6. **Force Host vs migração:** tratar a alteração de slots/timeout/matchmaking como elegibilidade/seleção inicial; tratar currentHost/potentialHost e os patches de migração como manutenção/failover. Não combinar as duas coisas num único toggle.
 
 Nenhum hook, patch de bytes, escrita de DVAR ou alteração de memória foi executado nesta etapa.
+
+
+## 15. Correção do modelo operacional — host IW4x atraindo clientes Steam
+
+Correção incorporada após esclarecimento do usuário (07/12/2026):
+
+1. IW4x, no cenário estudado, não deve ser descrito como um servidor dedicado. É um cliente de jogo que assume o papel de host da party.
+2. Os participantes Steam entram na mesma sessão/lobby hospedada por esse cliente; o fluxo de jogo é tratado como P2P/listen-host.
+3. A porta 28960 é o padrão observado para o cliente Steam local, mas o endpoint remoto do host IW4x usa uma porta escolhida/variável (por exemplo, 3000, 3001 ou 30014 na captura relatada).
+4. A separação dos serviços oficiais de matchmaking Steam e IW4x não deve ser confundida com impossibilidade de uma sessão mista após o mecanismo de Force Host conduzir clientes Steam a um host de party.
+5. O diagnóstico deve identificar host pelo endpoint e evidência do protocolo, não pelo rótulo genérico "servidor".
+6. A consulta `getstatus` permanece uma hipótese de obtenção de roster: o código do IW4x implementa o handler, mas o host observado deve responder com o formato compatível para que o MW Lobby Admin possa usar esse caminho.
+
+Essa correção substitui a interpretação anterior que sugeria ser improvável uma sessão mista por se tratar de IW4x oficial. A análise daqui em diante parte do comportamento efetivamente relatado: **IW4x como host de party P2P; jogadores Steam como clientes da mesma sessão**.
