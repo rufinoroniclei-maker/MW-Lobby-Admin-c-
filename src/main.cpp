@@ -80,6 +80,8 @@ struct EndpointStats {
     quint64 packetsReceived = 0;
     quint64 bytesSent = 0;
     quint64 bytesReceived = 0;
+    QMap<QString, quint64> oobCommandsSent;
+    QMap<QString, quint64> oobCommandsReceived;
 };
 
 struct Iw4xStatusPlayer {
@@ -5830,17 +5832,25 @@ private:
                 : QStringLiteral("nao observado"));
         report << QStringLiteral("");
         report << QStringLiteral("ENDPOINTS UDP (IP:PORTA REMOTO):");
-        report << QStringLiteral("Endpoint | Enviados | Recebidos | Bytes enviados | Bytes recebidos | Nick conhecido");
+        report << QStringLiteral("Endpoint | Enviados | Recebidos | Bytes enviados | Bytes recebidos | Nick conhecido | OOB enviados | OOB recebidos");
+        auto summarizeOob = [](const QMap<QString, quint64>& commands) {
+            QStringList values;
+            for (auto it = commands.cbegin(); it != commands.cend(); ++it)
+                values << QStringLiteral("%1=%2").arg(it.key()).arg(it.value());
+            return values.isEmpty() ? QStringLiteral("-") : values.join(QStringLiteral(", "));
+        };
         quint64 totalSent = 0, totalReceived = 0, totalBytesSent = 0, totalBytesReceived = 0;
         for (auto it = stats_.constBegin(); it != stats_.constEnd(); ++it) {
             const EndpointStats& value = it.value();
-            report << QStringLiteral("%1 | %2 | %3 | %4 | %5 | %6")
+            report << QStringLiteral("%1 | %2 | %3 | %4 | %5 | %6 | %7 | %8")
                 .arg(it.key())
                 .arg(value.packetsSent)
                 .arg(value.packetsReceived)
                 .arg(value.bytesSent)
                 .arg(value.bytesReceived)
-                .arg(value.nick.isEmpty() ? QStringLiteral("(nao identificado)") : value.nick);
+                .arg(value.nick.isEmpty() ? QStringLiteral("(nao identificado)") : value.nick)
+                .arg(summarizeOob(value.oobCommandsSent))
+                .arg(summarizeOob(value.oobCommandsReceived));
             totalSent += value.packetsSent;
             totalReceived += value.packetsReceived;
             totalBytesSent += value.bytesSent;
@@ -6555,6 +6565,11 @@ private:
         if (payLen <= 0)
             return;
         const u_char* udpPayload = udp + 8;
+        QString oobCommand;
+        QByteArray oobBody;
+        const bool isOobPacket = parseIw4xOobDatagram(
+            QByteArray(reinterpret_cast<const char*>(udpPayload), payLen),
+            &oobCommand, &oobBody);
         const bool isPartystatePacket = game_ == GameKind::MW2 &&
             hasMw2PartystateMarker(udpPayload, payLen);
         const bool targetGamePort = isTargetPort(srcPort, game_) ||
@@ -6655,6 +6670,7 @@ private:
                                          pendingFollowUpPackets, pendingStateAgeMs,
                                          endpointDirectionKnown, outgoing,
                                          trafficBytes, packetObservedAtMs,
+                                         isOobPacket, oobCommand,
                                          captureGeneration] {
             if (!self || self->captureGeneration_.load() != captureGeneration)
                 return;
@@ -6677,9 +6693,13 @@ private:
                 if (outgoing) {
                     ++traffic.packetsSent;
                     traffic.bytesSent += trafficBytes;
+                    if (isOobPacket && !oobCommand.isEmpty())
+                        ++traffic.oobCommandsSent[oobCommand];
                 } else {
                     ++traffic.packetsReceived;
                     traffic.bytesReceived += trafficBytes;
+                    if (isOobPacket && !oobCommand.isEmpty())
+                        ++traffic.oobCommandsReceived[oobCommand];
                 }
             }
             if (packetLobbyId != 0)
