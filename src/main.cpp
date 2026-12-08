@@ -88,6 +88,8 @@ struct EndpointStats {
     quint64 playlistHashMismatches = 0;
     quint64 playlistDecodeFailures = 0;
     quint64 lastPlaylistCompressedBytes = 0;
+    bool lastPlaylistHashFieldPresent = false;
+    bool lastPlaylistBufferFieldPresent = false;
     quint32 lastPlaylistExpectedHash = 0;
     quint32 lastPlaylistComputedHash = 0;
     QString lastPlaylistStatus;
@@ -4104,6 +4106,19 @@ bool runResearchGuardSelfTests(QString* failure) {
     if (iw4x_reference::parsePlaylistEnvelope(truncatedPlaylistProto, &playlistEnvelope)) {
         return fail(QStringLiteral("IW4x playlist parser accepted a truncated buffer field"));
     }
+    if (!iw4x_reference::parsePlaylistEnvelope(std::string_view{}, &playlistEnvelope) ||
+        playlistEnvelope.hasHash || playlistEnvelope.hasBuffer ||
+        playlistEnvelope.hash != 0 || !playlistEnvelope.compressedBuffer.empty()) {
+        return fail(QStringLiteral("IW4x proto3 playlist fields must default to zero/empty when omitted"));
+    }
+    std::string playlistWithUnknownField = playlistProto;
+    playlistWithUnknownField.push_back(char(0x18)); // unknown field 3, varint
+    appendProtoVarint(playlistWithUnknownField, 7);
+    if (!iw4x_reference::parsePlaylistEnvelope(playlistWithUnknownField, &playlistEnvelope) ||
+        playlistEnvelope.hash != playlistHash ||
+        playlistEnvelope.compressedBuffer != compressedPlaylistSample) {
+        return fail(QStringLiteral("IW4x playlist decoder must skip supported unknown protobuf fields"));
+    }
 
     PartyPlayerInfo localPlayer;
     localPlayer.internalIp = QStringLiteral("192.168.0.207");
@@ -6752,6 +6767,8 @@ private:
             oobCommand == QLatin1String("playlistresponse");
         bool playlistEnvelopeDecoded = false;
         bool playlistHashMatches = false;
+        bool playlistHasHashField = false;
+        bool playlistHasBufferField = false;
         quint64 playlistCompressedBytes = 0;
         quint32 playlistExpectedHash = 0;
         quint32 playlistComputedHash = 0;
@@ -6762,15 +6779,22 @@ private:
                 oobBody.constData(), static_cast<size_t>(oobBody.size()));
             if (iw4x_reference::parsePlaylistEnvelope(serialized, &envelope)) {
                 playlistEnvelopeDecoded = true;
+                playlistHasHashField = envelope.hasHash;
+                playlistHasBufferField = envelope.hasBuffer;
                 playlistExpectedHash = envelope.hash;
                 playlistCompressedBytes =
                     static_cast<quint64>(envelope.compressedBuffer.size());
                 playlistComputedHash =
                     iw4x_reference::jenkinsOneAtATime(envelope.compressedBuffer);
                 playlistHashMatches = playlistExpectedHash == playlistComputedHash;
+                const QString fieldPresence = QStringLiteral("hash=%1, buffer=%2")
+                    .arg(playlistHasHashField ? QStringLiteral("presente") : QStringLiteral("default 0"))
+                    .arg(playlistHasBufferField ? QStringLiteral("presente") : QStringLiteral("default vazio"));
                 playlistParseStatus = playlistHashMatches
-                    ? QStringLiteral("Protobuf valido; Jenkins hash confirmado; buffer comprimido preservado")
-                    : QStringLiteral("Protobuf valido; Jenkins hash divergente");
+                    ? QStringLiteral("Protobuf valido (%1); Jenkins hash confirmado; buffer comprimido preservado")
+                        .arg(fieldPresence)
+                    : QStringLiteral("Protobuf valido (%1); Jenkins hash divergente")
+                        .arg(fieldPresence);
             } else {
                 playlistParseStatus = QStringLiteral("Protobuf Playlist invalido/truncado");
             }
@@ -6877,7 +6901,8 @@ private:
                                          trafficBytes, packetObservedAtMs,
                                          isOobPacket, oobCommand,
                                          isPlaylistResponse, playlistEnvelopeDecoded,
-                                         playlistHashMatches, playlistCompressedBytes,
+                                         playlistHashMatches, playlistHasHashField,
+                                         playlistHasBufferField, playlistCompressedBytes,
                                          playlistExpectedHash, playlistComputedHash,
                                          playlistParseStatus,
                                          captureGeneration] {
@@ -6914,6 +6939,8 @@ private:
                     ++traffic.playlistResponsePackets;
                     traffic.lastPlaylistStatus = playlistParseStatus;
                     traffic.lastPlaylistCompressedBytes = playlistCompressedBytes;
+                    traffic.lastPlaylistHashFieldPresent = playlistHasHashField;
+                    traffic.lastPlaylistBufferFieldPresent = playlistHasBufferField;
                     traffic.lastPlaylistExpectedHash = playlistExpectedHash;
                     traffic.lastPlaylistComputedHash = playlistComputedHash;
                     if (!playlistEnvelopeDecoded) {
