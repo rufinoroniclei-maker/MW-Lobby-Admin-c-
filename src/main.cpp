@@ -4003,6 +4003,19 @@ bool runResearchGuardSelfTests(QString* failure) {
         return false;
     };
 
+    if (iw4x_reference::kMaxPartyMembers != 18 ||
+        iw4x_reference::kPartyStatePartCount != 2 ||
+        iw4x_reference::kPartyStatePartBufferBytes != 1400) {
+        return fail(QStringLiteral("IW4x x64 party capacity/PartyState reference regression"));
+    }
+    iw4x_reference::PartyHostControlSnapshot hostSnapshot;
+    iw4x_reference::MigrationRuntimeSnapshot migrationSnapshot;
+    if (hostSnapshot.currentHost.hostNum != -1 ||
+        hostSnapshot.potentialHost.hostNum != -1 ||
+        migrationSnapshot.bestHostNominee != -1) {
+        return fail(QStringLiteral("IW4x host roles must start as unknown and remain distinct"));
+    }
+
     using iw4x_reference::MatchType;
     MatchType parsedMatchType = MatchType::NoMatch;
     if (!iw4x_reference::parseMatchType("1", &parsedMatchType) ||
