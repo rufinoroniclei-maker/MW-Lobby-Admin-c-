@@ -527,3 +527,97 @@ As estruturas fornecem seis métricas de nominee, mas não fornecem pesos ou cri
 6. criação da sessão e atualização dos slots.
 
 A ausência dos corpos dessas rotinas no fonte público deve permanecer registrada como limite de evidência, não preenchida com conjectura.
+
+
+## 15. Handlers OOB com InfoString semelhante, mas não idêntica
+
+A leitura cruzada de `Party.cpp` e `ServerInfo.cpp` mostra que existem dois geradores de InfoString:
+
+### 15.1 `Party::getInfo` — resposta usada no handshake de conexão
+
+É o handler `Network::OnClientPacket("getInfo")` em `Party.cpp`. Ele inclui:
+- challenge, gamename, hostname, gametype, fs_game;
+- XUID do usuário Steam do processo host;
+- clients, bots e sv_maxclients;
+- protocol, version, checksum e mapname;
+- isPrivate, hardcore, securityLevel, sv_running;
+- aimAssist, voiceChat;
+- usermaphash quando aplicável;
+- sv_motd quando dedicado;
+- matchtype 0, 1, 2 ou 3;
+- wwwDownload e wwwUrl.
+
+O valor 3 só é gerado quando o marcador indica party host e `PartyEnable` está desligado (party privada).
+
+### 15.2 `ServerInfo::GetInfo` — base de `statusResponse)
+
+O gerador homônimo em `ServerInfo.cpp` tem outro conjunto de campos:
+- os campos DVAR_SERVERINFO do servidor;
+- gamename, sv_maxclients, protocol, version, mapname;
+- isPrivate, checksum, aimAssist, voiceChat;
+- matchtype 1 se Party está habilitada e `party_host` é verdadeiro; 2 se `Dedicated::IsRunning()`; caso contrário 0.
+
+Nesse gerador usado pelo handler `getStatus`, não há ramo para matchtype 3. Ele também não inclui o campo XUID host que aparece no getInfo de Party.cpp.
+
+**Implicação para o parser:** os dados de `infoResponse` e os metadados que antecedem a lista de jogadores em `statusResponse` não devem ser normalizados como se viessem de uma única função. O parser precisa tolerar campos ausentes, preservar a origem de cada resposta e não assumir que o XUID estará em statusResponse.
+
+## 16. Proteção do ingresso, remoção de membros e kick do host
+
+### 16.1 Limite de jogadores no pedido de ingresso
+
+Arquivo: [Security.cpp](https://github.com/iw4x/iw4x-client/blob/e5acc4b041a019e44e6cf96195413468bc50277e/src/Components/Modules/Security.cpp).
+
+O helper `AtolAdjustPlayerLimit(const char* string)` faz:
+
+```cpp
+return std::min<long>(std::atol(string), 18);
+```
+
+O helper é instalado no call site `+0x10CDE3` de `PartyHost_HandleJoinPartyRequest`. A intenção comentada é proteger a rotina contra pedidos maliciosos de limite de jogadores. A regra limita o máximo a 18; ela não impõe limite inferior, pois o código literal é `min(valor, 18)`, não `clamp(valor, 1, 18)`.
+
+O header semântico `src/iw4x_x64_reference.h` agora reproduz essa regra em `capPartyJoinRequestPlayerLimit`, com teste explícito de valores 24, 18, 4 e -2.
+
+### 16.2 Checagem de autenticação Steam no loop de servidor
+
+O módulo Security pula uma verificação em `Steam_Frame` no call site `+0x24BB3D`. O comentário do upstream explica que o código nativo verifica clientes do servidor Steam a cada 10 segundos e pode removê-los após 40 segundos sem autenticação. No cenário IW4x observado, a camada Steam do projeto nunca informa que o game server está conectado ao Steam e nenhum dos clientes é autenticado por essa checagem; o upstream desativa o caminho para não derrubar todos após o timeout.
+
+Isso é outra adaptação do processo host IW4x para o seu modelo de sessão. Não é uma regra que o monitor externo possa reproduzir sozinho nem prova de que o cliente Steam original deva alterar esse mesmo caminho.
+
+### 16.3 Remoção e limpeza de slots
+
+Arquivo: [Operator.cpp](https://github.com/iw4x/iw4x-client/blob/e5acc4b041a019e44e6cf96195413468bc50277e/src/Components/Modules/Operator.cpp).
+
+O projeto referencia `PartyHost_RemoveMember` na VA IW4x `0x140110F70`, com assinatura usada como:
+`void(PartyData*, int clientNum, bool, const char*)`.
+
+Em `SV_DropClientIfInactive`:
+- se o slot já está `CS_FREE`, chama `PartyHost_RemoveMember(g_lobbyData, clientNum, false, "")` para desregistrar o slot da sessão;
+- caso o slot continue ocupado, compara o tempo desde `lastPacketTime` com `sv_rejoinTimeout`;
+- abaixo do timeout, mantém o membro;
+- quando o timeout expira, executa `SV_DropClient`.
+
+Portanto, apagar uma linha da tabela visual do monitor não equivale a remover o membro da party: o motor mantém estado de membro, reconexão e registro de slot.
+
+### 16.4 Kick do host e migração
+
+No helper `SV_KickClient`, o host é reconhecido pelo endereço `NA_LOOPBACK`:
+- numa private match ou quando `onlinegame` está desligado, o comando é recusado e retorna a mensagem `EXE_CANNOTKICKHOSTPLAYER`;
+- numa sessão online pública, o host não é diretamente derrubado: se não houver migração ativa, chama `SV_MigrationStart(reason)` e retorna como operação tratada;
+- para um jogador remoto comum, chama `SV_DropClient`.
+
+Isso comprova mais uma vez que expulsar/migrar o host é uma transição especial. O processo não trata o host como um membro remoto comum.
+
+### 16.5 Transições de mapa e limpeza da party
+
+O módulo Maps explica que um servidor dedicado que executa `xstartprivatematch` pode ter iniciado uma party e definido `party_host`. Antes de carregar o mapa, quando `Dedicated::IsEnabled()` e `Party::IsEnabled()` está desabilitado, o comando `map` chama `SV_StopParties()`. Sem essa limpeza, o código poderia continuar anunciando que clientes devem entrar numa private party antiga mesmo depois da transição para o mapa dedicado.
+
+Esse detalhe reforça que o marcador `party_host` precisa acompanhar o ciclo de vida da party; não representa simplesmente “o cliente está executando um mapa”.
+
+## 17. Novas transcrições semânticas no código
+
+O header `src/iw4x_x64_reference.h` agora contém também:
+- `capPartyJoinRequestPlayerLimit`: reprodução literal do teto 18, sem inventar limite inferior;
+- `HostKickOutcome` / `hostKickOutcome`: separa kick normal, kick do host recusado e início de migração;
+- `inactiveSlotNeedsCleanup`: separa slot livre (desregistro imediato) de slot ocupado (aguarda `sv_rejoinTimeout`).
+
+O self-test verifica esses três ramos, incluindo o limite negativo não truncado pelo `std::min` do upstream.
