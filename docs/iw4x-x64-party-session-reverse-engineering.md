@@ -202,3 +202,149 @@ O contador g_svsClientCount foi observado como zero na amostra. Mesmo quando dif
 O relatório da captura registra 735 segundos e 29 endpoints UDP, sem roster armazenado e sem pacote partystate observado. Não há payload bruto associado a este relatório. Assim, os campos internos descritos na fonte IW4x ainda não foram mapeados para bytes de datagramas reais desta sessão.
 
 **Conclusão desta etapa:** agora temos uma trilha de análise estática mais estreita no Steam x64 (PartyHost_Frame e seus três helpers, além do helper de requireOpenNat), mas ainda não temos ABI, layout de PartyData/SessionData nem parser de roster validado para o hash Steam. Nenhuma escrita, hook ou patch foi aplicado.
+
+
+## 10. Descoberta de protocolo: consulta getstatus e roster textual
+
+Arquivos IW4x consultados: `src/Components/Modules/ServerInfo.cpp`, `Network.cpp` e `Utils/Utils.cpp`.
+
+Esta é a descoberta de rede mais prática desta etapa.
+
+### 10.1 Formato do pacote OOB
+
+`Network::SendCommand` constrói:
+- quatro bytes `FF FF FF FF`;
+- nome do comando;
+- byte separador de nova linha;
+- dados opcionais.
+
+A tabela de handlers normaliza o nome do comando para minúsculas. A rotina `CL_HandleCommand` extrai os dados após o prefixo de quatro bytes, o comando e o separador. Portanto, o handler declarado como `getStatus` recebe o comando OOB `getstatus`.
+
+### 10.2 Requisição de estado
+
+O próprio código UI do IW4x envia `getstatus` para o endereço do servidor selecionado. O handler `Network::OnClientPacket("getStatus", ...)` responde com `statusResponse`.
+
+O campo `challenge` da resposta é derivado do primeiro token do corpo da requisição por `Utils::ParseChallenge` (até espaço ou newline). Isso permite ao diagnóstico usar um identificador aleatório curto e correlacionar a resposta com a requisição, descartando respostas atrasadas ou de outro endpoint.
+
+### 10.3 Formato da resposta e dados do roster
+
+O handler monta:
+1. uma primeira linha de InfoString com metadados do servidor e o challenge;
+2. uma nova linha;
+3. zero ou mais linhas de jogadores;
+4. uma linha final separadora.
+
+Cada linha de jogador tem o formato textual:
+
+`score ping "nickname"`
+
+Na party não-dedicada, o handler percorre os 18 slots e chama `PartyHost_GetMemberName(g_lobbyData, slot)`. Slots cujo ponteiro de nome seja nulo ou cujo texto esteja vazio são ignorados. Se o jogador já estiver ativo, bots/test clients e espectadores também são filtrados. Em party antes do início do mapa, nomes de membros ainda podem ser incluídos mesmo sem um cliente de jogo ativo.
+
+**O que a resposta fornece:** hostname/metadados do servidor e nicknames, score e ping dos participantes listados.
+
+**O que não fornece:** SteamID/XUID de cada nickname, endereço IP/porta de cada jogador, nem prova criptográfica da identidade de host. Esses campos não são serializados nas linhas do roster.
+
+### 10.4 Metadados de modo
+
+A primeira linha usa `GetInfo()`. Entre os campos há `gamename=IW4`, `sv_maxclients`, `protocol`, `version`, `mapname`, `isPrivate`, `checksum`, `aimAssist`, `voiceChat` e `matchtype`.
+
+No código ServerInfo.cpp, `matchtype=1` representa party hospedada; `matchtype=2` representa partida em servidor dedicado; `matchtype=0` indica que não há partida hospedável. O handler de `getinfo` em Party.cpp ainda inclui outros campos, como hostname, gametype, XUID do usuário servidor, clients, bots e informação de download; seus valores não devem ser confundidos com o roster.
+
+### 10.5 Plano para o MW Lobby Admin
+
+O scanner pode, sob ação explícita do usuário e somente para o endpoint que já foi correlacionado à sessão:
+- enviar uma única consulta OOB `getstatus` com challenge aleatório;
+- aguardar `statusResponse` do mesmo IP e porta;
+- validar o prefixo OOB, tamanho máximo e challenge;
+- separar InfoString da lista por newline;
+- parsear linhas no formato score/ping/nickname com limites de comprimento;
+- marcar o roster como `respondido pelo endpoint`, não como identidade Steam verificada;
+- não fazer varredura de faixas de portas ou de IPs.
+
+Isto é uma consulta ativa e pontual, não captura passiva. Deve ficar separada do botão de captura e não deve ser repetida em loop agressivo. A compatibilidade com o host observado ainda precisa de teste: a existência do handler no IW4x não prova que o endpoint da captura do usuário o implemente.
+
+## 11. Fluxo de entrada IW4x e a falsa impressão de um lobby Steam compartilhado
+
+Arquivos IW4x consultados: `Party.cpp` e `Steam/Interfaces/SteamMatchmaking.cpp`.
+
+O fluxo de conexão do próprio cliente IW4x é:
+
+1. `Party::Connect(target)` guarda IP e porta em `Container.target`.
+2. Envia `getinfo` com challenge para o endpoint, sem fixar a porta remota em 28960.
+3. Valida `infoResponse` e o `matchtype`.
+4. Para party pública, solicita `getplaylist`; após a resposta, `PlaylistContinue()` cria um Lobby ID local e armazena `LobbyMap[lobbyId] = target`.
+5. O IW4x chama `Steam_JoinLobby` com esse Lobby ID.
+6. A implementação SteamMatchmaking do IW4x resolve `GetLobbyData(lobby, "addr")` e `GetLobbyData(lobby, "port")` a partir do mapa local.
+
+A implementação de matchmaking consultada retorna `GetNumLobbyMembers() == 1` e `GetLobbyMemberByIndex()` retorna o SteamID local. Ela também não implementa RequestLobbyList (retorna zero). Portanto, esse mecanismo é uma camada local de compatibilidade para o próprio IW4x localizar o endpoint, não evidência de um lobby Steam compartilhado contendo usuários Steam externos.
+
+## 12. Host marker, Force Host e migração são caminhos distintos
+
+Fontes consultadas: `Dvar.cpp`, `Party.cpp`, e a referência Croella `partyhost.cpp`/ `symbols.h`.
+
+### 12.1 party_host é estado, não comando de força
+
+O IW4x registra `party_host` como `DVAR_ROM` com descrição "True if we are the host of the party". O projeto atualiza esse marcador internamente:
+- wrapper associado a `PartyHost_StartParty`;
+- wrapper associado à migração de host;
+- wrapper de limpeza associado a `Party_StopParty`.
+
+Assim, `party_host 1` não é o mecanismo de Force Host. O DVAR representa o estado local depois que a party foi iniciada ou transferida.
+
+### 12.2 Hook de Force Host na referência Croella
+
+A referência Croella define explicitamente a assinatura de `PartyHost_Frame` como:
+
+`void(PartyData* party, int localControllerIndex, int localClientNum)`
+
+e usa a assinatura de bytes:
+
+`44 89 44 24 ? 89 54 24 ? 57`
+
+O relatório runtime do usuário encontrou exatamente essa assinatura, uma única vez, na entrada Steam x64 RVA `+0x10FE70`, com entrada .pdata e corpo decodificado integralmente. O ABI de três argumentos agora tem boa corroboracão independente: RCX é o ponteiro de PartyData, EDX e R8D são os dois inteiros, coerente com a convenção Windows x64 e com a referência.
+
+A referência Croella aplica, quando seu DVAR próprio `force_host` está ligado:
+- `party->session->dyn.publicSlots = party_maxplayers`;
+- `party_connectTimeout = 0`;
+- `party_matchedPlayerCount = party_maxplayers`;
+- `party_searchPauseTime = 0x7FFFFFFF`;
+- `party_maxTeamDiff = 18`.
+
+Quando desliga, repõe connectTimeout=1000, matchedPlayerCount=4, searchPauseTime=2000 e maxTeamDiff=1. **Não repõe publicSlots**, e não restaura os valores originais lidos da máquina. Isso é uma implementação comunitária de referência, não um perfil transacional seguro.
+
+O dado mais relevante é que esse Force Host atua dentro de PartyHost_Frame, na preparação contínua da sessão/matchmaking. Não é um comando para definir `party_host`, não é uma troca de porta e não é, isoladamente, uma rotina de migração. O efeito exato de cada campo na elegibilidade/seleção inicial ainda requer rastrear o corpo da função original e observar o runtime.
+
+### 12.3 Estruturas de sessão e jogador
+
+A declaração x64 do IW4x separa:
+- `PartyData.currentHost` de `PartyData.potentialHost`;
+- `SessionDynamicData.users[18]`, contendo XUID, NAT e netadr_t por usuário;
+- `PartyMember[18]`, contendo gamertag, dados de jogador e migração;
+- `MigrateData.bestHost`, nominee, arbitragem e dados de bandwidth test.
+
+A lista de nomes usada em `statusResponse` vem de `PartyHost_GetMemberName`. A consulta de endereços por slot é uma função separada (`PartyHost_GetMemberAddressBySlot`). Isso confirma que nome, IP, XUID, currentHost e candidato a host são dimensões separadas; não devem ser inferidas umas das outras.
+
+O `PartyData` no código oficial x64 tem `static_assert(sizeof(PartyData) == 0x2408)`. Isso valida o layout da build IW4x que compila esse cabeçalho, mas não valida automaticamente o mesmo tamanho/offsets para o executável Steam alvo do usuário.
+
+## 13. Ressalva de compatibilidade Steam ↔ IW4x
+
+A FAQ pública de suporte do IW4x/AlterWare afirma que o serviço do IW4x é separado dos serviços MW2 Steam e que o cliente IW4x oficial não joga na mesma sessão com clientes da versão Steam original. A página pública espelhada da FAQ X Labs relata a mesma limitação.
+
+Isso entra em conflito com a descrição do usuário de um lobby misto IW4x + Steam. A descrição observada pelo usuário deve ser mantida como evidência da sessão, mas não permite concluir que o host está executando o cliente oficial IW4x sem modificações. Possibilidades a diferenciar:
+- cliente oficial IW4x;
+- build modificada com camada de compatibilidade;
+- ferramenta externa que altera um cliente Steam x64 e é chamada informalmente de "IW4x Force Host";
+- serviço super-peer/DediGamer baseado no executável MW2 e não no cliente IW4x oficial.
+
+O endpoint `103.137.15.3:30014` e o nickname `mw2 dedi gwar2` continuam sendo a associação relatada pelo usuário/captura anterior. A captura textual disponível não contém payload bruto para identificar binário remoto, protocolo ou implementação de comandos. Não usar o nome no lobby como prova de que o processo remoto é o IW4x oficial.
+
+## 14. Próximas validações prioritárias
+
+1. **Compatibilidade OOB:** em uma nova sessão, verificar passivamente se o host envia/responde `getinfo/infoResponse` ou `getstatus/statusResponse`. Não assumir que a implementação IW4x é compatível com um host Steam modificado.
+2. **Teste de roster pontual:** se o usuário autorizar, enviar uma única consulta `getstatus` apenas ao IP:porta do host já observado e validar challenge/resposta. Sem varredura.
+3. **Identidade do host:** registrar separadamente nickname indicado pelo usuário, endpoint correlacionado, metadados `hostname/xuid/matchtype` e eventual confirmação do protocolo.
+4. **Steam x64 PartyHost_Frame:** usar a assinatura única +0x10FE70 e ABI corroborado para refinar o call graph e os campos da estrutura. Não aplicar a escrita Croella sem validar layout de `PartyData.session`, `SessionDynamicData`, original values e rollback.
+5. **Roster IDs/IPs:** a resposta `statusResponse` só entrega nomes/score/ping. Para SteamID/XUID e endereços dos participantes, será necessário decodificar mensagens de estado de party ou validar os acessores internos em runtime no processo que de fato hospeda a party.
+6. **Force Host vs migração:** tratar a alteração de slots/timeout/matchmaking como elegibilidade/seleção inicial; tratar currentHost/potentialHost e os patches de migração como manutenção/failover. Não combinar as duas coisas num único toggle.
+
+Nenhum hook, patch de bytes, escrita de DVAR ou alteração de memória foi executado nesta etapa.
