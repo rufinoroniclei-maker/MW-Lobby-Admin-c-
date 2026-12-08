@@ -332,7 +332,19 @@ O nome do campo `player` não autoriza tratá-lo como XUID. O XUID explicitament
 
 O próprio cabeçalho possui `static_assert(sizeof(PartyData) == 0x2408)` para a build x64 de referência. O tamanho não comprova que a build Steam alvo possua o mesmo layout.
 
-### 8.4 `MigrateData` e `NomineeInfo`
+### 8.4 `PartyInfo` — lista de candidatos de busca
+
+Além de `currentHost` e `potentialHost`, `PartyData` possui `PartyInfo* partyList` e `partyListSize`. Cada `PartyInfo` declara:
+- `active`;
+- `XSESSION_INFO info`;
+- `occupiedPublicSlots` e `occupiedPrivateSlots`;
+- `numPublicSlots` e `numPrivateSlots`;
+- `pingBias`, `ping`, `upload`;
+- `desirability`.
+
+Esse é um conjunto explícito de atributos de entradas na lista de busca/party. O campo `desirability` é especialmente relevante e precisa ser seguido nos consumidores da lista. Entretanto, o cabeçalho não prova que ele seja o score final da eleição do host local, nem explica sua fórmula. Não devemos confundir uma lista de parties encontradas para entrar com a escolha do membro que será host da party atual.
+
+### 8.5 `MigrateData` e `NomineeInfo`
 
 `NomineeInfo` disponibiliza seis métricas:
 - `upload`;
@@ -344,7 +356,7 @@ O próprio cabeçalho possui `static_assert(sizeof(PartyData) == 0x2408)` para a
 
 `MigrateData` mantém flags/tempo de migração, arbitrator, estado de decisão, `BestHostData bestHost`, host esperado e dados de bandwidth test. O array por cliente de bandwidth test guarda bytes recebidos, além de índices, rounds, nome do cliente e tempos.
 
-Isso confirma que o subsistema de migração possui dados para avaliar nominees e medir upload/ping/conectividade. Não revela pesos, ordenação, limites ou desempate do comparador nativo.
+Isso confirma que o subsistema de migração possui dados para avaliar nominees e medir upload/ping/conectividade. Não revela pesos, ordenação, limites ou desempate do comparador nativo. A lista de busca (`PartyInfo`) e o failover (`MigrateData.bestHost`) são estruturas distintas.
 
 ## 9. Funções nativas referenciadas pelo IW4x x64
 
@@ -402,7 +414,7 @@ A referência comunitária Croella que motivou o perfil Force Host modifica slot
 | Perfil Steam x64 | Exige busca e validação independente no hash Steam alvo |
 
 Código transcrito:
-- `src/iw4x_x64_reference.h`: enumerações `MatchType`, parser numérico, fluxo de entrada, transições do marcador `party_host`, `NomineeMetrics), modelos de NAT e snapshots semânticos de `PartyHostDetails`, `PartyHostData`, membros, migração, bandwidth test e PartyState multipart.
+- `src/iw4x_x64_reference.h`: enumerações `MatchType`, parser numérico, fluxo de entrada, transições do marcador `party_host`, `NomineeMetrics`, modelos de NAT e snapshots semânticos de `PartyInfo` (lista de busca), `PartyHostDetails`, `PartyHostData`, membros, migração, bandwidth test e PartyState multipart.
 - `src/iw4x_x64_reference.h`: parser protobuf da mensagem Playlist, defaults proto3, leitor de varint e hash Jenkins compatível com a implementação MSVC de referência.
 - `src/main.cpp`: relatório OOB interpreta os quatro tipos de `matchtype`, identifica o XUID como identidade do host e imprime as semânticas descobertas no código IW4x; a captura ampla decodifica `playlistResponse` e valida o hash sem carregar a playlist no jogo.
 - `runResearchGuardSelfTests`: testa valores 0–3, fluxos Steam_JoinLobby/CL_ConnectFromParty, transições do marcador, distinção entre currentHost/potentialHost/migration nominee, protobuf de playlist, defaults, campos desconhecidos, truncamento, overflow e vetor Jenkins binário.
