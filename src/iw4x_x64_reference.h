@@ -410,7 +410,7 @@ constexpr long capPartyJoinRequestPlayerLimit(long parsedValue) noexcept {
 }
 
 enum class HostKickOutcome : std::uint8_t {
-    NotHostKicked,
+    RemoteClientDropped,
     HostKickDenied,
     StartHostMigration
 };
@@ -422,7 +422,7 @@ constexpr HostKickOutcome hostKickOutcome(bool targetIsHost,
                                            bool privateMatch,
                                            bool onlineGame) noexcept {
     if (!targetIsHost)
-        return HostKickOutcome::NotHostKicked;
+        return HostKickOutcome::RemoteClientDropped;
     if (privateMatch || !onlineGame)
         return HostKickOutcome::HostKickDenied;
     return HostKickOutcome::StartHostMigration;
