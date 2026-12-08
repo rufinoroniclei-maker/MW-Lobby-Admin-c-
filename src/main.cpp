@@ -1228,8 +1228,8 @@ bool runProcessDiagnosticSelfTests(QString* failure) {
     const QByteArray statusPacket =
         QByteArray::fromHex("ffffffff") +
         QByteArray("statusResponse\n\\challenge\\abc123\\sv_hostname\\IW4x Host\\sv_maxclients\\18\n") +
-        QByteArray("0 0 \\"mw2 dedi gwar2\\"\n") +
-        QByteArray("0 0 \\"Steam Player\\"\n\n");
+        QByteArray("0 0 \"mw2 dedi gwar2\"\n") +
+        QByteArray("0 0 \"Steam Player\"\n\n");
     if (!parseIw4xOobDatagram(statusPacket, &command, &body) ||
         command != QLatin1String("statusresponse"))
         return fail(QStringLiteral("OOB IW4x statusResponse nao foi reconhecido"));
