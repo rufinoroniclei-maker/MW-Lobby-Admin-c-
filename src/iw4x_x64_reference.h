@@ -400,6 +400,42 @@ inline std::uint32_t jenkinsOneAtATime(std::string_view data) noexcept {
     return hash;
 }
 
+// Security.cpp caps join-party request limits with min(parsedValue, 18).
+// It does not impose a lower bound; negative parsed values remain negative,
+// matching std::min(std::atol(value), 18) in the upstream source.
+inline constexpr long kMaxPartyJoinRequestPlayers = 18;
+constexpr long capPartyJoinRequestPlayerLimit(long parsedValue) noexcept {
+    return parsedValue < kMaxPartyJoinRequestPlayers
+        ? parsedValue : kMaxPartyJoinRequestPlayers;
+}
+
+enum class HostKickOutcome : std::uint8_t {
+    NotHostKicked,
+    HostKickDenied,
+    StartHostMigration
+};
+
+// Operator.cpp SV_KickClient: a loopback host is not directly dropped.
+// Private/offline host kicks are denied; online public party kicks request
+// host migration instead.
+constexpr HostKickOutcome hostKickOutcome(bool targetIsHost,
+                                           bool privateMatch,
+                                           bool onlineGame) noexcept {
+    if (!targetIsHost)
+        return HostKickOutcome::NotHostKicked;
+    if (privateMatch || !onlineGame)
+        return HostKickOutcome::HostKickDenied;
+    return HostKickOutcome::StartHostMigration;
+}
+
+// Operator.cpp SV_DropClientIfInactive: free slots are unregistered from
+// PartyData; occupied slots are dropped only after sv_rejoinTimeout expires.
+constexpr bool inactiveSlotNeedsCleanup(bool slotIsFree,
+                                         std::int64_t elapsedMilliseconds,
+                                         std::int64_t rejoinTimeoutMilliseconds) noexcept {
+    return slotIsFree || elapsedMilliseconds >= rejoinTimeoutMilliseconds;
+}
+
 constexpr bool isPartyJoinFlow(MatchType type) noexcept {
     return type == MatchType::PublicParty || type == MatchType::PrivateParty;
 }
