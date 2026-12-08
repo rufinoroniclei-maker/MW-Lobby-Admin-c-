@@ -497,7 +497,7 @@ Na captura ampla, o aplicativo reconhece `playlistResponse`, decodifica o envelo
 - tamanho do buffer comprimido;
 - hash esperado e hash calculado.
 
-Os self-tests cobrem payload binário com bytes acima de `0x7F`, hash incorreto, campos ausentes/default, campos desconhecidos, truncamento e overflow do hash uint32.
+Os self-tests cobrem payload binário com bytes acima de `0x7F` e um vetor de referência Jenkins fixo (`zlib 00 80 FF` → `0x53D8BD5D`), hash incorreto, campos ausentes/default, campos desconhecidos, truncamento e overflow do hash uint32.
 
 **Limite intencional:** o monitor não envia `getplaylist`, não pede senha, não injeta playlists no MW2 e não executa `Playlist_ParsePlaylists`. A validação Jenkins não comprova que o conteúdo descomprimido é uma playlist semanticamente válida. A implementação do jogo também executa zlib inflate e o parser de playlist. O PCAP segue disponível para análise no Wireshark; deve ser tratado como dado sensível porque pode conter a senha no request.
 
