@@ -406,3 +406,8 @@ O relatório de consulta OOB identifica `matchtype` 0–3, mostra o caminho de e
 A investigação comparativa de MW2 Lobby Tools, Scoudcorp/Ultimate, GRIIM e WiiZARDD foi transcrita em [docs/force-host-tools-comparative-analysis.md](docs/force-host-tools-comparative-analysis.md). O código fonte de Ultimate revela um preset adicional com `party_connectTimeout`, `bandwidthtest_enable`, `party_autoTeams`, `party_maxTeamDiff`, `requireOpenNat`, um indicador interno de avaliação do host e o tipo NAT. A referência original MW2 Lobby Tools usa uma configuração diferente, inclusive valor oposto para `requireOpenNat`.
 
 Os parâmetros foram transcritos como **referência semântica somente** em `src/mw2_forcehost_profile.h`, no namespace `legacy_scoud_reference`. Não foram copiados endereços absolutos x86 nem habilitadas gravações no executável Steam x64. GRIIM e WiiZARDD não publicam o código que implementa Force Host; seus INI/README não permitem provar o mecanismo interno. A próxima etapa é localizar e validar os DVARs e seus consumidores no hash Steam x64 exato.
+
+
+## Auditoria de ferramentas públicas MW2 x64
+
+A auditoria de 2026-12-08 compara ferramentas Force Host legadas, projetos x64 recentes e ferramentas de detecção/bloqueio de host. Conclusão: nenhum aplicativo público encontrado comprova Force Host no Multiplayer Steam x64 atual. Consulte [docs/public-tools-x64-compatibility-audit.md](docs/public-tools-x64-compatibility-audit.md). O Force Host automático permanece bloqueado até existir evidência específica para o hash do executável alvo.
