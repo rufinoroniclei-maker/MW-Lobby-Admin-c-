@@ -45,13 +45,11 @@
 #include <QFileInfo>
 #include <QCryptographicHash>
 #include <QInputDialog>
-#include <QPlainTextEdit>
 #include <QVector>
 #include <QClipboard>
 #include "x64_disassembler.h"
 #include "mw2_forcehost_profile.h"
 #include "iw4x_nat_migration_profile.h"
-#include "iw4x_server_manager.h"
 #include <QSignalBlocker>
 
 #include <atomic>
@@ -5459,97 +5457,6 @@ public:
         controls->addWidget(exportButton_);
         layout->addLayout(controls);
 
-        // IW4x Dedicated Server Manager (usa uma instalação IW4x local existente)
-        auto* serverBox = new QGroupBox(QStringLiteral("SERVIDOR DEDICADO IW4x"));
-        auto* serverLayout = new QVBoxLayout(serverBox);
-        auto* serverPathRow = new QHBoxLayout();
-        serverExecutableEdit_ = new QLineEdit();
-        serverExecutableEdit_->setPlaceholderText(QStringLiteral("Selecione a instalação local: iw4x.exe"));
-        auto* serverBrowseButton = new QPushButton(QStringLiteral("Selecionar iw4x.exe"));
-        serverPathRow->addWidget(serverExecutableEdit_, 1);
-        serverPathRow->addWidget(serverBrowseButton);
-        serverLayout->addLayout(serverPathRow);
-
-        auto* serverOptionsRow = new QHBoxLayout();
-        serverOptionsRow->addWidget(new QLabel(QStringLiteral("Config userraw/:")));
-        serverConfigEdit_ = new QLineEdit(QStringLiteral("server.cfg"));
-        serverConfigEdit_->setMaximumWidth(150);
-        serverOptionsRow->addWidget(serverConfigEdit_);
-        serverOptionsRow->addWidget(new QLabel(QStringLiteral("Porta:")));
-        serverPortSpin_ = new QSpinBox();
-        serverPortSpin_->setRange(1, 65535);
-        serverPortSpin_->setValue(28960);
-        serverPortSpin_->setMaximumWidth(110);
-        serverOptionsRow->addWidget(serverPortSpin_);
-        serverLanCheck_ = new QCheckBox(QStringLiteral("Somente LAN"));
-        serverLanCheck_->setChecked(true);
-        serverLanCheck_->setToolTip(QStringLiteral(
-            "LAN mantém o servidor fora da lista pública. Desmarque apenas se você configurou firewall e rede para hospedagem pública."));
-        serverOptionsRow->addWidget(serverLanCheck_);
-        serverStartButton_ = new QPushButton(QStringLiteral("Iniciar dedicado"));
-        serverStopButton_ = new QPushButton(QStringLiteral("Parar servidor"));
-        serverStopButton_->setEnabled(false);
-        serverOptionsRow->addWidget(serverStartButton_);
-        serverOptionsRow->addWidget(serverStopButton_);
-        serverLayout->addLayout(serverOptionsRow);
-
-        serverLog_ = new QPlainTextEdit();
-        serverLog_->setReadOnly(true);
-        serverLog_->setMaximumBlockCount(1000);
-        serverLog_->setMaximumHeight(150);
-        serverLog_->setPlaceholderText(QStringLiteral(
-            "A saída do processo IW4x será exibida aqui. O arquivo userraw/server.cfg precisa existir."));
-        serverLayout->addWidget(serverLog_);
-        layout->addWidget(serverBox);
-
-        serverManager_ = new Iw4xServerManager(this);
-        connect(serverBrowseButton, &QPushButton::clicked, this, [this] {
-            const QString selected = QFileDialog::getOpenFileName(
-                this, QStringLiteral("Selecionar iw4x.exe"), QString(),
-                QStringLiteral("IW4x executable (iw4x.exe)"));
-            if (!selected.isEmpty())
-                serverExecutableEdit_->setText(QDir::toNativeSeparators(selected));
-        });
-        connect(serverStartButton_, &QPushButton::clicked, this, [this] {
-            Iw4xServerManager::LaunchOptions options;
-            options.executablePath = serverExecutableEdit_->text().trimmed();
-            options.serverDirectory = QFileInfo(options.executablePath).absolutePath();
-            options.serverConfigFile = serverConfigEdit_->text().trimmed();
-            options.gamePort = static_cast<quint16>(serverPortSpin_->value());
-            options.lanOnly = serverLanCheck_->isChecked();
-
-            QString error;
-            if (!serverManager_->start(options, &error)) {
-                QMessageBox::warning(this, QStringLiteral("Servidor IW4x"),
-                                     error.isEmpty() ? QStringLiteral("Não foi possível iniciar o servidor.")
-                                                     : error);
-                return;
-            }
-            serverStartButton_->setEnabled(false);
-            serverStopButton_->setEnabled(true);
-        });
-        connect(serverStopButton_, &QPushButton::clicked, this, [this] {
-            serverManager_->stop();
-            serverStopButton_->setEnabled(false);
-        });
-        connect(serverManager_, &Iw4xServerManager::logMessage, this,
-                [this](const QString& message) {
-                    serverLog_->appendPlainText(message);
-                });
-        connect(serverManager_, &Iw4xServerManager::serverStarted, this, [this] {
-            serverStartButton_->setEnabled(false);
-            serverStopButton_->setEnabled(true);
-        });
-        connect(serverManager_, &Iw4xServerManager::serverFinished, this,
-                [this](int, QProcess::ExitStatus) {
-                    serverStartButton_->setEnabled(true);
-                    serverStopButton_->setEnabled(false);
-                });
-        connect(serverManager_, &Iw4xServerManager::serverError, this,
-                [this](const QString& message) {
-                    serverLog_->appendPlainText(QStringLiteral("[ERRO] %1").arg(message));
-                });
-
         // Force Host
         auto* fhBox = new QGroupBox(QStringLiteral("FORCE HOST DIRETO — EXPERIMENTAL / ELEIÇÃO AINDA NÃO VALIDADA"));
         auto* fh = new QVBoxLayout(fhBox);
@@ -5793,19 +5700,9 @@ public:
         stopForceHost();
         stopMw2SteamNatMigrationPattern();
         stopCapture(false);
-        if (serverManager_)
-            serverManager_->stop();
     }
 
 private:
-    Iw4xServerManager* serverManager_{};
-    QLineEdit* serverExecutableEdit_{};
-    QLineEdit* serverConfigEdit_{};
-    QSpinBox* serverPortSpin_{};
-    QCheckBox* serverLanCheck_{};
-    QPushButton* serverStartButton_{};
-    QPushButton* serverStopButton_{};
-    QPlainTextEdit* serverLog_{};
     GameKind game_{GameKind::Unknown};
     QLabel* gameLabel_{};
     QPushButton* detectButton_{};
