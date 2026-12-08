@@ -170,10 +170,11 @@ O relatório MW-Lobby-Admin-Relatorio-20261207-215936.txt foi localizado na bibl
 - UNWIND_INFO legível e estruturalmente coerente.
 - 19 instruções decodificadas integralmente.
 - Três CALLs diretos para +0x23CA30, +0x23CA40 e +0x23C6B0.
-- Após as chamadas, a rotina compara [RDI+0x1800] com RAX e [RDI+0x1870] com zero.
-- Os papéis desses campos e o tipo do objeto apontado por RDI permanecem sem validação.
+- Após as chamadas, a rotina compara [RDI+0x1800] com RAX e [RDI+0x1870] com zero. O layout x64 de PartyData em Structs.hpp identifica esses campos como lobbySteamID (+0x1800) e gameStartTime (+0x1870).
+- A rotina fragmentada/encadeada em +0x110640 também lê [RDI+0x1868], [RDI+0x1880] e [RDI+0x1874], correspondentes a mapPackFlags, lobbyFlags e interEndTime. A convergência de vários offsets independentes dá alta confiança de que RDI é PartyData*.
+- Essa confirmação é estrutural e estática; ainda falta capturar o RCX/RDI real em runtime e validar o objeto apontado.
 
-O helper +0x23CA40 possui entrada .pdata exata e corpo de 0x118 bytes. A análise observa leitura de [RBX+0xD0] e [RBX+0xD4], além de uma chamada indireta. Ainda não foi demonstrado que RBX seja PartyData ou SessionData, nem a semântica dos campos.
+O helper +0x23CA40 possui entrada .pdata exata e corpo de 0x118 bytes. A análise observa leitura de [RBX+0xD0] e [RBX+0xD4], além de uma chamada indireta. O objeto apontado por RBX nesse helper continua sem identificação; não se deve confundi-lo com o PartyData recebido em RCX/RDI por PartyHost_Frame.
 
 ### 9.2 Evidência de código compartilhado no caminho de migração
 
@@ -344,7 +345,7 @@ Fonte: https://github.com/iw4x/iw4-server-configs/blob/main/userraw/partyserver.
 
 ### 13.2 Sobre a FAQ de separação Steam/IW4x
 
-A FAQ oficial de suporte diz que os serviços/matchmaking padrão do IW4x são separados dos serviços MW2 Steam. Essa observação descreve a separação dos ecossistemas oficiais de matchmaking; ela não deve ser usada, isoladamente, para negar a sessão mista descrita pelo usuário nem para descartar um mecanismo de Force Host que faça clientes Steam convergirem para um host de party.
+A FAQ oficial descreve a separação entre os serviços/matchmaking padrão do IW4x e os serviços MW2 Steam. Isso não descreve todos os caminhos de conexão de uma build modificada. O próprio Party.cpp do IW4x documenta patches de SV_DirectConnect, AnonymousAddRequest, HandleClientHandshake, validação do Lobby ID e SV_UserinfoChanged para permitir non-party joinees. Portanto, a FAQ não pode ser usada como prova de impossibilidade de uma sessão mista hospedada por um cliente IW4x modificado.
 
 Para este projeto, o fato empírico fornecido pelo usuário é o cenário de referência: um cliente IW4x usa Force Host e recebe/atrai jogadores MW2 Steam na mesma sala. O host deve ser modelado como **host de party/sessão P2P**, não como servidor dedicado.
 
@@ -382,3 +383,224 @@ Correção incorporada após esclarecimento do usuário (07/12/2026):
 6. A consulta `getstatus` permanece uma hipótese de obtenção de roster: o código do IW4x implementa o handler, mas o host observado deve responder com o formato compatível para que o MW Lobby Admin possa usar esse caminho.
 
 Essa correção substitui a interpretação anterior que sugeria ser improvável uma sessão mista por se tratar de IW4x oficial. A análise daqui em diante parte do comportamento efetivamente relatado: **IW4x como host de party P2P; jogadores Steam como clientes da mesma sessão**.
+
+
+## 16. Cross-validação de PartyData entre IW4x x64 e Steam x64
+
+Fontes: Structs.hpp no commit IW4x e64b4675db5cbf29f47464eff9aea10d9a67ac3f e disassembly do executável Steam com o SHA-256 registrado neste relatório.
+
+### 16.1 Correspondências observadas no Steam
+
+A estrutura PartyData x64 do IW4x tem sizeof(PartyData) == 0x2408. O disassembly Steam não apenas encontra a assinatura de PartyHost_Frame: ele acessa offsets que coincidem com campos documentados dessa estrutura.
+
+| Offset PartyData | Campo IW4x | Evidência no Steam x64 |
+|---:|---|---|
+| +0x1774 | início de potentialHost | função +0x10439D lê um DWORD nesse offset |
+| +0x1800 | lobbySteamID | PartyHost_Frame compara [RDI+0x1800] com o valor retornado por +0x23C6B0 |
+| +0x1808 | areWeHost | funções +0x10439D e +0x109B40 testam esse campo |
+| +0x1814 | inParty | função +0x10439D testa esse campo |
+| +0x1860 | partyId | consumidor +0x10FEE9 testa esse campo |
+| +0x1868 | mapPackFlags | fragmento encadeado alcançado por PartyHost_Frame compara esse campo |
+| +0x1870 | gameStartTime | PartyHost_Frame compara esse campo com zero; consumidor +0x10FEE9 também o lê |
+| +0x1874 | interEndTime | fragmento encadeado compara o tempo atual com esse campo |
+| +0x1880 | lobbyFlags | fragmento encadeado lê, compara e modifica bits desse byte |
+
+A função principal +0x10FE70 move RCX para RDI e usa RDI em todos os acessos posteriores. Sua assinatura coincide com a declaração independente PartyHost_Frame(PartyData*, int, int) da referência Croella/IW4x. O conjunto de correspondências acima torna a identificação de RDI como PartyData* de alta confiança.
+
+Limite: não equivale a uma leitura de memória em runtime. O tamanho total e todos os offsets foram definidos na build IW4x; o Steam pode divergir em campos que não foram comparados. A identificação deverá ser validada capturando o primeiro argumento RCX na entrada de +0x10FE70 e verificando, somente para leitura, os invariantes do objeto.
+
+### 16.2 O fragmento +0x110640 pertence ao fluxo de PartyHost_Frame
+
+O branch de PartyHost_Frame chega a +0x1106D0, que está dentro da faixa .pdata +0x110640..+0x1106DD. Essa entrada tem UNW_FLAG_CHAININFO (flags=0x4) e não é uma função independente normal; é um fragmento com unwind encadeado. Ele preserva o contexto do PartyData em RDI e contém acessos adicionais aos offsets +0x1868, +0x1880 e +0x1874.
+
+Na parte decodificada:
+- +0x11064E: compara PartyData.mapPackFlags com resultado de helper;
+- +0x110686: carrega PartyData.lobbyFlags;
+- +0x110698: compara o tempo atual com PartyData.interEndTime;
+- +0x1106A0: aplica AND 0x87 ao byte PartyData.lobbyFlags;
+- +0x1106C2: reutiliza o terceiro argumento da função ao chamar +0x10EB90.
+
+A interpretação semântica exata dos helpers e de cada flag ainda exige análise adicional, mas o fragmento fornece três correspondências estruturais independentes.
+
+### 16.3 Os três helpers imediatos de PartyHost_Frame
+
+A rotina +0x10FE70 chama, nessa ordem:
+1. +0x23CA30, que retorna um byte de um global (stub movzx eax, byte ptr [rip+...] ; ret);
+2. +0x23CA40, que possui corpo próprio em .pdata, acessa um objeto global por offsets +0xD0/+0xD4 e executa uma chamada indireta;
+3. +0x23C6B0, que carrega um qword de [global+0xD0].
+
+O resultado do terceiro helper é comparado com PartyData.lobbySteamID. Isso demonstra que o valor de [global+0xD0] precisa coincidir com o Lobby ID do objeto para o fluxo seguir. É uma associação forte com a sessão/lobby ativo, mas o tipo e o nome do objeto global permanecem não estabelecidos.
+
+O helper +0x23CA40 também usa o mesmo global-base, mas o significado dos flags em +0xD0/+0xD4 e da chamada indireta ainda não está identificado. Não atribuir nomes fictícios a esses flags.
+
+### 16.4 Ponteiro global antigo continua rejeitado
+
+A cadeia anteriormente chamada de g_lobbyData, candidata Steam RVA +0xFBEE0, não passou na validação: o encadeamento chega à string somente leitura gameSession. Essa cadeia não é o PartyData usado por PartyHost_Frame. A forma correta de obter um candidato a PartyData no Steam é observar o argumento RCX em +0x10FE70, não continuar a dereferenciar o global rejeitado.
+
+## 17. Layout de referência de SessionData, jogadores e endereços
+
+Os offsets abaixo foram calculados com as declarações x64 de Structs.hpp e conferidos por sizeof/offsetof em um teste de layout C++. São offsets do layout IW4x de referência; para Steam, são candidatos a validar, não autorização para dereferenciar ou escrever.
+
+### 17.1 SessionData
+
+| Campo | Offset relativo a SessionData | Tamanho / observação |
+|---|---:|---|
+| staticData | +0x000 | inclui sessionName |
+| dyn | +0x010 | SessionDynamicData, tamanho 0x748 |
+| dyn.publicSlots | +0x22C | inteiro |
+| dyn.users[18] | +0x238 | ClientInfo, stride 0x38 |
+| dyn.internalRegisteredUsers[18] | +0x638 | RegisteredUser, stride 0x10 |
+| tamanho total | 0x758 | sizeof(SessionData) |
+
+Como PartyData.session fica no offset +0x000, o caminho de referência para publicSlots é [PartyData+0x00] -> SessionData*, depois [SessionData+0x22C]. Esse é o campo ajustado pela referência Croella (party->session->dyn.publicSlots = party_maxplayers), mas no Steam ele só poderá ser considerado alvo após validar ambos os ponteiros, o valor original, o intervalo esperado e a identidade da build.
+
+### 17.2 ClientInfo e XUID/endereço por slot
+
+sizeof(ClientInfo) == 0x38, com:
+- registered em +0x00;
+- voiceRegistered em +0x01;
+- xuid em +0x08 (64 bits);
+- natType em +0x10;
+- addr em +0x14 (netadr_t, tamanho 0x14);
+- voiceConnectivityBits em +0x2C;
+- lastConnectivityTestTime em +0x30;
+- muted em +0x34;
+- privateSlot em +0x35.
+
+Como users[] começa em SessionData+0x238, os offsets por slot i são:
+- registro: +0x238 + 0x38*i;
+- XUID explícito: +0x240 + 0x38*i;
+- NAT: +0x248 + 0x38*i;
+- netadr_t: +0x24C + 0x38*i;
+- porta do netadr_t: +0x258 + 0x38*i.
+
+netadr_t no IW4x x64 tem 20 bytes: tipo +0, IP +4, porta +12, campo IPX +14. A ordem dos bytes do IP precisa ser interpretada conforme a representação in_addr/endianness do código, não formatada cegamente como texto.
+
+RegisteredUser tem 16 bytes, com active em +0 e XUID em +8; a lista começa em SessionData+0x638. Essa lista representa usuários registrados, enquanto users[] inclui também NAT e endereço. Não misturar os dois arrays nem assumir que um registro ativo representa um cliente já ativo no mapa.
+
+### 17.3 PartyMember por slot
+
+PartyData.partyMembers começa em +0x110; cada PartyMember ocupa 0xE0. Campos relevantes:
+- status +0x00;
+- nome gamertag +0x02;
+- qport +0x28;
+- challenge +0x2C;
+- lastPacketTime +0x34;
+- lastHeartbeatTime +0x38;
+- lastPartyStateAck +0x3C;
+- XNADDR +0x40;
+- natType +0xA8;
+- campo player de 64 bits +0xB0;
+- migrateNominated +0xC4.
+
+Para o slot i, some 0xE0*i ao início PartyData+0x110; portanto:
+- nome: PartyData+0x112 + 0xE0*i;
+- XNADDR: PartyData+0x150 + 0xE0*i;
+- NAT: PartyData+0x1B8 + 0xE0*i;
+- player: PartyData+0x1C0 + 0xE0*i.
+
+O campo PartyMember.player não deve ser rotulado automaticamente como XUID. ClientInfo.xuid é explicitamente XUID na declaração; PartyMember.player é apenas o nome dado pelo cabeçalho. A igualdade, diferença ou transformação entre esses campos precisa ser observada em runtime.
+
+### 17.4 Acessores declarados no código do jogo
+
+A API de funções IW4x declara:
+- PartyHost_CountMembers(PartyData*) -> int;
+- PartyHost_GetMemberName(PartyData*, slot) -> const char*;
+- PartyHost_GetMemberAddressBySlot(unk, PartyData*, slot) -> netadr_t*.
+
+O endereço da terceira função na build de referência é 0x1402415D0, mas o primeiro argumento é declarado como int unk; seu significado não foi estabelecido. A existência de uma função que devolve netadr_t* por slot torna-a uma trilha prioritária para localizar o endereço dos membros. Nenhum endereço absoluto IW4x deve ser usado diretamente no Steam.
+
+## 18. Consumidores Steam x64 dos DVARs usados pelo Force Host
+
+O relatório runtime não encontrou apenas as strings: ele recuperou slots globais de ponteiros DVAR e localizou instruções consumidoras fora da rotina de registro/configuração.
+
+### 18.1 Slots de ponteiro identificados
+
+| DVAR | RVA do slot global de ponteiro |
+|---|---:|
+| party_minplayers | +0xE58488 |
+| party_matchedPlayerCount | +0xE58520 |
+| party_maxTeamDiff | +0xE58528 |
+| party_connectTimeout | +0xE58538 |
+| party_searchPauseTime | +0xE58560 |
+| party_IAmSelected | +0xE58630 |
+| party_maxplayers | +0xE58618 |
+| bandwidthtest_enable | +0xE585C0 |
+
+A análise observa leituras dos valores de DVAR em [Dvar*+0x10] nos consumidores descritos abaixo. Isso não significa que todo DVAR seja inteiro; o tipo e o membro correto precisam ser confirmados individualmente. Slots globais e valores atuais em memória são coisas distintas.
+
+### 18.2 Consumidores encontrados
+
+- Função +0x10EBBD..+0x10ED71: lê party_minplayers e party_maxTeamDiff, consulta contagem derivada de helper(s), verifica lobbyFlags e chama funções de party. É evidência de que minplayers/maxTeamDiff participam de lógica de população/elegibilidade de party. Não prova, sozinha, a escolha final do host.
+- Função +0x10FEE9..+0x110305: lê party_minplayers e party_matchedPlayerCount, além de partyId e gameStartTime. O padrão está associado a contagem/condição de início/andamento da party, não é prova de eleição inicial.
+- Função +0x10439D..+0x1044C6: lê party_connectTimeout e consulta inParty, areWeHost e o início de potentialHost. Isso é evidência direta de que o timeout é consumido em uma rotina ligada ao estado do host/party.
+- Função +0x109B40..+0x109E76: também lê party_connectTimeout; o corpo examina flags de estado e executa lógica temporal. O nome exato dessa função não foi recuperado.
+- Função +0x111793..+0x11193C: lê party_searchPauseTime, partyToNotify e estado da sessão. Isso a aproxima da agenda/temporização de busca, não da confirmação direta de host.
+- Função +0x261FD0..+0x2620C8: contém referência consumidora a party_IAmSelected em um caminho que também compara valores/índices de candidato. Isso torna o DVAR relevante para investigar a seleção, mas o trecho recuperado não é suficiente para declarar seu significado exato nem afirmar que controlaria a eleição sozinho.
+
+### 18.3 O que os parâmetros Croella parecem fazer — e o que não está provado
+
+A referência Croella altera em PartyHost_Frame:
+- publicSlots = party_maxplayers;
+- party_connectTimeout = 0;
+- party_matchedPlayerCount = party_maxplayers;
+- party_searchPauseTime = 0x7FFFFFFF;
+- party_maxTeamDiff = 18.
+
+Cruzando os consumidores, isso atua em pelo menos três dimensões: capacidade/slots, timeout/estado de conexão e critérios/temporização de busca e população. Essa evidência explica por que o hook pode mudar a chance de uma máquina ser mantida/considerada na busca e na formação da party.
+
+Ainda falta demonstrar, instrução por instrução, como o motor transforma esses parâmetros em pontuação de candidato e decisão final. party_IAmSelected, o produtor do valor de potentialHost, o acesso a PartyHostDetails, as verificações NAT/QoS e o trecho que confirma currentHost são os próximos alvos. Não declarar esses DVARs como “forçar host garantido” sem teste.
+
+## 19. Evidência explícita de admissão de participantes que não pertencem ao lobby Steam
+
+A ressalva de incompatibilidade genérica foi corrigida com evidência diretamente no Party.cpp IW4x x64. O código comenta literalmente que aplica mudanças em rotinas do tipo SV_DirectConnect “to allow non-party joinees”.
+
+Entre os caminhos modificados na build IW4x de referência:
+- AnonymousAddRequest: pula verificações associadas ao Steam Lobby ID;
+- HandleClientHandshake: remove verificações Steam nesse handshake;
+- SV_UserinfoChanged: impede que o jogo descarte um cliente que não conste previamente na sessão;
+- validação de mismatch de Lobby ID: é ignorada;
+- comparações de “current Steam lobby match” no Steam_JoinLobby: são ignoradas;
+- conexões locais recebem um caminho específico;
+- o timeout de membros da party é ignorado dentro de PartyHost_Frame;
+- patches separados neutralizam o disparo de migração causado pelo Steam_JoinLobby.
+
+Isso explica tecnicamente como um processo IW4x modificado pode atuar como host P2P da party e aceitar participantes que não vieram do mesmo lobby Steam nativo. O Steam_JoinLobby do IW4x também usa um Lobby ID local sintético, mapeado para IP:porta; a camada SteamMatchmaking local não representa uma lista de todos os participantes externos.
+
+Importante: os endereços absolutos 0x140... acima pertencem à build IW4x consultada. Eles são evidência de comportamento e pontos de comparação, não endereços para escrever no executável Steam alvo. Cada candidato Steam precisa de sua própria análise de bytes, .pdata, ABI e efeito de fluxo.
+
+Fonte principal: [Party.cpp — IW4x x64, commit e64b4675](https://github.com/iw4x/iw4x-client/blob/e64b4675db5cbf29f47464eff9aea10d9a67ac3f/src/Components/Modules/Party.cpp).
+
+## 20. Estado da party e fragmentação: pistas para o protocolo de roster
+
+O layout de PartyData inclui:
+- partyStatePacketCount em +0x1894;
+- partyStateLastMemberIndex em +0x1898;
+- unfinishedPartServerTimes[2] em +0x189C;
+- partyStatePartMsgs[2] em +0x18A8;
+- partyStatePartMsgBufs[2][1400] em +0x1908;
+- lastEntries[8] em +0x23F8.
+
+O msg_t x64 contém overflowed, readOnly, ponteiros data/splitData, maxsize, cursize, splitSize, readcount, bit e lastEntityRef. Os dois buffers de 1400 bytes e os dois descritores msg_t são uma pista forte de montagem/fragmentação interna do estado da party. Isso não prova que cada fragmento seja enviado em um datagrama UDP de exatamente 1400 bytes: o msg_t pode apontar para buffer, usar cursor/bit e passar por outra camada de transporte.
+
+O relatório da captura anterior não guardou o PCAP bruto. Por isso, não é possível confirmar hoje:
+- qual pacote inicia ou identifica a sequência de estado;
+- se o estado é dividido em dois datagramas, vários datagramas ou pacotes agregados;
+- qual campo identifica o índice do membro;
+- como o Steam valida/acknowledges partyStateLastMemberIndex;
+- se os bytes do protocolo observado são idênticos aos da build IW4x de referência.
+
+A ausência de um pacote de texto 0partystate na captura anterior não elimina a hipótese de estado de party; é necessário guardar os payloads brutos e verificar comandos OOB, prefixos binários, números de sequência, fragmentação e reordenação.
+
+## 21. Próximos alvos de engenharia reversa, em ordem
+
+1. Capturar RCX em PartyHost_Frame (+0x10FE70) em uma sessão real e validar, somente para leitura, o objeto PartyData e o ponteiro PartyData.session. Confirmar também estabilidade do objeto ao longo de vários frames.
+2. Validar SessionData: checar publicSlots, os 18 ClientInfo, flags registered, XUIDs e netadr_t. Valores impossíveis, ponteiros inválidos ou campos desalinhados invalidam a hipótese imediatamente.
+3. Mapear membros e IDs: comparar nome de PartyMember.gamertag, PartyMember.player, SessionDynamicData.users[i].xuid, internalRegisteredUsers[i].xuid e endereço retornado pelo acessor por slot. Não presumir que os índices ou identificadores sejam equivalentes antes de observar a mesma sessão.
+4. Disassemblar party_IAmSelected consumer (+0x261FD0) e encontrar o produtor/consumidor do campo potentialHost. Isso deve esclarecer a fronteira entre “sou elegível”, “fui selecionado” e “sou o host atual”.
+5. Seguir PartyHost_StartParty e os setters do marcador party_host: localizar no Steam os chamadores equivalentes, sem reaproveitar VAs IW4x, para distinguir criação da party de seleção inicial do host.
+6. Mapear migração e heartbeat separadamente: revisar PartyMigrate_Frame, PartyClient_HostTimedOut e o trecho inlined de timeout. Não misturar esses caminhos com o primeiro host eleito.
+7. Nova captura de rede com payloads: exportar PCAP/PCAPNG, incluindo datagramas brutos, timestamps, direção, IP/porta local/remota e interface. Capturar do início ao fim da formação da party e da entrada de um jogador.
+8. Somente depois validar um parser: usar limites de pacote, índices, challenge e chaves de sessão reais; nada de assumir o parser MW2KT 0partystate até casar com bytes da sessão IW4x/Steam observada.
+
+Nenhuma escrita em memória, hook, patch de bytes ou alteração de DVAR foi executada nesta etapa. O progresso desta etapa é documental e de análise estática.
