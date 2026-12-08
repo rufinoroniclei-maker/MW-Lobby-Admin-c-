@@ -7749,7 +7749,6 @@ private:
             QStringLiteral("badhost_minTotalClientsForHappyTest"),
             QStringLiteral("bandwidthtest_announceinterval"),
             QStringLiteral("bandwidthtest_duration"),
-            QStringLiteral("bandwidthtest_enable"),
             QStringLiteral("bandwidthtest_maxpacketsize"),
             QStringLiteral("bandwidthtest_quota"),
             QStringLiteral("bandwidthtest_rounds"),
