@@ -4200,6 +4200,15 @@ bool runResearchGuardSelfTests(QString* failure) {
     if (lobbyParameterCategory(QStringLiteral("party_searchRandomDelay")) !=
         QStringLiteral("Busca e matchmaking"))
         return fail(QStringLiteral("party_search* deve ser classificado como matchmaking"));
+    if (lobbyParameterCategory(QStringLiteral("party_connectToOthers")) !=
+        QStringLiteral("Busca e matchmaking"))
+        return fail(QStringLiteral("party_connectToOthers deve ser classificado como matchmaking"));
+    if (lobbyParameterCategory(QStringLiteral("badhost_maxHappyPingTime")) !=
+        QStringLiteral("Qualidade do host / criterio de encerramento"))
+        return fail(QStringLiteral("badhost_* deve ser classificado como qualidade/continuidade do host"));
+    if (lobbyParameterCategory(QStringLiteral("bandwidthtest_enable")) !=
+        QStringLiteral("Teste de largura de banda / capacidade de rede"))
+        return fail(QStringLiteral("bandwidthtest_* deve ser classificado como teste de capacidade de rede"));
     if (lobbyParameterCategory(QStringLiteral("sv_lanonly")) !=
         QStringLiteral("Parametro de servidor/engine (nao prova modo dedicado)"))
         return fail(QStringLiteral("sv_lanonly deve ser classificado como parametro de servidor sem presumir dedicated"));
