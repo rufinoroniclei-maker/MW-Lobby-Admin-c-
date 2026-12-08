@@ -4015,6 +4015,28 @@ bool runResearchGuardSelfTests(QString* failure) {
         migrationSnapshot.bestHostNominee != -1) {
         return fail(QStringLiteral("IW4x host roles must start as unknown and remain distinct"));
     }
+    if (iw4x_reference::capPartyJoinRequestPlayerLimit(24) != 18 ||
+        iw4x_reference::capPartyJoinRequestPlayerLimit(18) != 18 ||
+        iw4x_reference::capPartyJoinRequestPlayerLimit(4) != 4 ||
+        iw4x_reference::capPartyJoinRequestPlayerLimit(-2) != -2) {
+        return fail(QStringLiteral("IW4x PartyHost_HandleJoinPartyRequest player-limit cap regression"));
+    }
+    using KickOutcome = iw4x_reference::HostKickOutcome;
+    if (iw4x_reference::hostKickOutcome(false, false, true) !=
+            KickOutcome::NotHostKicked ||
+        iw4x_reference::hostKickOutcome(true, true, true) !=
+            KickOutcome::HostKickDenied ||
+        iw4x_reference::hostKickOutcome(true, false, false) !=
+            KickOutcome::HostKickDenied ||
+        iw4x_reference::hostKickOutcome(true, false, true) !=
+            KickOutcome::StartHostMigration) {
+        return fail(QStringLiteral("IW4x host kick/migration branch regression"));
+    }
+    if (!iw4x_reference::inactiveSlotNeedsCleanup(true, 0, 30000) ||
+        iw4x_reference::inactiveSlotNeedsCleanup(false, 29999, 30000) ||
+        !iw4x_reference::inactiveSlotNeedsCleanup(false, 30000, 30000)) {
+        return fail(QStringLiteral("IW4x inactive party member cleanup/rejoin-timeout regression"));
+    }
 
     using iw4x_reference::MatchType;
     MatchType parsedMatchType = MatchType::NoMatch;
