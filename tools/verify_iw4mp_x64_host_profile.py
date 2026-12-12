@@ -30,6 +30,12 @@ COPY_CANDIDATE_CALLS = (0x292FE3, 0x293009)
 PARENT_CALLER_START = 0x291C76
 PARENT_CALLER_END = 0x291DE7
 PARENT_CALLER_SITE = 0x291D38
+MEMBER_TIMEOUT_RVA = 0x11033A
+MEMBER_TIMEOUT_PATTERN = bytes.fromhex("8B C5 2B 43 34 3D E0 2E 00 00 7E 17")
+MEMBER_TIMEOUT_BRANCH_RVA = 0x110344
+MEMBER_TIMEOUT_BRANCH = bytes.fromhex("7E 17")
+MEMBER_TIMEOUT_OWNER_START = 0x110305
+MEMBER_TIMEOUT_OWNER_END = 0x110640
 NEWLOBBY_DISPATCH_PAIR_RVA = 0x369230
 NEWLOBBY_STRING_RVA = 0x3692B8
 NEWLOBBY_HANDLER_RVA = 0x104680
@@ -167,6 +173,20 @@ def main():
     require(parent_refs == [PARENT_CALLER_SITE],
             f"Referência CALL para o caller da rotina candidata inesperada: {parent_refs}")
 
+    # Correlate the member-timeout check from the public x64 reference.
+    timeout_hits = [text_rva + x for x in all_hits(text, MEMBER_TIMEOUT_PATTERN)]
+    require(timeout_hits == [MEMBER_TIMEOUT_RVA],
+            f"Teste de timeout de membro ausente/duplicado: {timeout_hits}")
+    timeout_owner = owner(MEMBER_TIMEOUT_RVA, len(MEMBER_TIMEOUT_PATTERN))
+    require(timeout_owner[:2] == (MEMBER_TIMEOUT_OWNER_START, MEMBER_TIMEOUT_OWNER_END),
+            "Faixa .pdata da rotina de timeout de membro mudou")
+    timeout_branch = rva_bytes(MEMBER_TIMEOUT_BRANCH_RVA, 2)
+    require(timeout_branch == MEMBER_TIMEOUT_BRANCH,
+            f"Branch JLE do timeout mudou: {timeout_branch.hex()}")
+    timeout_target = MEMBER_TIMEOUT_BRANCH_RVA + 2 + timeout_branch[1]
+    require(timeout_target == 0x11035D,
+            f"Destino do branch de timeout inesperado: 0x{timeout_target:X}")
+
     # The separate newlobbyinfo OOB handler contains another exact
     # 127.0.0.1 rejection. Validate its dispatch pair, chained .pdata fragment,
     # and branch; report it but intentionally do not patch it.
@@ -227,6 +247,8 @@ def main():
     print(f"CALL direto para rotina candidata: RVA 0x{call_refs[0]:X} | ocorrência única")
     print(f"Caller: RVA 0x{caller_owner[0]:X}-0x{caller_owner[1]:X} | cópias do candidato: {[hex(x) for x in copy_calls]}")
     print(f"Chamador superior: RVA 0x{parent_owner[0]:X}-0x{parent_owner[1]:X} | CALL em 0x{parent_refs[0]:X}")
+    print(f"Timeout de membro: RVA 0x{timeout_owner[0]:X}-0x{timeout_owner[1]:X} | teste 12 s em 0x{MEMBER_TIMEOUT_RVA:X}; JLE -> 0x{timeout_target:X}")
+    print("O caminho de timeout é reportado, não modificado.")
     print(f"PartyHost_Frame: RVA 0x{frame_owner[0]:X}-0x{frame_owner[1]:X} | assinatura única")
     print(f"newlobbyinfo dispatch: handler RVA 0x{NEWLOBBY_HANDLER_RVA:X} | entrada e funclet .pdata encadeados")
     print(f"Filtro adicional de 127.0.0.1: RVA 0x{NEWLOBBY_LOOPBACK_RVA:X} | branch 0x{NEWLOBBY_BRANCH_RVA:X} -> 0x{newlobby_target:X}")
