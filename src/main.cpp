@@ -9992,32 +9992,6 @@ private:
             switch (code) {
             case mw2fh::ErrorInvalidImage:
                 return QStringLiteral("Imagem PE x64 do processo invalida.");
-            case mw2fh::ErrorPartyHostSignature:
-                return QStringLiteral("Assinatura ou limite .pdata de PartyHost_Frame nao validado.");
-            case mw2fh::ErrorDvarGetVariantStringSignature:
-                return QStringLiteral("Dvar_GetVariantString ausente, duplicada ou fora do inicio de uma funcao .pdata.");
-            case mw2fh::ErrorDvarSetFromStringSignature:
-                return QStringLiteral("Dvar_SetFromStringByName ausente, duplicada ou fora do inicio de uma funcao .pdata.");
-            case mw2fh::ErrorDvarRegisterSignature:
-                return QStringLiteral("Dvar_RegisterBool ausente, duplicada ou fora do inicio de uma funcao .pdata.");
-            case mw2fh::ErrorMinHookInitialize:
-                return QStringLiteral("MinHook nao inicializou.");
-            case mw2fh::ErrorMinHookCreate:
-                return QStringLiteral("MinHook nao conseguiu criar o detour.");
-            case mw2fh::ErrorMinHookEnable:
-                return QStringLiteral("MinHook nao conseguiu habilitar o detour.");
-            case mw2fh::ErrorMissingDvar:
-                return QStringLiteral("Um ou mais DVARs necessarios nao foram encontrados.");
-            case mw2fh::ErrorInvalidDvarType:
-                return QStringLiteral("Um DVAR esperado como inteiro nao apresentou um valor inteiro.");
-            case mw2fh::ErrorInvalidSession:
-                return QStringLiteral("A sessao/estrutura de PartyData ainda nao esta valida.");
-            case mw2fh::ErrorInvalidMaxPlayers:
-                return QStringLiteral("party_maxplayers esta fora do intervalo permitido de 1 a 18.");
-            case mw2fh::ErrorMemoryRange:
-                return QStringLiteral("Uma regiao de memoria necessaria nao passou na validacao de leitura/escrita.");
-            case mw2fh::ErrorProfileNotValidated:
-                return QStringLiteral("Perfil Force Host x64 nao validado para este hash; hook e escritas permanecem bloqueados.");
             case mw2fh::ErrorCandidatePattern:
                 return QStringLiteral("Assinatura do teste de elegibilidade de host ausente ou duplicada.");
             case mw2fh::ErrorCandidateFunction:
@@ -10091,7 +10065,7 @@ private:
         const bool initialized = callRemoteBridgeExport(
             pid, dllPath, "MW2ForceHost_Initialize", 0, &initStatus, &remoteError);
         if (!initialized ||
-            (initStatus & mw2fh::StatusHookInstalled) == 0 ||
+            (initStatus & mw2fh::StatusProfileResolved) == 0 ||
             (initStatus & mw2fh::StatusFailed) != 0) {
             QApplication::restoreOverrideCursor();
             fail(QStringLiteral(
@@ -10126,13 +10100,13 @@ private:
             if (callRemoteBridgeExport(
                     pid, dllPath, "MW2ForceHost_GetStatus", 0, &current, &statusError))
                 runtimeStatus = current;
-            if ((runtimeStatus & mw2fh::StatusSettingsApplied) != 0)
+            if ((runtimeStatus & mw2fh::StatusPatchActive) != 0)
                 break;
             Sleep(100);
         }
         QApplication::restoreOverrideCursor();
 
-        if ((runtimeStatus & mw2fh::StatusSettingsApplied) != 0) {
+        if ((runtimeStatus & mw2fh::StatusPatchActive) != 0) {
             forceHostStatus_->setText(QStringLiteral(
                 "Patch aplicado: o teste deixa de rejeitar o endereço exato 127.0.0.1. "
                 "Isso nao muda a pontuacao/ordem dos candidatos nem confirma o host final."));
@@ -10320,30 +10294,29 @@ private:
 };
 
 bool runForceHostProfileSelfTests(QString* failure) {
-    if (mw2fh::kSteamX64ForceHostRuntimeValidated) {
-        return failure ? (*failure = QStringLiteral(
-            "O hook antigo de Force Host nao pode ser habilitado sem ABI/layout validados"), false) : false;
-    }
-    if (!mw2fh::kSteamX64HostCandidatePatchValidated ||
-        std::strlen(mw2fh::kPartyHostLoopbackTestPattern) < 20 ||
-        mw2fh::kPartyHostLoopbackFunctionOffset != 0x13B ||
+    auto fail = [&](const QString& message) {
+        if (failure) *failure = message;
+        return false;
+    };
+    if (mw2fh::kSteamX64ForceHostRuntimeValidated)
+        return fail(QStringLiteral(
+            "Force Host completo nao pode ser marcado validado sem reconstruir a eleicao inicial."));
+    if (!mw2fh::kSteamX64HostCandidatePatchValidated)
+        return fail(QStringLiteral("Perfil do patch loopback MW2 nao habilitado."));
+    if (std::strlen(mw2fh::kTargetExeSha256) != 64)
+        return fail(QStringLiteral("SHA-256 do perfil MW2 invalido."));
+    if (std::strlen(mw2fh::kPartyHostTestPotentialHostPrologue) < 20 ||
+        std::strlen(mw2fh::kPartyHostLoopbackTestPattern) < 20)
+        return fail(QStringLiteral("Assinaturas do teste de loopback incompletas."));
+    if (mw2fh::kPartyHostLoopbackFunctionOffset != 0x13B ||
         mw2fh::kPartyHostLoopbackBranchOffset != 3 ||
         mw2fh::kPartyHostLoopbackBranchOriginal != 0x75 ||
         mw2fh::kPartyHostLoopbackBranchPatched != 0xEB)
-        return failure ? (*failure = QStringLiteral(
-            "Perfil do patch experimental de elegibilidade local MW2 invalido"), false) : false;
-    if (std::strlen(mw2fh::kTargetExeSha256) != 64)
-        return failure ? (*failure = QStringLiteral("Force Host target SHA-256 profile malformed"), false) : false;
-    if (sizeof(mw2fh::Dvar) != 0x60 ||
-        offsetof(mw2fh::Dvar, current) != 0x10 ||
-        offsetof(mw2fh::SessionData, dyn) +
-            offsetof(mw2fh::SessionDynamicData, publicSlots) != 0x22C)
-        return failure ? (*failure = QStringLiteral("Force Host x64 structure layout regression"), false) : false;
-    if (std::strlen(mw2fh::kPartyHostFramePattern) < 8 ||
-        std::strlen(mw2fh::kDvarGetVariantStringPattern) < 8 ||
-        std::strlen(mw2fh::kDvarSetFromStringByNamePattern) < 8 ||
-        std::strlen(mw2fh::kDvarRegisterBoolPattern) < 8)
-        return failure ? (*failure = QStringLiteral("Force Host x64 signature profile incomplete"), false) : false;
+        return fail(QStringLiteral("Offsets ou bytes do patch loopback divergentes."));
+    if (mw2fh::StatusProfileResolved != (1u << 1) ||
+        mw2fh::StatusPatchActive != (1u << 3) ||
+        mw2fh::StatusFailed != (1u << 31))
+        return fail(QStringLiteral("Contrato de estados do bridge loopback divergente."));
     return true;
 }
 
