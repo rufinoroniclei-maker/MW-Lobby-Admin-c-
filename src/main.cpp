@@ -57,6 +57,7 @@
 
 #include <atomic>
 #include <thread>
+#include <mutex>
 #include <cstdint>
 #include <vector>
 #include <cstring>
@@ -337,7 +338,7 @@ bool isTargetPort(quint16 port, GameKind game) {
 }
 
 constexpr quint64 kMw3PeerDisplayPacketThreshold = 3;
-constexpr auto kMw3PeerPendingIdentity = "Peer MW3 (nome não confirmado)";
+constexpr auto kMw3PeerPendingIdentity = "Endpoint MW3 (identidade não confirmada)";
 
 bool shouldDisplayMw3PeerCandidate(GameKind game,
                                    bool endpointDirectionKnown,
@@ -808,6 +809,56 @@ bool readOwnerTable(TableCall call, ULONG addressFamily, ULONG tableClass,
         return false;
     }
     storage->resize(bytes);
+    return true;
+}
+
+bool queryProcessOwnedUdpPorts(DWORD targetPid, QSet<quint16>* ports) {
+    if (!targetPid || !ports)
+        return false;
+
+    QSet<quint16> discovered;
+    bool queriedAnyFamily = false;
+    std::vector<unsigned char> storage;
+
+    if (readOwnerTable([](PVOID table, PDWORD size, BOOL order, ULONG family,
+                          ULONG tableClass, ULONG reserved) {
+            return GetExtendedUdpTable(table, size, order, family,
+                                       static_cast<UDP_TABLE_CLASS>(tableClass), reserved);
+        }, AF_INET, UDP_TABLE_OWNER_PID, &storage)) {
+        queriedAnyFamily = true;
+        const auto* table = reinterpret_cast<const MIB_UDPTABLE_OWNER_PID*>(storage.data());
+        for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+            const auto& row = table->table[i];
+            if (row.dwOwningPid != targetPid)
+                continue;
+            const quint16 port = ntohs(static_cast<u_short>(row.dwLocalPort));
+            if (port != 0)
+                discovered.insert(port);
+        }
+    }
+
+    storage.clear();
+    if (readOwnerTable([](PVOID table, PDWORD size, BOOL order, ULONG family,
+                          ULONG tableClass, ULONG reserved) {
+            return GetExtendedUdpTable(table, size, order, family,
+                                       static_cast<UDP_TABLE_CLASS>(tableClass), reserved);
+        }, AF_INET6, UDP_TABLE_OWNER_PID, &storage)) {
+        queriedAnyFamily = true;
+        const auto* table = reinterpret_cast<const MIB_UDP6TABLE_OWNER_PID*>(storage.data());
+        for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+            const auto& row = table->table[i];
+            if (row.dwOwningPid != targetPid)
+                continue;
+            const quint16 port = ntohs(static_cast<u_short>(row.dwLocalPort));
+            if (port != 0)
+                discovered.insert(port);
+        }
+    }
+
+    if (!queriedAnyFamily)
+        return false;
+
+    *ports = discovered;
     return true;
 }
 
@@ -5693,7 +5744,7 @@ public:
 
         table_ = new QTableWidget(0, 4);
         table_->setHorizontalHeaderLabels(
-            {QStringLiteral("Nickname / peer"), QStringLiteral("IP"), QStringLiteral("Porta"),
+            {QStringLiteral("Nickname / endpoint"), QStringLiteral("IP"), QStringLiteral("Porta"),
              QStringLiteral("Host")});
         table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
         table_->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -5805,6 +5856,9 @@ private:
     std::atomic<quint64> captureGeneration_{0};
     DWORD monitoredProcessId_ = 0;
     DWORD forceHostProcessId_ = 0;
+    mutable std::mutex gameUdpPortsMutex_;
+    QSet<quint16> activeGameUdpPorts_;
+    DWORD udpPortsProcessId_ = 0;
     DWORD autoCaptureAttemptedPid_ = 0;
     bool manualCaptureStopSuppressed_ = false;
     bool partySessionActive_ = false;
@@ -5835,7 +5889,7 @@ private:
             gameLabel_->setText(QStringLiteral("Jogo: MW2 Steam (iw4mp.exe) | portas 28960+ / 30000+"));
             processNameEdit_->setText(QStringLiteral("iw4mp.exe"));
         } else if (game_ == GameKind::MW3) {
-            gameLabel_->setText(QStringLiteral("Jogo: MW3 (iw5mp.exe) | portas 3074+ / 30000+"));
+            gameLabel_->setText(QStringLiteral("Jogo: MW3 (iw5mp.exe) | porta UDP do processo + portas conhecidas"));
             processNameEdit_->setText(QStringLiteral("iw5mp.exe"));
         } else {
             gameLabel_->setText(QStringLiteral("Jogo: nao detectado - abra MW2 ou MW3"));
@@ -5873,6 +5927,23 @@ private:
         DWORD pid = 0;
         if (detected == GameKind::MW2 || detected == GameKind::MW3)
             pid = findProcessId(proc);
+
+        if (detected == GameKind::Unknown || pid == 0) {
+            std::lock_guard<std::mutex> lock(gameUdpPortsMutex_);
+            activeGameUdpPorts_.clear();
+            udpPortsProcessId_ = 0;
+        } else {
+            QSet<quint16> discoveredPorts;
+            if (queryProcessOwnedUdpPorts(pid, &discoveredPorts)) {
+                std::lock_guard<std::mutex> lock(gameUdpPortsMutex_);
+                activeGameUdpPorts_ = discoveredPorts;
+                udpPortsProcessId_ = pid;
+            } else if (udpPortsProcessId_ != pid) {
+                std::lock_guard<std::mutex> lock(gameUdpPortsMutex_);
+                activeGameUdpPorts_.clear();
+                udpPortsProcessId_ = pid;
+            }
+        }
 
         const bool isRetailMw2Process =
             detected == GameKind::MW2 &&
@@ -6434,10 +6505,24 @@ private:
         report << QStringLiteral("IPv4 locais usados para distinguir o peer: %1").arg(
             localAddresses.isEmpty() ? QStringLiteral("(indisponiveis)")
                                      : localAddresses.join(QStringLiteral(", ")));
-        report << QStringLiteral("Portas observadas para MW3: UDP 3074-3200 e 30000-30150.");
+        QStringList ownedPortTexts;
+        {
+            std::lock_guard<std::mutex> lock(gameUdpPortsMutex_);
+            if (udpPortsProcessId_ == pid) {
+                QList<quint16> ports = activeGameUdpPorts_.values();
+                std::sort(ports.begin(), ports.end());
+                for (quint16 port : ports)
+                    ownedPortTexts << QString::number(port);
+            }
+        }
+        report << QStringLiteral("Portas UDP vinculadas ao PID do jogo: %1")
+            .arg(ownedPortTexts.isEmpty()
+                ? QStringLiteral("(nenhuma observada neste instante)")
+                : ownedPortTexts.join(QStringLiteral(", ")));
+        report << QStringLiteral("Fallback de portas conhecidas: UDP 3074-3200 e 30000-30150.");
         report << QStringLiteral("Endpoints em diagnostico: %1").arg(stats_.size());
         report << QStringLiteral("Peers exibidos na tabela: %1").arg(table_->rowCount());
-        report << QStringLiteral("Observacao: a linha 'Peer MW3 (nome nao confirmado)' representa apenas endpoint UDP recorrente; nao e nickname nem prova de participante ou host.");
+        report << QStringLiteral("Observacao: a linha 'Endpoint MW3 (identidade nao confirmada)' representa apenas trafego UDP recorrente em porta associada ao processo; pode ser peer, relay ou servico, nao e nickname nem prova de participante ou host.");
         report << QStringLiteral("");
 
         int candidateCount = 0;
@@ -6965,6 +7050,12 @@ private:
             return;
         const quint16 srcPort = (quint16(udp[0]) << 8) | udp[1];
         const quint16 dstPort = (quint16(udp[2]) << 8) | udp[3];
+        QSet<quint16> processOwnedUdpPorts;
+        {
+            std::lock_guard<std::mutex> lock(gameUdpPortsMutex_);
+            if (udpPortsProcessId_ == monitoredProcessId_)
+                processOwnedUdpPorts = activeGameUdpPorts_;
+        }
         const int payLen = int(udpLength) - 8;
         if (payLen <= 0)
             return;
@@ -7013,7 +7104,9 @@ private:
         const bool isPartystatePacket = game_ == GameKind::MW2 &&
             hasMw2PartystateMarker(udpPayload, payLen);
         const bool targetGamePort = isTargetPort(srcPort, game_) ||
-                                    isTargetPort(dstPort, game_);
+                                    isTargetPort(dstPort, game_) ||
+                                    processOwnedUdpPorts.contains(srcPort) ||
+                                    processOwnedUdpPorts.contains(dstPort);
         // MW2 partystate is self-identifying. Do not drop it merely because
         // Steam/P2P selected a peer port outside the observed game-port range.
         if (!roomDiagnosticMode_ && !targetGamePort && !isPartystatePacket)
@@ -7031,8 +7124,10 @@ private:
         } else {
             // Fallback para interfaces em que o IP local nao foi enumerado.
             // Portas peer podem estar fora da faixa habitual ou iguais entre si.
-            const bool srcPrimary = isPrimaryGamePort(srcPort, game_);
-            const bool dstPrimary = isPrimaryGamePort(dstPort, game_);
+            const bool srcPrimary = isPrimaryGamePort(srcPort, game_) ||
+                                    processOwnedUdpPorts.contains(srcPort);
+            const bool dstPrimary = isPrimaryGamePort(dstPort, game_) ||
+                                    processOwnedUdpPorts.contains(dstPort);
             if (srcPrimary == dstPrimary) {
                 if (!isPartystatePacket)
                     return;
@@ -7441,14 +7536,14 @@ private:
             table_->item(row, 0)->setData(Qt::UserRole,
                 pendingMw3Identity ? QStringLiteral("mw3-peer:%1").arg(key) : QVariant());
             table_->item(row, 0)->setToolTip(pendingMw3Identity
-                ? QStringLiteral("Endpoint UDP observado em trafego associado ao MW3. E um candidato a peer; nickname e papel de host ainda nao foram confirmados.")
+                ? QStringLiteral("Endpoint UDP observado em uma porta local pertencente ao iw5mp.exe. Pode ser peer, relay ou serviço; nickname e papel de host ainda nao foram confirmados.")
                 : QStringLiteral("Nickname associado por um decodificador de identidade disponivel."));
         }
         table_->setSortingEnabled(sortOn);
         filterRows();
         if (game_ == GameKind::MW3) {
             status_->setText(QStringLiteral(
-                "MW3: %1 peers observados; identidades/nicknames ainda nao confirmados | endpoints em diagnostico: %2")
+                "MW3: %1 endpoints UDP recorrentes; jogadores/nicknames ainda nao confirmados | endpoints em diagnostico: %2")
                 .arg(table_->rowCount()).arg(stats_.size()));
         } else {
             status_->setText(QStringLiteral("Jogadores identificados: %1 | Endpoints em diagnostico: %2")
