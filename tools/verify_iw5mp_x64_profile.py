@@ -191,6 +191,46 @@ def verify(path: Path) -> dict:
           {"exception_rva": hex(exception_dir[0]),
            "pdata_rva": hex(pdata_rva), "pdata_end": hex(pdata_end)})
 
+    # Verify the exact unwind entries for the selection routine and comparator.
+    pdata_entries = []
+    if pdata:
+        pdata_raw_offset = pdata["raw_offset"]
+        pdata_raw_size = pdata["raw_size"]
+        for entry_offset in range(pdata_raw_offset, pdata_raw_offset + pdata_raw_size - 11, 12):
+            begin_rva, end_rva, unwind_rva = struct.unpack_from("<III", data, entry_offset)
+            if begin_rva and end_rva > begin_rva:
+                pdata_entries.append((begin_rva, end_rva, unwind_rva))
+
+    expected_functions = {
+        "host migration candidate comparator": (0xF87E0, 0xF89D4, 0x4F4780),
+        "host migration comparison wrapper": (0xFAAF0, 0xFAC75, 0x502F44),
+        "host migration candidate evaluator": (0xF9871, 0xF9BBC, 0x5031D0),
+    }
+    for label, expected in expected_functions.items():
+        matches = [entry for entry in pdata_entries if entry[0] == expected[0]]
+        check(f".pdata {label}", matches == [expected],
+              [[hex(value) for value in entry] for entry in matches])
+
+    def verify_code_bytes(label: str, rva: int, expected: bytes) -> None:
+        file_offset = pe["rva_to_file_offset"](rva)
+        actual = data[file_offset:file_offset + len(expected)] if file_offset is not None else b""
+        check(label, actual == expected, actual.hex() if actual else "(unmapped)")
+
+    # The evaluator compares each candidate via the wrapper; the wrapper can
+    # tail-jump into the CPU-bonus comparator. All bytes are build-specific.
+    verify_code_bytes("candidate evaluator calls comparison wrapper",
+                      0xF9991, bytes.fromhex("E8 5A 11 00 00"))
+    verify_code_bytes("comparison wrapper dispatches to candidate comparator",
+                      0xFAB27, bytes.fromhex("E9 B4 DC FF FF"))
+    verify_code_bytes("comparator loads partymigrate_cpuBonusThreshold slot",
+                      0xF8936, bytes.fromhex("48 8B 05 53 54 51 01"))
+    verify_code_bytes("comparator loads partymigrate_cpuBonusPing slot",
+                      0xF895D, bytes.fromhex("48 8B 05 34 54 51 01"))
+    verify_code_bytes("evaluator reads partymigrate_selectiontime slot",
+                      0xF9896, bytes.fromhex("48 8B 0D 0B 45 51 01"))
+    verify_code_bytes("evaluator reads partymigrate_logResults slot",
+                      0xF9A5A, bytes.fromhex("48 8B 05 3F 43 51 01"))
+
     for name, (expected_file_offset, expected_va) in DVAR_ANCHORS.items():
         encoded = name.encode("ascii") + b"\0"
         actual_offset = data.find(encoded)
