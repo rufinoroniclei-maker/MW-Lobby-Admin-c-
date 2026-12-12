@@ -31,6 +31,12 @@ O prólogo de 20 bytes aparece em 22 posições do .text; por isso, ele **não**
 
 A faixa inicial de PartyHost_Frame não deve ser confundida com o corpo inteiro: o código x64 usa fragmentos/funclets posteriores com registros .pdata separados. A assinatura identifica a entrada; não substitui a análise de todos os caminhos da função.
 
+## Comparação com a referência pública x64
+
+A referência [Wiizard/zw3-client — gameexe.ps1](https://github.com/Wiizard/zw3-client/blob/dev/scripts/gameexe.ps1) registra para seu `iw4mp.exe` versão `2.0.13` o MD5 `FC9BF305BC9F9873CB836D64934AEA33`. O arquivo fornecido para esta análise tem MD5 `b097bd93dea449ed73c59a20c9eb4b55` e SHA-256 `926f8a47959f2b24420898d07f599883e0866050d42d5289f94eef546a4a3492`.
+
+Portanto, os binários **não são idênticos**. A coincidência da rotina candidata, do prólogo, do teste loopback e do deslocamento da instrução permite usar o código público como apoio semântico para o nome `PartyHost_TestPotentialHost`, mas não autoriza copiar outros RVAs, pré-imagens ou patches da referência para o executável enviado. Cada patch adicional exige prova no binário exato.
+
 ## Caminho de chamada e cópia do candidato
 
 O CALL em `0x292FAE` está dentro da função `0x292E10–0x29307C`. Nesse fluxo, o jogo prepara dois objetos globais de party (referenciados no código em `0x140E58680` e `0x140E5AAB0`) e chama a rotina candidata. Se ela retorna sucesso, o caller chama duas vezes a rotina em `0x111DE0`, uma para cada objeto, copiando o registro de candidato de 0x60 bytes para os blocos de estado. Se retorna falha, segue pelo caminho de limpeza/retorno falso.
