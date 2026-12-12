@@ -5877,9 +5877,7 @@ private:
         const bool isRetailMw2Process =
             detected == GameKind::MW2 &&
             proc.compare(QStringLiteral("iw4mp.exe"), Qt::CaseInsensitive) == 0;
-        if (forceHostButton_)
-            // O bridge permanece bloqueado até que o perfil Steam x64 seja validado
-        // dinamicamente; detectar o processo não é autorização para escrever memória.
+        // O patch de candidato MW2 só é habilitado para o processo alvo conhecido.
         forceHostButton_->setEnabled(
             mw2fh::kSteamX64HostCandidatePatchValidated &&
             isRetailMw2Process && pid != 0);
@@ -9975,7 +9973,7 @@ private:
         if (imageHash.compare(expectedHash, Qt::CaseInsensitive) != 0) {
             fail(QStringLiteral(
                 "Build do iw4mp.exe nao reconhecida.\\nSHA-256 detectado: %1\\n"
-                "SHA-256 perfilado: %2\\n\\nNenhum hook foi ativado.")
+                "SHA-256 perfilado: %2\\n\\nNenhum patch foi aplicado.")
                 .arg(imageHash.isEmpty() ? QStringLiteral("(indisponivel)") : imageHash,
                      expectedHash));
             return;
@@ -10018,7 +10016,7 @@ private:
                 pid, dllPath, "MW2ForceHost_SetEnabled", 1, &setResult, &remoteError) ||
             setResult != 1) {
             QApplication::restoreOverrideCursor();
-            fail(QStringLiteral("Nao foi possivel ativar o Force Host dentro do jogo. %1")
+            fail(QStringLiteral("Nao foi possivel aplicar o patch experimental de elegibilidade no jogo. %1")
                 .arg(remoteError));
             return;
         }
@@ -10209,7 +10207,7 @@ private:
         if (forceHostButton_) {
             QSignalBlocker blocker(forceHostButton_);
             forceHostButton_->setChecked(false);
-            forceHostButton_->setText(QStringLiteral("Ativar Force Host x64"));
+            forceHostButton_->setText(QStringLiteral("Ativar Force Host experimental MW2"));
         }
 
         if (deactivationSent) {
