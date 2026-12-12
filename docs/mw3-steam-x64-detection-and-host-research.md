@@ -36,6 +36,31 @@ Esse endpoint pode ser:
 
 O projeto ainda não decodifica o roster MW3. Logo, não apresenta nickname, SteamID individual ou indicação de HOST a partir de volume de pacotes, ordem das linhas ou porta. Esses dados precisam vir de um formato de roster validado ou de uma fonte explícita e correlacionada.
 
+## Referência LAN x64 atual: bgIW5
+
+A documentação pública do [bgIW5 v1.1.0](https://bgamer.dev/projects/iw5/) informa suporte à versão Steam 2.0 build 15 x64, com partidas privadas, parties, convites, lista de amigos e matchmaking **em LAN**. O mecanismo Hostmode é um serviço local: a página o separa do tráfego do jogo e informa que ele também responde ao login da versão Steam por TCP 3080.
+
+A tabela de rede publicada para esse serviço distingue:
+- UDP 3074: tráfego de jogo entre jogadores; se a porta estiver ocupada, o jogo escolhe a próxima livre.
+- UDP 3078: detecção de endereço do jogo no host.
+- TCP 3078: serviço online local do jogo.
+- UDP 3079: descoberta de hosts na LAN.
+- TCP 3079: serviço bgIW5 (amigos, convites, sincronização de estatísticas).
+- TCP 3080: login da versão Steam atendido pelo Hostmode.
+- UDP 27950: lista de servidores dedicados.
+
+Essas portas são documentadas para o cenário bgIW5/Hostmode. **Não** devem ser tratadas como uma especificação completa do matchmaking vanilla da Steam. O código-fonte do bgIW5 não está publicado na página; portanto, a documentação pública não revela o mecanismo interno de autenticação, a construção das mensagens nem qualquer algoritmo de eleição de host.
+
+A documentação também confirma que a porta UDP de jogo pode mudar quando 3074 já estiver ocupada. Isso dá suporte à melhoria implementada no MW Lobby Admin: consultar a tabela UDP IPv4 do Windows e obter as portas que pertencem ao PID real de `iw5mp.exe`, em vez de assumir 3074 como porta local fixa. A tabela de sockets confirma propriedade do processo, mas não identifica, por si só, um jogador humano.
+
+O modo Hostmode do bgIW5 reúne jogadores que usam a mesma LAN service; ele não é evidência de um Force Host que vença a eleição do matchmaking público da Activision/Steam. Deve ser tratado como uma referência de rede local separada.
+
+Referências:
+- [bgIW5 v1.1.0 — LAN setup, capacidade e portas](https://bgamer.dev/projects/iw5/)
+- [SteamDB depot 42691 — MW3 Multiplayer Binaries](https://steamdb.info/depot/42691/manifests/)
+- [MW32011NCP — notas x64 do iw5mp](https://github.com/k8se10/MW32011NCP/blob/main/re_notes/iw5mp_x64.md)
+- [MW32011NCP — status multiplayer e aviso VAC](https://github.com/k8se10/MW32011NCP)
+
 ## Force Host MW3
 
 Não há implementação de Force Host MW3 nesta revisão. O executável `iw5mp.exe` do usuário não foi fornecido nesta sessão, e a referência pública consultada não revela as rotinas de host election da build Steam atual. Nenhum endereço do MW2, IW4x ou MW3 x86 foi copiado para o MW3 x64.
