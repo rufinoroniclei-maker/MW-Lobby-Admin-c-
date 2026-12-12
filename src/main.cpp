@@ -1302,7 +1302,7 @@ bool runProcessDiagnosticSelfTests(QString* failure) {
                              dynamicMw3Ports) ||
         !isGamePacketRelevant(GameKind::MW3, 3074, 12345, false, false,
                               dynamicMw3Ports) ||
-        isGamePacketRelevant(GameKind::MW2, 49876, 12345, true, false,
+        isGamePacketRelevant(GameKind::MW2, 12345, 49876, false, false,
                              dynamicMw3Ports) ||
         isPrimaryGameTrafficPort(49876, GameKind::MW3))
         return fail(QStringLiteral("portas UDP dinamicas MW3 devem identificar apenas a ponta local; colisao com porta remota deve ser rejeitada"));
