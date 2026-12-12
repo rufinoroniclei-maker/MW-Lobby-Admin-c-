@@ -826,8 +826,9 @@ bool queryProcessOwnedUdpPorts(DWORD targetPid, QSet<quint16>* ports) {
     if (!targetPid || !ports)
         return false;
 
+    // Capture/parser path is IPv4-only; do not mix IPv6 socket ports into
+    // the IPv4 UDP classifier, where equal port numbers could be unrelated.
     QSet<quint16> discovered;
-    bool queriedAnyFamily = false;
     std::vector<unsigned char> storage;
 
     if (readOwnerTable([](PVOID table, PDWORD size, BOOL order, ULONG family,
@@ -835,7 +836,6 @@ bool queryProcessOwnedUdpPorts(DWORD targetPid, QSet<quint16>* ports) {
             return GetExtendedUdpTable(table, size, order, family,
                                        static_cast<UDP_TABLE_CLASS>(tableClass), reserved);
         }, AF_INET, UDP_TABLE_OWNER_PID, &storage)) {
-        queriedAnyFamily = true;
         const auto* table = reinterpret_cast<const MIB_UDPTABLE_OWNER_PID*>(storage.data());
         for (DWORD i = 0; i < table->dwNumEntries; ++i) {
             const auto& row = table->table[i];
@@ -847,25 +847,7 @@ bool queryProcessOwnedUdpPorts(DWORD targetPid, QSet<quint16>* ports) {
         }
     }
 
-    storage.clear();
-    if (readOwnerTable([](PVOID table, PDWORD size, BOOL order, ULONG family,
-                          ULONG tableClass, ULONG reserved) {
-            return GetExtendedUdpTable(table, size, order, family,
-                                       static_cast<UDP_TABLE_CLASS>(tableClass), reserved);
-        }, AF_INET6, UDP_TABLE_OWNER_PID, &storage)) {
-        queriedAnyFamily = true;
-        const auto* table = reinterpret_cast<const MIB_UDP6TABLE_OWNER_PID*>(storage.data());
-        for (DWORD i = 0; i < table->dwNumEntries; ++i) {
-            const auto& row = table->table[i];
-            if (row.dwOwningPid != targetPid)
-                continue;
-            const quint16 port = ntohs(static_cast<u_short>(row.dwLocalPort));
-            if (port != 0)
-                discovered.insert(port);
-        }
-    }
-
-    if (!queriedAnyFamily)
+    if (storage.empty())
         return false;
 
     *ports = discovered;
@@ -6534,7 +6516,7 @@ private:
                     ownedPortTexts << QString::number(port);
             }
         }
-        report << QStringLiteral("Portas UDP vinculadas ao PID do jogo: %1")
+        report << QStringLiteral("Portas UDP IPv4 vinculadas ao PID do jogo: %1")
             .arg(ownedPortTexts.isEmpty()
                 ? QStringLiteral("(nenhuma observada neste instante)")
                 : ownedPortTexts.join(QStringLiteral(", ")));
