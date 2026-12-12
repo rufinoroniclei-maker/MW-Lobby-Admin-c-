@@ -77,7 +77,7 @@ Npcap's own API documentation warns that saved/live captures may use different l
 
 ### MW2 Steam x64
 
-The current source contains a build-specific profile and an experimental candidate-eligibility/loopback patch. That patch is **not** a complete Force Host implementation. The profile itself keeps `kSteamX64ForceHostRuntimeValidated` false. Do not describe the feature as a working host-election override.
+The current source contains a build-specific profile and an experimental candidate-eligibility/loopback patch. That patch is **not** a complete Force Host implementation. The profile itself keeps `kSteamX64ForceHostRuntimeValidated` false. Do not describe the feature as a working host-election override. The existing static analysis documents that the patched branch is the first `JNZ` in a four-octet comparison for `127.0.0.1`; replacing it with an unconditional jump skips the remaining octet checks and therefore admits the entire `127.0.0.0/8` range at that test, not only `127.0.0.1`. This behavior must remain explicit in the UI/reporting and must not be called a generic NAT or matchmaking fix.
 
 To establish the initial host-election path, the next static-analysis pass must identify, for this exact SHA:
 
