@@ -33,9 +33,11 @@ A faixa inicial de PartyHost_Frame não deve ser confundida com o corpo inteiro:
 
 ## Caminho de chamada e cópia do candidato
 
-O CALL em `0x292FAE` está dentro da função `0x292E10–0x29307C`. Nesse fluxo, o jogo prepara dois objetos globais de party (referenciados no código em `0x140E58680` e `0x140E5AAB0`) e chama a rotina candidata. Se ela retorna sucesso, o caller chama duas vezes a rotina em `0x111DE0`, uma para cada objeto, copiando os dados selecionados. Se retorna falha, segue pelo caminho de limpeza/retorno falso.
+O CALL em `0x292FAE` está dentro da função `0x292E10–0x29307C`. Nesse fluxo, o jogo prepara dois objetos globais de party (referenciados no código em `0x140E58680` e `0x140E5AAB0`) e chama a rotina candidata. Se ela retorna sucesso, o caller chama duas vezes a rotina em `0x111DE0`, uma para cada objeto, copiando o registro de candidato de 0x60 bytes para os blocos de estado. Se retorna falha, segue pelo caminho de limpeza/retorno falso.
 
-Isso comprova que o teste é usado como uma porta de elegibilidade/registro em um caminho de inicialização de party. **Não** comprova que essa função compare todos os candidatos, calcule pesos de NAT/ping ou escolha o vencedor da eleição pública. O caller observado passa o índice de membro e um índice de registro; a rotina escolhe um registro de `0x60` bytes na tabela apontada por `PartyData + 0x100`.
+A função `0x292E10–0x29307C` também tem um único chamador direto identificado: a função superior `0x291C76–0x291DE7`, com CALL em `0x291D38`. Nesse caminho, o chamador passa `EDX=0`; a função intermediária preserva esse índice e chama a rotina candidata com `EDX=0` e `R8D=0`. O retorno booleano é armazenado e controla um caminho de sucesso/retorno ou um caminho alternativo de falha. Não há um laço visível nesse caller percorrendo todos os registros para compará-los.
+
+Isso comprova que o teste é uma porta de elegibilidade/registro em um caminho de inicialização da party, e que o caminho observado avalia um registro específico de índice zero. **Não** comprova que a rotina compare todos os candidatos, calcule pesos de NAT/ping, ordene uma lista completa ou escolha o vencedor da eleição pública. O registro consultado está na tabela apontada por `PartyData + 0x100`; seu stride observado é `0x60` bytes.
 
 ## Segundo filtro: handler `newlobbyinfo`
 
