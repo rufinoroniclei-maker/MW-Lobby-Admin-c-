@@ -45,6 +45,21 @@ A função `0x292E10–0x29307C` também tem um único chamador direto identific
 
 Isso comprova que o teste é uma porta de elegibilidade/registro em um caminho de inicialização da party, e que o caminho observado avalia um registro específico de índice zero. **Não** comprova que a rotina compare todos os candidatos, calcule pesos de NAT/ping, ordene uma lista completa ou escolha o vencedor da eleição pública. O registro consultado está na tabela apontada por `PartyData + 0x100`; seu stride observado é `0x60` bytes.
 
+## Timeout de membro observado no fluxo de party
+
+Uma assinatura da referência pública `memberTimeoutTest` também ocorre uma única vez no binário enviado, em RVA `0x11033A` (a referência `zw3-client` indica `0x11022A`; deslocamento `+0x110`). O branch associado está em `0x110344`, bytes `7E 17` (`JLE`) e salta para `0x11035D`. A faixa .pdata proprietária é `0x110305–0x110640`, unwind RVA `0x3E1B28`.
+
+O trecho:
+- percorre 18 slots, incrementando o índice e avançando `0xE0` bytes por membro;
+- verifica o status do membro e chama um helper usando o ponteiro em `PartyMember + 0xB0`;
+- calcula a diferença entre o contador atual e o timestamp/campo em `PartyMember + 0x34`;
+- compara com `0x2EE0` (12.000 ms);
+- quando o limite é ultrapassado, escreve `1` no byte de status do membro e chama a rotina em RVA `0x1110A0`.
+
+Isso caracteriza um caminho de timeout/limpeza de membro, não a pontuação da eleição inicial. O byte `JLE` em `0x110344` não é alterado pelo projeto. Embora a referência pública inclua esse caminho no seu conjunto de patches de party/host, não é correto inferir que impedir o timeout faça o cliente local vencer a eleição.
+
+A referência também lista outros testes de host/Steam-lobby em offsets próprios. As assinaturas exatas `badHostTest`, `hostTimedOutTest`, `hostSteamLobbyTests`, `hostLobbyIdTest` e `assignedTeamsPrivateTest` da revisão pública consultada não aparecem no `.text` do executável fornecido. Não foram transplantadas nem usadas como alvos de escrita.
+
 ## Segundo filtro: handler `newlobbyinfo`
 
 O dispatch table em `.rdata` contém o par (string `newlobbyinfo`, função `0x140104680`) em RVA `0x369230`. O handler possui uma continuação/fragmento de código com RVA `0x10479F–0x104AA4`; seu `UNWIND_INFO` usa `UNW_FLAG_CHAININFO` e aponta para a entrada principal `0x104680–0x10479F`.
