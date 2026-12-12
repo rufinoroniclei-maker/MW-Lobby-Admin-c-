@@ -27,6 +27,9 @@ CALLER_START = 0x292E10
 CALLER_END = 0x29307C
 COPY_CANDIDATE_RVA = 0x111DE0
 COPY_CANDIDATE_CALLS = (0x292FE3, 0x293009)
+PARENT_CALLER_START = 0x291C76
+PARENT_CALLER_END = 0x291DE7
+PARENT_CALLER_SITE = 0x291D38
 NEWLOBBY_DISPATCH_PAIR_RVA = 0x369230
 NEWLOBBY_STRING_RVA = 0x3692B8
 NEWLOBBY_HANDLER_RVA = 0x104680
@@ -157,6 +160,13 @@ def main():
     require(tuple(copy_calls) == COPY_CANDIDATE_CALLS,
             f"Chamadas para a rotina de cópia de candidato inesperadas: {copy_calls}")
 
+    parent_owner = owner(PARENT_CALLER_SITE, 5)
+    require(parent_owner[:2] == (PARENT_CALLER_START, PARENT_CALLER_END),
+            "Função superior que chama o caller da rotina candidata mudou")
+    parent_refs = direct_call_xrefs(pe, CALLER_START)
+    require(parent_refs == [PARENT_CALLER_SITE],
+            f"Referência CALL para o caller da rotina candidata inesperada: {parent_refs}")
+
     # The separate newlobbyinfo OOB handler contains another exact
     # 127.0.0.1 rejection. Validate its dispatch pair, chained .pdata fragment,
     # and branch; report it but intentionally do not patch it.
@@ -216,6 +226,7 @@ def main():
     print(f"Destino: RVA 0x{target:X} | MOV AL,1")
     print(f"CALL direto para rotina candidata: RVA 0x{call_refs[0]:X} | ocorrência única")
     print(f"Caller: RVA 0x{caller_owner[0]:X}-0x{caller_owner[1]:X} | cópias do candidato: {[hex(x) for x in copy_calls]}")
+    print(f"Chamador superior: RVA 0x{parent_owner[0]:X}-0x{parent_owner[1]:X} | CALL em 0x{parent_refs[0]:X}")
     print(f"PartyHost_Frame: RVA 0x{frame_owner[0]:X}-0x{frame_owner[1]:X} | assinatura única")
     print(f"newlobbyinfo dispatch: handler RVA 0x{NEWLOBBY_HANDLER_RVA:X} | entrada e funclet .pdata encadeados")
     print(f"Filtro adicional de 127.0.0.1: RVA 0x{NEWLOBBY_LOOPBACK_RVA:X} | branch 0x{NEWLOBBY_BRANCH_RVA:X} -> 0x{newlobby_target:X}")
