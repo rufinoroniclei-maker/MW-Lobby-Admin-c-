@@ -12,6 +12,19 @@ inline constexpr char kTargetExeSha256[] =
 // independently for this exact executable hash.
 inline constexpr bool kSteamX64ForceHostRuntimeValidated = false;
 
+// This exact-hash profile validates only the local-candidate loopback bypass.
+// It does NOT validate the complete host-election algorithm or guarantee that
+// this client will be selected as host.
+inline constexpr bool kSteamX64HostCandidatePatchValidated = true;
+inline constexpr char kPartyHostTestPotentialHostPrologue[] =
+    "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 40";
+inline constexpr char kPartyHostLoopbackTestPattern[] =
+    "80 3F 7F 75 12 80 7F 01 00 75 0C 80 7F 02 00 75 06 80 7F 03 01 74 A9";
+inline constexpr std::size_t kPartyHostLoopbackFunctionOffset = 0x13B;
+inline constexpr std::size_t kPartyHostLoopbackBranchOffset = 3;
+inline constexpr unsigned char kPartyHostLoopbackBranchOriginal = 0x75;
+inline constexpr unsigned char kPartyHostLoopbackBranchPatched = 0xEB;
+
 inline constexpr char kPartyHostFramePattern[] =
     "44 89 44 24 ? 89 54 24 ? 57";
 inline constexpr char kDvarGetVariantStringPattern[] =
@@ -51,7 +64,11 @@ enum Error : std::uint32_t {
     ErrorInvalidSession = 11,
     ErrorInvalidMaxPlayers = 12,
     ErrorMemoryRange = 13,
-    ErrorProfileNotValidated = 14
+    ErrorProfileNotValidated = 14,
+    ErrorCandidatePattern = 15,
+    ErrorCandidateFunction = 16,
+    ErrorPatchProtection = 17,
+    ErrorPatchConflict = 18
 };
 
 // EXPERIMENTAL REFERENCE LAYOUTS ONLY.
