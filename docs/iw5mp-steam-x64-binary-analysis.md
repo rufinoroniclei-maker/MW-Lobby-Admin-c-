@@ -94,6 +94,22 @@ A estrutura é compatível com o processamento de testes/avaliação de candidat
 
 Também aparecem estados de interface/rede como `MP_PICKING_NEW_HOST`, `MP_WAITING_NEW_HOST`, `MP_CONNECTING_NEW_HOST`, `MP_MIGRATION_EVALUATING`, `MP_MIGRATION_SENDING` e `MP_MIGRATING_SESSION`, além de mensagens `makehost`, `makehosttest`, `makehosterror` e do formato de log `besthost%i:%i(c%s)`.
 
+### 4.4 Comparador e laço de seleção de candidatos (mapeamento de fluxo)
+
+A correlação entre .pdata, instruções de chamada e DVARs permite afirmar mais que a simples presença de strings:
+
+| Rotina/trecho | RVA/VA | Evidência |
+|---|---|---|
+| Comparador de candidatos | RVA 0xF87E0, VA 0x1400F87E0, .pdata [0xF87E0, 0xF89D4) | Compara dois registros recebidos por registradores; verifica flags/campos, calcula bits ativos do campo +0xC, consulta partymigrate_cpuBonusThreshold e, quando o delta ultrapassa o limite, subtrai o bônus lido de partymigrate_cpuBonusPing; desempata por valores inteiros e retorna booleano. |
+| Wrapper/configuração do comparador | RVA 0xFAAF0, VA 0x1400FAAF0, .pdata [0xFAAF0, 0xFAC75) | Consulta um DVAR global em 0x14160DDE0; em um caminho faz tail-jump para o comparador 0x1400F87E0, no outro contém uma comparação semelhante com ramos adicionais. |
+| Avaliador/seleção | RVA 0xF9871, VA 0x1400F9871, .pdata [0xF9871, 0xF9BBC) | Consulta partymigrate_selectiontime (slot global observado 0x14160DDA8), percorre índices de 0 a 17 com stride 0x148, aplica filtros de elegibilidade, compara os registros através do wrapper e conserva o melhor candidato encontrado. |
+| Chamada ao comparador | VA 0x1400F9991 | Chama 0x1400FAAF0 durante a segunda passagem pelos slots; o retorno booleano controla se o registro de 24 bytes passa a ser o melhor candidato corrente. |
+| Registro do resultado | Trecho em torno de VA 0x1400F9A5A | Consulta partymigrate_logResults no slot global 0x14160DDA0; quando o nível permite, monta a mensagem usando o formato besthost%i:%i(c%s). |
+
+O comparador também consulta os dados dos registros em offsets +0x10 e +0x14, além de valores em +0x0, +0x4, +0x8 e +0xC. Não atribuo nomes definitivos a esses campos sem uma definição de estrutura ou uma correlação adicional com suas origens. O stride 0x148 e o limite 0x12 são propriedades observadas nesse laço; não provam, sozinhos, o número máximo de jogadores exibido pelo jogo.
+
+A sequência é evidência forte de que esta build executa comparação e escolha de um melhor candidato em um caminho ligado a partymigrate_*. Ela não é evidência de que o mesmo comparador controle a eleição inicial do host feita pelo matchmaking público. O fato de o nome de variável incluir "migration" e de o resultado ser enviado/registrado nesse contexto mantém a conclusão no escopo de host migration.
+
 ## 5. O que está confirmado e o que não está
 
 **Confirmado para este arquivo:**
