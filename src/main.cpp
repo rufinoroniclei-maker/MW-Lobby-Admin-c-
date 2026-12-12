@@ -337,6 +337,16 @@ bool isTargetPort(quint16 port, GameKind game) {
            (port >= 30000 && port <= 30150);
 }
 
+bool isGameTrafficPort(quint16 port, GameKind game,
+                       const QSet<quint16>& processOwnedPorts) {
+    return isTargetPort(port, game) || processOwnedPorts.contains(port);
+}
+
+bool isPrimaryGameTrafficPort(quint16 port, GameKind game,
+                              const QSet<quint16>& processOwnedPorts) {
+    return isPrimaryGamePort(port, game) || processOwnedPorts.contains(port);
+}
+
 constexpr quint64 kMw3PeerDisplayPacketThreshold = 3;
 constexpr auto kMw3PeerPendingIdentity = "Endpoint MW3 (identidade não confirmada)";
 
@@ -1290,7 +1300,14 @@ bool runProcessDiagnosticSelfTests(QString* failure) {
             QStringLiteral("203.0.113.8"), 30050, 10) ||
         shouldDisplayMw3PeerCandidate(GameKind::MW3, false, true,
             QStringLiteral("203.0.113.8"), 30050, 10))
-        return fail(QStringLiteral("limiar/guardas de candidatos peer MW3 incorretos"));
+        return fail(QStringLiteral("limiar/guardas de endpoints candidatos MW3 incorretos"));
+
+    const QSet<quint16> dynamicMw3Ports{49876};
+    if (!isGameTrafficPort(49876, GameKind::MW3, dynamicMw3Ports) ||
+        !isPrimaryGameTrafficPort(49876, GameKind::MW3, dynamicMw3Ports) ||
+        isGameTrafficPort(49876, GameKind::MW3, QSet<quint16>{}) ||
+        isGameTrafficPort(49876, GameKind::MW2, QSet<quint16>{}))
+        return fail(QStringLiteral("portas UDP dinamicas vinculadas ao PID nao foram classificadas isoladamente"));
     if (processDiagnosticRole(QStringLiteral("SteamWebHelper.exe")) !=
         QStringLiteral("Componente web do Steam"))
         return fail(QStringLiteral("steamwebhelper.exe deve ser identificado independentemente de maiusculas"));
@@ -5721,18 +5738,18 @@ public:
         patternEdit_ = new QLineEdit(defaultAobFor(GameKind::MW2), root);
         patternEdit_->hide();
 
-        auto* hostBox = new QGroupBox(QStringLiteral("CONTROLE DE HOST"));
+        auto* hostBox = new QGroupBox(QStringLiteral("ELEGIBILIDADE DO CANDIDATO LOCAL — MW2"));
         auto* hostLayout = new QHBoxLayout(hostBox);
-        forceHostButton_ = new QPushButton(QStringLiteral("Ativar Force Host experimental MW2"));
+        forceHostButton_ = new QPushButton(QStringLiteral("Permitir loopback MW2 (experimental)"));
         forceHostButton_->setCheckable(true);
         forceHostButton_->setEnabled(false);
         forceHostButton_->setMinimumHeight(38);
         forceHostButton_->setToolTip(QStringLiteral(
-            "Aplica um patch reversível de um byte no teste de elegibilidade local do MW2. "
-            "Não força sozinho o resultado da eleição de host."));
+            "Aplica um patch reversível de um byte que contorna a rejeição do IP 127.0.0.1. "
+            "O teste passa a aceitar 127.0.0.0/8; isso não escolhe nem garante o host final."));
         forceHostStatus_ = new QLabel(QStringLiteral(
-            "Modo experimental: permite que o teste de elegibilidade aceite o candidato com IP 127.0.0.1. "
-            "Isso não garante que o jogo escolha este computador como host."));
+            "Modo experimental e limitado: altera somente a rejeição de endereços 127.0.0.0/8 em um teste de candidato. "
+            "Não altera a pontuação da eleição nem garante que este computador seja escolhido como host."));
         forceHostStatus_->setWordWrap(true);
         hostLayout->addWidget(forceHostButton_);
         hostLayout->addWidget(forceHostStatus_, 1);
@@ -7104,10 +7121,9 @@ private:
         }
         const bool isPartystatePacket = game_ == GameKind::MW2 &&
             hasMw2PartystateMarker(udpPayload, payLen);
-        const bool targetGamePort = isTargetPort(srcPort, game_) ||
-                                    isTargetPort(dstPort, game_) ||
-                                    processOwnedUdpPorts.contains(srcPort) ||
-                                    processOwnedUdpPorts.contains(dstPort);
+        const bool targetGamePort =
+            isGameTrafficPort(srcPort, game_, processOwnedUdpPorts) ||
+            isGameTrafficPort(dstPort, game_, processOwnedUdpPorts);
         // MW2 partystate is self-identifying. Do not drop it merely because
         // Steam/P2P selected a peer port outside the observed game-port range.
         if (!roomDiagnosticMode_ && !targetGamePort && !isPartystatePacket)
@@ -7125,10 +7141,10 @@ private:
         } else {
             // Fallback para interfaces em que o IP local nao foi enumerado.
             // Portas peer podem estar fora da faixa habitual ou iguais entre si.
-            const bool srcPrimary = isPrimaryGamePort(srcPort, game_) ||
-                                    processOwnedUdpPorts.contains(srcPort);
-            const bool dstPrimary = isPrimaryGamePort(dstPort, game_) ||
-                                    processOwnedUdpPorts.contains(dstPort);
+            const bool srcPrimary =
+                isPrimaryGameTrafficPort(srcPort, game_, processOwnedUdpPorts);
+            const bool dstPrimary =
+                isPrimaryGameTrafficPort(dstPort, game_, processOwnedUdpPorts);
             if (srcPrimary == dstPrimary) {
                 if (!isPartystatePacket)
                     return;
@@ -10038,11 +10054,11 @@ private:
             if (forceHostButton_) {
                 QSignalBlocker blocker(forceHostButton_);
                 forceHostButton_->setChecked(false);
-                forceHostButton_->setText(QStringLiteral("Ativar Force Host experimental MW2"));
+                forceHostButton_->setText(QStringLiteral("Permitir loopback MW2 (experimental)"));
             }
             if (forceHostStatus_)
                 forceHostStatus_->setText(reason);
-            QMessageBox::warning(this, QStringLiteral("Force Host x64"), reason);
+            QMessageBox::warning(this, QStringLiteral("Patch loopback MW2"), reason);
         };
 
         if (!mw2fh::kSteamX64HostCandidatePatchValidated) {
@@ -10054,7 +10070,7 @@ private:
         const QString executableName = QFileInfo(processImagePath(pid)).fileName();
         if (game_ != GameKind::MW2 || pid == 0 ||
             executableName.compare(QStringLiteral("iw4mp.exe"), Qt::CaseInsensitive) != 0) {
-            fail(QStringLiteral("Force Host Steam x64 requer especificamente o processo iw4mp.exe original."));
+            fail(QStringLiteral("O patch loopback requer especificamente o iw4mp.exe Steam x64 conhecido."));
             return;
         }
 
@@ -10119,7 +10135,7 @@ private:
 
         forceHostProcessId_ = pid;
         if (forceHostButton_)
-            forceHostButton_->setText(QStringLiteral("Desativar Force Host experimental MW2"));
+            forceHostButton_->setText(QStringLiteral("Desativar patch loopback MW2"));
 
         DWORD runtimeStatus = initStatus;
         for (int attempt = 0; attempt < 20; ++attempt) {
@@ -10136,8 +10152,8 @@ private:
 
         if ((runtimeStatus & mw2fh::StatusSettingsApplied) != 0) {
             forceHostStatus_->setText(QStringLiteral(
-                "Patch aplicado: o teste de elegibilidade agora permite o candidato com IP 127.0.0.1. "
-                "A eleicao continua sob controle do jogo; confirme o host real dentro do lobby."));
+                "Patch aplicado: o teste deixa de rejeitar 127.0.0.1 e passa a aceitar 127.0.0.0/8. "
+                "Isso nao muda a pontuacao/ordem dos candidatos nem confirma o host final."));
         } else if ((runtimeStatus & mw2fh::StatusFailed) != 0) {
             forceHostStatus_->setText(QStringLiteral(
                 "O patch nao foi mantido: %1").arg(bridgeStatusError(runtimeStatus)));
@@ -10303,14 +10319,14 @@ private:
         if (forceHostButton_) {
             QSignalBlocker blocker(forceHostButton_);
             forceHostButton_->setChecked(false);
-            forceHostButton_->setText(QStringLiteral("Ativar Force Host experimental MW2"));
+            forceHostButton_->setText(QStringLiteral("Permitir loopback MW2 (experimental)"));
         }
 
         if (deactivationSent) {
             forceHostProcessId_ = 0;
             if (forceHostStatus_)
                 forceHostStatus_->setText(QStringLiteral(
-                    "Desativacao enviada | o byte original do teste de elegibilidade foi restaurado."));
+                    "Desativacao enviada | o byte original da verificacao de loopback foi restaurado."));
         } else if (pid != 0) {
             if (forceHostStatus_)
                 forceHostStatus_->setText(QStringLiteral(
