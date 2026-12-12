@@ -63,9 +63,9 @@ Referências:
 
 ## Force Host MW3
 
-Não há implementação de Force Host MW3 nesta revisão. O executável `iw5mp.exe` do usuário não foi fornecido nesta sessão, e a referência pública consultada não revela as rotinas de host election da build Steam atual. Nenhum endereço do MW2, IW4x ou MW3 x86 foi copiado para o MW3 x64.
+Não há implementação de Force Host MW3 nesta revisão. O executável `iw5mp.exe` foi fornecido e passou por análise estática específica; foram encontradas evidências fortes de avaliação de candidatos durante host migration, mas não foi provado que esse código escolha o host inicial do matchmaking público. Nenhum endereço do MW2, IW4x ou MW3 x86 foi copiado para o MW3 x64.
 
-Para avançar tecnicamente serão necessários o binário exato `iw5mp.exe`, seu SHA-256, mapeamento de .pdata, assinaturas únicas, análise de xrefs/callers, identificação dos dados de sessão e uma reprodução em lobby privado. Só depois será possível criar um parser de roster ou um patch com pré-imagem/rollback específicos.
+Para avançar tecnicamente, a próxima etapa é correlacionar os callers das rotinas de migração com a eleição inicial e validar o formato do roster em capturas privadas. O arquivo fornecido, sua identidade, a análise de DVARs de migração e as ressalvas estão em [análise estática do iw5mp.exe x64](iw5mp-steam-x64-binary-analysis.md).
 
 ## Limitações e segurança
 
@@ -75,3 +75,12 @@ Para avançar tecnicamente serão necessários o binário exato `iw5mp.exe`, seu
 - Alterar memória ou injetar DLL em um jogo com anti-cheat pode violar regras do serviço e causar bloqueios. O projeto não implementa bypass de anti-cheat.
 - Ainda é necessário um teste real controlado, preferencialmente em partida privada, para confirmar a detecção de endpoints e o formato do roster.
 
+
+
+## Ajuste de classificação de portas após análise do executável
+
+O fingerprint do binário analisado agora é incluído no relatório MW3. A comparação utiliza o SHA-256 integral e identifica explicitamente quando o executável em execução é diferente do arquivo perfilado.
+
+Também foi corrigida a correlação de porta dinâmica: uma porta obtida da tabela UDP pertence ao lado local do socket e só é usada para classificar datagramas quando o IP desse lado coincide com um endereço local conhecido. Se os IPs locais não puderem ser associados, a porta dinâmica não é usada para adivinhar direção; o fallback usa apenas as faixas conhecidas. Isso evita uma colisão em que um peer remoto utiliza, por coincidência, o mesmo número de uma porta local do jogo.
+
+Os testes de regressão cobrem a porta dinâmica no lado local, a rejeição da mesma porta quando aparece somente no lado remoto, e a manutenção do fallback de porta conhecida.
