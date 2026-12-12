@@ -221,7 +221,7 @@ def main():
     print(f"Filtro adicional de 127.0.0.1: RVA 0x{NEWLOBBY_LOOPBACK_RVA:X} | branch 0x{NEWLOBBY_BRANCH_RVA:X} -> 0x{newlobby_target:X}")
     print("O filtro newlobbyinfo é reportado, não modificado pelo bridge atual.")
     print("PASSOU: verificação estrutural somente-leitura.")
-    print("Limite: o patch ativo remove somente a rejeição específica no teste de candidato; não garante a eleição local como host.")
+    print("Efeito: JMP ignora os três octetos restantes quando o primeiro é 127; libera 127.0.0.0/8 nesse filtro, sem garantir a eleição local como host.")
     print("Nenhum byte foi alterado.")
 
 
