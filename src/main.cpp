@@ -51,6 +51,7 @@
 #include <QClipboard>
 #include "x64_disassembler.h"
 #include "mw2_forcehost_profile.h"
+#include "mw3_steam_x64_profile.h"
 #include "iw4x_x64_reference.h"
 #include "iw4x_nat_migration_profile.h"
 #include <QSignalBlocker>
@@ -337,14 +338,22 @@ bool isTargetPort(quint16 port, GameKind game) {
            (port >= 30000 && port <= 30150);
 }
 
-bool isGameTrafficPort(quint16 port, GameKind game,
-                       const QSet<quint16>& processOwnedPorts) {
-    return isTargetPort(port, game) || processOwnedPorts.contains(port);
+// A process-owned UDP port is evidence about the LOCAL socket only.
+// Never compare it against an unclassified remote port: that creates false
+// positives when a peer happens to use the same numeric port.
+bool isGamePacketRelevant(GameKind game, quint16 sourcePort, quint16 destinationPort,
+                          bool sourceAddressIsLocal, bool destinationAddressIsLocal,
+                          const QSet<quint16>& processOwnedPorts) {
+    return isTargetPort(sourcePort, game) ||
+           isTargetPort(destinationPort, game) ||
+           (sourceAddressIsLocal && processOwnedPorts.contains(sourcePort)) ||
+           (destinationAddressIsLocal && processOwnedPorts.contains(destinationPort));
 }
 
-bool isPrimaryGameTrafficPort(quint16 port, GameKind game,
-                              const QSet<quint16>& processOwnedPorts) {
-    return isPrimaryGamePort(port, game) || processOwnedPorts.contains(port);
+// Used only as a fallback when Windows cannot match either packet IP to a local
+// adapter. In that case PID-owned ports cannot safely identify packet direction.
+bool isPrimaryGameTrafficPort(quint16 port, GameKind game) {
+    return isPrimaryGamePort(port, game);
 }
 
 constexpr quint64 kMw3PeerDisplayPacketThreshold = 3;
@@ -1285,11 +1294,18 @@ bool runProcessDiagnosticSelfTests(QString* failure) {
         return fail(QStringLiteral("limiar/guardas de endpoints candidatos MW3 incorretos"));
 
     const QSet<quint16> dynamicMw3Ports{49876};
-    if (!isGameTrafficPort(49876, GameKind::MW3, dynamicMw3Ports) ||
-        !isPrimaryGameTrafficPort(49876, GameKind::MW3, dynamicMw3Ports) ||
-        isGameTrafficPort(49876, GameKind::MW3, QSet<quint16>{}) ||
-        isGameTrafficPort(49876, GameKind::MW2, QSet<quint16>{}))
-        return fail(QStringLiteral("portas UDP dinamicas vinculadas ao PID nao foram classificadas isoladamente"));
+    if (!isGamePacketRelevant(GameKind::MW3, 49876, 12345, true, false,
+                              dynamicMw3Ports) ||
+        isGamePacketRelevant(GameKind::MW3, 12345, 49876, false, false,
+                             dynamicMw3Ports) ||
+        isGamePacketRelevant(GameKind::MW3, 49876, 12345, false, false,
+                             dynamicMw3Ports) ||
+        !isGamePacketRelevant(GameKind::MW3, 3074, 12345, false, false,
+                              dynamicMw3Ports) ||
+        isGamePacketRelevant(GameKind::MW2, 49876, 12345, true, false,
+                             dynamicMw3Ports) ||
+        isPrimaryGameTrafficPort(49876, GameKind::MW3))
+        return fail(QStringLiteral("portas UDP dinamicas MW3 devem identificar apenas a ponta local; colisao com porta remota deve ser rejeitada"));
     if (processDiagnosticRole(QStringLiteral("SteamWebHelper.exe")) !=
         QStringLiteral("Componente web do Steam"))
         return fail(QStringLiteral("steamwebhelper.exe deve ser identificado independentemente de maiusculas"));
@@ -6492,8 +6508,21 @@ private:
         report << QStringLiteral("MW3 STEAM - DIAGNOSTICO DE REDE / DETECCAO DE PEERS");
         report << QStringLiteral("Data: %1").arg(QDateTime::currentDateTime().toString(Qt::ISODate));
         report << QStringLiteral("PID: %1").arg(pid);
-        report << QStringLiteral("Executavel: %1").arg(processImagePath(pid));
-        report << QStringLiteral("SHA-256: %1").arg(processSha256(pid));
+        const QString executablePath = processImagePath(pid);
+        const QString observedHash = processSha256(pid);
+        const QString expectedHash = QString::fromLatin1(mw3steamprofile::kTargetExeSha256);
+        report << QStringLiteral("Executavel: %1").arg(executablePath);
+        report << QStringLiteral("SHA-256: %1").arg(
+            observedHash.isEmpty() ? QStringLiteral("(indisponivel)") : observedHash);
+        report << QStringLiteral("Hash da build MW3 analisada: %1").arg(expectedHash);
+        report << QStringLiteral("Identidade do binario: %1").arg(
+            observedHash.compare(expectedHash, Qt::CaseInsensitive) == 0
+                ? QStringLiteral("CORRESPONDE ao iw5mp.exe fornecido para engenharia reversa")
+                : QStringLiteral("DIFERENTE ou NAO VERIFICAVEL; nao reutilizar perfil de enderecos"));
+        const QFileInfo executableInfo(executablePath);
+        report << QStringLiteral("Tamanho do arquivo: %1 bytes").arg(
+            executableInfo.exists() ? QString::number(executableInfo.size())
+                                    : QStringLiteral("(indisponivel)"));
         const auto bitness = processIs64Bit(pid);
         report << QStringLiteral("Arquitetura: %1").arg(
             !bitness ? QStringLiteral("indisponivel")
@@ -7103,16 +7132,14 @@ private:
         }
         const bool isPartystatePacket = game_ == GameKind::MW2 &&
             hasMw2PartystateMarker(udpPayload, payLen);
-        const bool targetGamePort =
-            isGameTrafficPort(srcPort, game_, processOwnedUdpPorts) ||
-            isGameTrafficPort(dstPort, game_, processOwnedUdpPorts);
+        const bool srcLocal = localIPv4_.contains(srcIp);
+        const bool dstLocal = localIPv4_.contains(dstIp);
+        const bool targetGamePort = isGamePacketRelevant(
+            game_, srcPort, dstPort, srcLocal, dstLocal, processOwnedUdpPorts);
         // MW2 partystate is self-identifying. Do not drop it merely because
         // Steam/P2P selected a peer port outside the observed game-port range.
         if (!roomDiagnosticMode_ && !targetGamePort && !isPartystatePacket)
             return;
-
-        const bool srcLocal = localIPv4_.contains(srcIp);
-        const bool dstLocal = localIPv4_.contains(dstIp);
         bool outgoing = false;
         bool endpointDirectionKnown = true;
         if (srcLocal && dstLocal)
@@ -7124,9 +7151,9 @@ private:
             // Fallback para interfaces em que o IP local nao foi enumerado.
             // Portas peer podem estar fora da faixa habitual ou iguais entre si.
             const bool srcPrimary =
-                isPrimaryGameTrafficPort(srcPort, game_, processOwnedUdpPorts);
+                isPrimaryGameTrafficPort(srcPort, game_);
             const bool dstPrimary =
-                isPrimaryGameTrafficPort(dstPort, game_, processOwnedUdpPorts);
+                isPrimaryGameTrafficPort(dstPort, game_);
             if (srcPrimary == dstPrimary) {
                 if (!isPartystatePacket)
                     return;
