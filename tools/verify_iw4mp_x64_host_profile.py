@@ -165,7 +165,7 @@ def main():
         IMAGE_BASE + NEWLOBBY_STRING_RVA,
         IMAGE_BASE + NEWLOBBY_HANDLER_RVA
     ), f"Entrada newlobbyinfo no dispatch table divergente: {dispatch_pair}")
-    require(rva_bytes(NEWLOBBY_STRING_RVA, len(b"newlobbyinfo\\0")) == b"newlobbyinfo\\0",
+    require(rva_bytes(NEWLOBBY_STRING_RVA, len(b"newlobbyinfo\0")) == b"newlobbyinfo\0",
             "String newlobbyinfo não confere")
     newlobby_owner = owner(NEWLOBBY_HANDLER_RVA, 4)
     newlobby_cont_owner = owner(NEWLOBBY_LOOPBACK_RVA, len(NEWLOBBY_LOOPBACK))
