@@ -5672,12 +5672,16 @@ public:
 
         auto* hostBox = new QGroupBox(QStringLiteral("CONTROLE DE HOST"));
         auto* hostLayout = new QHBoxLayout(hostBox);
-        forceHostButton_ = new QPushButton(QStringLiteral("Force Host — aguardando validação"));
+        forceHostButton_ = new QPushButton(QStringLiteral("Ativar Force Host experimental MW2"));
         forceHostButton_->setCheckable(true);
         forceHostButton_->setEnabled(false);
         forceHostButton_->setMinimumHeight(38);
+        forceHostButton_->setToolTip(QStringLiteral(
+            "Aplica um patch reversível de um byte no teste de elegibilidade local do MW2. "
+            "Não força sozinho o resultado da eleição de host."));
         forceHostStatus_ = new QLabel(QStringLiteral(
-            "A engenharia reversa IW4x x64 está em andamento. O controle será habilitado quando o perfil Steam x64 e o resultado da eleição forem validados."));
+            "Modo experimental: permite que o teste de elegibilidade aceite o candidato com IP 127.0.0.1. "
+            "Isso não garante que o jogo escolha este computador como host."));
         forceHostStatus_->setWordWrap(true);
         hostLayout->addWidget(forceHostButton_);
         hostLayout->addWidget(forceHostStatus_, 1);
@@ -5877,7 +5881,7 @@ private:
             // O bridge permanece bloqueado até que o perfil Steam x64 seja validado
         // dinamicamente; detectar o processo não é autorização para escrever memória.
         forceHostButton_->setEnabled(
-            mw2fh::kSteamX64ForceHostRuntimeValidated &&
+            mw2fh::kSteamX64HostCandidatePatchValidated &&
             isRetailMw2Process && pid != 0);
 
         const auto steamProcessIs64 = isRetailMw2Process && pid != 0
@@ -9922,6 +9926,14 @@ private:
                 return QStringLiteral("Uma regiao de memoria necessaria nao passou na validacao de leitura/escrita.");
             case mw2fh::ErrorProfileNotValidated:
                 return QStringLiteral("Perfil Force Host x64 nao validado para este hash; hook e escritas permanecem bloqueados.");
+            case mw2fh::ErrorCandidatePattern:
+                return QStringLiteral("Assinatura do teste de elegibilidade de host ausente ou duplicada.");
+            case mw2fh::ErrorCandidateFunction:
+                return QStringLiteral("A assinatura nao pertence a funcao x64 esperada no .pdata.");
+            case mw2fh::ErrorPatchProtection:
+                return QStringLiteral("Falha ao proteger/restaurar a pagina de codigo ou confirmar o patch.");
+            case mw2fh::ErrorPatchConflict:
+                return QStringLiteral("O byte do jogo mudou inesperadamente; alteracao externa preservada.");
             case mw2fh::ErrorNone:
                 return QStringLiteral("Nenhum erro interno informado.");
             default:
@@ -9932,18 +9944,16 @@ private:
             if (forceHostButton_) {
                 QSignalBlocker blocker(forceHostButton_);
                 forceHostButton_->setChecked(false);
-                forceHostButton_->setText(QStringLiteral("Ativar Force Host x64"));
+                forceHostButton_->setText(QStringLiteral("Ativar Force Host experimental MW2"));
             }
             if (forceHostStatus_)
                 forceHostStatus_->setText(reason);
             QMessageBox::warning(this, QStringLiteral("Force Host x64"), reason);
         };
 
-        if (!mw2fh::kSteamX64ForceHostRuntimeValidated) {
+        if (!mw2fh::kSteamX64HostCandidatePatchValidated) {
             fail(QStringLiteral(
-                "Force Host Steam x64 bloqueado: PartyHost_Frame, ABI dos acessores DVAR e layout "
-                "PartyData/SessionData ainda nao foram validados para este executavel. A analise atual "
-                "rejeitou a cadeia g_lobbyData -> SessionData; nenhum hook ou escrita sera iniciada."));
+                "Patch experimental de elegibilidade MW2 indisponivel para este executavel."));
             return;
         }
         const DWORD pid = monitoredProcessId_;
@@ -9981,7 +9991,7 @@ private:
         }
 
         if (forceHostStatus_)
-            forceHostStatus_->setText(QStringLiteral("Validando assinaturas x64 e instalando hook..."));
+            forceHostStatus_->setText(QStringLiteral("Validando assinatura, funcao .pdata e preparando patch reversivel..."));
         QApplication::setOverrideCursor(Qt::WaitCursor);
 
         DWORD initStatus = 0;
@@ -9993,9 +10003,9 @@ private:
             (initStatus & mw2fh::StatusFailed) != 0) {
             QApplication::restoreOverrideCursor();
             fail(QStringLiteral(
-                "O bridge x64 recusou instalar o hook.\\n%1\\nStatus: 0x%2\\n\\n"
-                "A build ou as assinaturas internas nao passaram pela validacao; "
-                "o Force Host permaneceu desligado.")
+                "O bridge x64 recusou aplicar o patch de elegibilidade.\\n%1\\nStatus: 0x%2\\n\\n"
+                "A assinatura, a funcao ou os bytes atuais nao passaram pela validacao; "
+                "nenhuma alteracao foi mantida.")
                 .arg(remoteError.isEmpty()
                     ? bridgeStatusError(initStatus)
                     : remoteError)
@@ -10015,7 +10025,7 @@ private:
 
         forceHostProcessId_ = pid;
         if (forceHostButton_)
-            forceHostButton_->setText(QStringLiteral("Desativar Force Host x64"));
+            forceHostButton_->setText(QStringLiteral("Desativar Force Host experimental MW2"));
 
         DWORD runtimeStatus = initStatus;
         for (int attempt = 0; attempt < 20; ++attempt) {
@@ -10031,24 +10041,15 @@ private:
         QApplication::restoreOverrideCursor();
 
         if ((runtimeStatus & mw2fh::StatusSettingsApplied) != 0) {
-            if ((runtimeStatus & mw2fh::StatusHostStateKnown) != 0 &&
-                (runtimeStatus & mw2fh::StatusWeAreHost) != 0) {
-                forceHostStatus_->setText(QStringLiteral(
-                    "Force Host aplicado | o jogo reporta este PC como host."));
-            } else if ((runtimeStatus & mw2fh::StatusHostStateKnown) != 0) {
-                forceHostStatus_->setText(QStringLiteral(
-                    "Force Host aplicado | o jogo ainda nao reporta este PC como host."));
-            } else {
-                forceHostStatus_->setText(QStringLiteral(
-                    "Force Host aplicado | confirmacao interna de host indisponivel."));
-            }
+            forceHostStatus_->setText(QStringLiteral(
+                "Patch aplicado: o teste de elegibilidade agora permite o candidato com IP 127.0.0.1. "
+                "A eleicao continua sob controle do jogo; confirme o host real dentro do lobby."));
         } else if ((runtimeStatus & mw2fh::StatusFailed) != 0) {
             forceHostStatus_->setText(QStringLiteral(
-                "Hook instalado, mas os parametros ainda nao foram aplicados: %1")
-                .arg(bridgeStatusError(runtimeStatus)));
+                "O patch nao foi mantido: %1").arg(bridgeStatusError(runtimeStatus)));
         } else {
             forceHostStatus_->setText(QStringLiteral(
-                "Hook ativo e Force Host armado | aguardando PartyHost_Frame em uma sala."));
+                "Assinatura validada. O patch ainda nao foi confirmado como ativo."));
         }
     }
 
@@ -10215,7 +10216,7 @@ private:
             forceHostProcessId_ = 0;
             if (forceHostStatus_)
                 forceHostStatus_->setText(QStringLiteral(
-                    "Desativacao enviada | os valores originais serao restaurados no proximo PartyHost_Frame."));
+                    "Desativacao enviada | o byte original do teste de elegibilidade foi restaurado."));
         } else if (pid != 0) {
             if (forceHostStatus_)
                 forceHostStatus_->setText(QStringLiteral(
@@ -10229,8 +10230,16 @@ private:
 bool runForceHostProfileSelfTests(QString* failure) {
     if (mw2fh::kSteamX64ForceHostRuntimeValidated) {
         return failure ? (*failure = QStringLiteral(
-            "Force Host x64 runtime gate opened without validated ABI/layout evidence"), false) : false;
+            "O hook antigo de Force Host nao pode ser habilitado sem ABI/layout validados"), false) : false;
     }
+    if (!mw2fh::kSteamX64HostCandidatePatchValidated ||
+        std::strlen(mw2fh::kPartyHostLoopbackTestPattern) < 20 ||
+        mw2fh::kPartyHostLoopbackFunctionOffset != 0x13B ||
+        mw2fh::kPartyHostLoopbackBranchOffset != 3 ||
+        mw2fh::kPartyHostLoopbackBranchOriginal != 0x75 ||
+        mw2fh::kPartyHostLoopbackBranchPatched != 0xEB)
+        return failure ? (*failure = QStringLiteral(
+            "Perfil do patch experimental de elegibilidade local MW2 invalido"), false) : false;
     if (std::strlen(mw2fh::kTargetExeSha256) != 64)
         return failure ? (*failure = QStringLiteral("Force Host target SHA-256 profile malformed"), false) : false;
     if (sizeof(mw2fh::Dvar) != 0x60 ||
