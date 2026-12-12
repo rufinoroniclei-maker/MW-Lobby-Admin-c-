@@ -5746,9 +5746,9 @@ public:
         forceHostButton_->setMinimumHeight(38);
         forceHostButton_->setToolTip(QStringLiteral(
             "Aplica um patch reversível de um byte que contorna a rejeição do IP 127.0.0.1. "
-            "O teste passa a aceitar 127.0.0.0/8; isso não escolhe nem garante o host final."));
+            "O teste passa a aceitar o candidato que usa exatamente 127.0.0.1; os demais endereços já passavam por esse filtro."));
         forceHostStatus_ = new QLabel(QStringLiteral(
-            "Modo experimental e limitado: altera somente a rejeição de endereços 127.0.0.0/8 em um teste de candidato. "
+            "Modo experimental e limitado: remove somente a rejeição específica ao endereço 127.0.0.1 em um teste de candidato. "
             "Não altera a pontuação da eleição nem garante que este computador seja escolhido como host."));
         forceHostStatus_->setWordWrap(true);
         hostLayout->addWidget(forceHostButton_);
@@ -10152,7 +10152,7 @@ private:
 
         if ((runtimeStatus & mw2fh::StatusSettingsApplied) != 0) {
             forceHostStatus_->setText(QStringLiteral(
-                "Patch aplicado: o teste deixa de rejeitar 127.0.0.1 e passa a aceitar 127.0.0.0/8. "
+                "Patch aplicado: o teste deixa de rejeitar o endereço exato 127.0.0.1. "
                 "Isso nao muda a pontuacao/ordem dos candidatos nem confirma o host final."));
         } else if ((runtimeStatus & mw2fh::StatusFailed) != 0) {
             forceHostStatus_->setText(QStringLiteral(
