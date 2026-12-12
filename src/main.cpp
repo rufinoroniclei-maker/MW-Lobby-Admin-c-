@@ -5938,10 +5938,12 @@ private:
                 std::lock_guard<std::mutex> lock(gameUdpPortsMutex_);
                 activeGameUdpPorts_ = discoveredPorts;
                 udpPortsProcessId_ = pid;
-            } else if (udpPortsProcessId_ != pid) {
+            } else {
                 std::lock_guard<std::mutex> lock(gameUdpPortsMutex_);
-                activeGameUdpPorts_.clear();
-                udpPortsProcessId_ = pid;
+                if (udpPortsProcessId_ != pid) {
+                    activeGameUdpPorts_.clear();
+                    udpPortsProcessId_ = pid;
+                }
             }
         }
 
@@ -6521,7 +6523,7 @@ private:
                 : ownedPortTexts.join(QStringLiteral(", ")));
         report << QStringLiteral("Fallback de portas conhecidas: UDP 3074-3200 e 30000-30150.");
         report << QStringLiteral("Endpoints em diagnostico: %1").arg(stats_.size());
-        report << QStringLiteral("Peers exibidos na tabela: %1").arg(table_->rowCount());
+        report << QStringLiteral("Endpoints exibidos na tabela: %1").arg(table_->rowCount());
         report << QStringLiteral("Observacao: a linha 'Endpoint MW3 (identidade nao confirmada)' representa apenas trafego UDP recorrente em porta associada ao processo; pode ser peer, relay ou servico, nao e nickname nem prova de participante ou host.");
         report << QStringLiteral("");
 
@@ -7053,8 +7055,7 @@ private:
         QSet<quint16> processOwnedUdpPorts;
         {
             std::lock_guard<std::mutex> lock(gameUdpPortsMutex_);
-            if (udpPortsProcessId_ == monitoredProcessId_)
-                processOwnedUdpPorts = activeGameUdpPorts_;
+            processOwnedUdpPorts = activeGameUdpPorts_;
         }
         const int payLen = int(udpLength) - 8;
         if (payLen <= 0)
