@@ -5938,11 +5938,11 @@ private:
                 activeGameUdpPorts_ = discoveredPorts;
                 udpPortsProcessId_ = pid;
             } else {
+                // A failed owner-table query must not keep ports from an older
+                // socket set for the same PID; known game ranges remain fallback.
                 std::lock_guard<std::mutex> lock(gameUdpPortsMutex_);
-                if (udpPortsProcessId_ != pid) {
-                    activeGameUdpPorts_.clear();
-                    udpPortsProcessId_ = pid;
-                }
+                activeGameUdpPorts_.clear();
+                udpPortsProcessId_ = pid;
             }
         }
 
