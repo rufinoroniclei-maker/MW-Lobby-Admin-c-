@@ -271,11 +271,11 @@ DWORD composeStatus() {
     if (InterlockedCompareExchange(&g_initialized, 0, 0))
         status |= StatusInitialized;
     if (InterlockedCompareExchange(&g_patchResolved, 0, 0))
-        status |= StatusHookInstalled; // Compatibility bit: exact patch site verified.
+        status |= StatusProfileResolved; // Unique signature, function boundary and byte pre-image verified.
     if (InterlockedCompareExchange(&g_requestedEnabled, 0, 0))
         status |= StatusRequestedEnabled;
     if (InterlockedCompareExchange(&g_patchApplied, 0, 0))
-        status |= StatusSettingsApplied; // Compatibility bit: one-byte candidate patch is active.
+        status |= StatusPatchActive; // One-byte loopback exception bypass is active.
     const DWORD error = static_cast<DWORD>(
         InterlockedCompareExchange(&g_lastError, 0, 0));
     if (error != ErrorNone)
