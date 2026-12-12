@@ -1,0 +1,76 @@
+# MW2 Steam x64 — análise do teste de candidato local
+
+## Escopo e binário
+
+Análise estática do arquivo `iw4mp.exe` fornecido nesta conversa. A verificação não executa o jogo nem altera o arquivo.
+
+- SHA-256: `926f8a47959f2b24420898d07f599883e0866050d42d5289f94eef546a4a3492`
+- Tamanho: 6.254.136 bytes
+- PE: AMD64 / PE32+
+- Timestamp PE: `0x6AAAA25A`
+- ImageBase: `0x140000000`
+- SizeOfImage: `0x0952C000`
+
+## Evidências no código
+
+| Item | RVA | Evidência |
+|---|---:|---|
+| Entrada da rotina candidata | `0x112AC0` | Prólogo x64 presente; entrada coberta por .pdata |
+| Fim da faixa .pdata | `0x112C29` | Registro RUNTIME_FUNCTION único |
+| Teste IPv4 loopback | `0x112BFB` | Assinatura completa, uma ocorrência em .text |
+| Branch alterável | `0x112BFE` | Byte original `75 12` (JNZ curto) |
+| Destino do branch | `0x112C12` | `mov al, 1` |
+| Caller direto observado | `0x292FAE` | CALL rel32 direto para a rotina candidata |
+| PartyHost_Frame (assinatura) | `0x10FE70` | Assinatura única e entrada .pdata válida; faixa inicial `0x10FE70–0x10FEC1` |
+
+O prólogo de 20 bytes aparece em 22 posições do .text; por isso, ele **não** é tratado como assinatura globalmente única. A identificação exige a posição exata, o proprietário .pdata, a assinatura loopback única na mesma faixa e o CALL direto conhecido.
+
+A faixa inicial de PartyHost_Frame não deve ser confundida com o corpo inteiro: o código x64 usa fragmentos/funclets posteriores com registros .pdata separados. A assinatura identifica a entrada; não substitui a análise de todos os caminhos da função.
+
+## Semântica do branch
+
+A rotina compara os quatro bytes do endereço com `127.0.0.1`. Os desvios condicionais passam pelo teste quando o endereço é diferente; o caminho de rejeição só é alcançado quando os quatro bytes correspondem exatamente a `127.0.0.1`.
+
+O patch experimental troca somente o byte do branch em `0x112BFE` de `75` para `EB`. Isso elimina a rejeição especial ao endereço literal `127.0.0.1`. Os outros endereços já passavam por esse trecho e não ganham prioridade nova por causa da alteração.
+
+O bridge atual:
+- exige o SHA-256 exato antes de operar;
+- procura a assinatura loopback única em seção executável;
+- valida que a assinatura pertence à faixa .pdata esperada e que o prólogo começa na entrada;
+- confere a pré-imagem do branch antes de escrever;
+- altera um único byte e restaura a proteção da página;
+- ao desativar, exige encontrar o byte de patch e restaura `75`;
+- recusa sobrescrever um byte inesperado.
+
+## O que isso não prova
+
+Este é um teste de elegibilidade local correlacionado com a rotina `PartyHost_TestPotentialHost` de uma referência pública x64. A correspondência de bytes e fluxo é forte, mas o executável enviado não contém símbolos privados que confirmem o nome da função.
+
+O patch **não**:
+- escolhe a máquina vencedora da eleição inicial;
+- altera pesos de ping, NAT, conectividade, upload ou qualidade;
+- desativa a migração de host;
+- altera Steam matchmaking, descoberta de lobbies ou sinalização;
+- garante que o processo local se torne host em partida pública.
+
+O caller direto encontrado testa o retorno da rotina e só então prossegue por outro caminho; a pontuação/ordenação completa de candidatos ainda precisa ser reconstruída. PartyHost_Frame também não é, isoladamente, a prova da eleição inicial.
+
+## Próximos alvos de engenharia reversa
+
+1. Reconstruir o caller em `0x292E10–0x29307C` e dar nome semântico aos dois helpers chamados depois do retorno positivo.
+2. Localizar e mapear os consumidores de dados de candidato: endereço, NAT, conectividade, medições de ping/bandwidth e critérios de descarte.
+3. Separar os fluxos de host inicial, host migration e simples elegibilidade.
+4. Validar cada global/estrutura e função por xrefs, .pdata, ABI e comparação de estado em lobby privado.
+5. Somente depois avaliar um Force Host que afete a seleção real. Não copiar RVAs x86, nem RVAs de IW4x, para este executável Steam x64.
+
+## Verificação reproduzível
+
+O script [`tools/verify_iw4mp_x64_host_profile.py`](../tools/verify_iw4mp_x64_host_profile.py) verifica o hash, PE, assinaturas, proprietário .pdata, branch, destino e CALL direto. Uso:
+
+```powershell
+python tools\verify_iw4mp_x64_host_profile.py "C:\caminho\iw4mp.exe"
+```
+
+Resultado esperado para este binário: `PASSOU: verificação estrutural somente-leitura.`
+
+O script não injeta DLL, não escreve na memória do jogo e não prova o resultado de uma partida real.
