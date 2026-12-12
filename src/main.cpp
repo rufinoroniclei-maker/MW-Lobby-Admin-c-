@@ -10056,6 +10056,26 @@ private:
             return;
         }
 
+        const auto riskChoice = QMessageBox::warning(
+            this, QStringLiteral("Patch experimental / risco de anti-cheat"),
+            QStringLiteral(
+                "Este procedimento injeta uma DLL no processo iw4mp.exe e altera um byte de código em memória. "
+                "Ele NÃO desativa nem contorna VAC ou qualquer anti-cheat. Modificações/injeção em partidas públicas "
+                "podem violar regras do jogo e resultar em medidas da plataforma.\n\n"
+                "Use somente em ambiente privado/offline e por sua conta e risco. "
+                "O patch apenas altera um filtro de elegibilidade local; não garante que você será o host.\n\n"
+                "Deseja continuar?"),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (riskChoice != QMessageBox::Yes) {
+            if (forceHostButton_) {
+                QSignalBlocker blocker(forceHostButton_);
+                forceHostButton_->setChecked(false);
+            }
+            if (forceHostStatus_)
+                forceHostStatus_->setText(QStringLiteral("Operacao cancelada; nenhum patch foi aplicado."));
+            return;
+        }
+
         if (forceHostStatus_)
             forceHostStatus_->setText(QStringLiteral("Validando assinatura, funcao .pdata e preparando patch reversivel..."));
         QApplication::setOverrideCursor(Qt::WaitCursor);
