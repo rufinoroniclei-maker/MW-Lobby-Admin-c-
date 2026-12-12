@@ -411,3 +411,24 @@ Os parâmetros foram transcritos como **referência semântica somente** em `src
 ## Auditoria de ferramentas públicas MW2 x64
 
 A auditoria de 2026-12-08 compara ferramentas Force Host legadas, projetos x64 recentes e ferramentas de detecção/bloqueio de host. Conclusão: nenhum aplicativo público encontrado comprova Force Host no Multiplayer Steam x64 atual. Consulte [docs/public-tools-x64-compatibility-audit.md](docs/public-tools-x64-compatibility-audit.md). O Force Host automático permanece bloqueado até existir evidência específica para o hash do executável alvo.
+
+
+## MW3 Steam x64 — identidade e engenharia reversa
+
+O arquivo `iw5mp.exe` fornecido para esta análise foi perfilado por SHA-256:
+
+```
+e4e9531d807bc4b302db61460858ebf11af16a365f235f23688e2a885784b286
+```
+
+O diagnóstico MW3 compara o hash do processo em execução com essa identidade. A documentação técnica está em [docs/iw5mp-steam-x64-binary-analysis.md](docs/iw5mp-steam-x64-binary-analysis.md).
+
+Para validar uma cópia local do executável sem iniciá-lo ou alterá-lo:
+
+```powershell
+py tools\verify_iw5mp_x64_profile.py "C:\caminho\para\iw5mp.exe"
+```
+
+O verificador usa apenas a biblioteca padrão do Python e confere SHA-256, arquitetura, cabeçalho PE, seções e âncoras estáticas do grupo `partymigrate_*`. Ele não analisa memória de processo e não habilita patches.
+
+A análise encontrou evidências estáticas de ranking e avaliação de candidatos durante host migration (ping, upload, CPU e preferência de manter o host). Isso **não comprova** que o mesmo caminho escolha o host inicial do matchmaking público. O Force Host MW3 permanece não validado; o roster/nickname MW3 também ainda não possui parser confirmado.
