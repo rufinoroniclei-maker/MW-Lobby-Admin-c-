@@ -23,6 +23,24 @@ PATCH_NEW = 0xEB
 PARTY_FRAME_RVA = 0x10FE70
 PARTY_FRAME_END = 0x10FEC1
 CALL_RVA = 0x292FAE
+CALLER_START = 0x292E10
+CALLER_END = 0x29307C
+COPY_CANDIDATE_RVA = 0x111DE0
+COPY_CANDIDATE_CALLS = (0x292FE3, 0x293009)
+NEWLOBBY_DISPATCH_PAIR_RVA = 0x369230
+NEWLOBBY_STRING_RVA = 0x3692B8
+NEWLOBBY_HANDLER_RVA = 0x104680
+NEWLOBBY_HANDLER_CONT_RVA = 0x10479F
+NEWLOBBY_HANDLER_CONT_END = 0x104AA4
+NEWLOBBY_LOOPBACK_RVA = 0x104966
+NEWLOBBY_BRANCH_RVA = 0x10499C
+NEWLOBBY_BRANCH_BYTES = bytes.fromhex("0F 84 F2 00 00 00")
+NEWLOBBY_LOOPBACK = bytes.fromhex(
+    "80 F9 7F 75 37 66 0F 6F C1 66 0F 73 D8 05 66 0F 7E C0 "
+    "84 C0 75 26 66 0F 6F C1 66 0F 73 D8 06 66 0F 7E C0 "
+    "84 C0 75 15 66 0F 6F C1 66 0F 73 D8 07 66 0F 7E C0 "
+    "3C 01 0F 84 F2 00 00 00"
+)
 PROLOGUE = bytes.fromhex(
     "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 40"
 )
@@ -124,6 +142,54 @@ def main():
                 return data[ro + rva - va:ro + rva - va + size]
         raise ValueError(f"RVA 0x{rva:X} fora dos dados brutos")
 
+    # Confirm the candidate test's unique call site and the caller body that
+    # copies an accepted candidate into both local PartyData-like globals.
+    caller_owner = owner(CALL_RVA, 5)
+    require(caller_owner[:2] == (CALLER_START, CALLER_END),
+            "Caller da rotina candidata não corresponde à faixa .pdata conhecida")
+    copy_calls = []
+    for i in range(len(text) - 5):
+        if text[i] == 0xE8:
+            rel = struct.unpack_from("<i", text, i + 1)[0]
+            site = text_rva + i
+            if site + 5 + rel == COPY_CANDIDATE_RVA:
+                copy_calls.append(site)
+    require(tuple(copy_calls) == COPY_CANDIDATE_CALLS,
+            f"Chamadas para a rotina de cópia de candidato inesperadas: {copy_calls}")
+
+    # The separate newlobbyinfo OOB handler contains another exact
+    # 127.0.0.1 rejection. Validate its dispatch pair, chained .pdata fragment,
+    # and branch; report it but intentionally do not patch it.
+    dispatch_pair = struct.unpack("<QQ", rva_bytes(NEWLOBBY_DISPATCH_PAIR_RVA, 16))
+    require(dispatch_pair == (
+        IMAGE_BASE + NEWLOBBY_STRING_RVA,
+        IMAGE_BASE + NEWLOBBY_HANDLER_RVA
+    ), f"Entrada newlobbyinfo no dispatch table divergente: {dispatch_pair}")
+    require(rva_bytes(NEWLOBBY_STRING_RVA, len(b"newlobbyinfo\\0")) == b"newlobbyinfo\\0",
+            "String newlobbyinfo não confere")
+    newlobby_owner = owner(NEWLOBBY_HANDLER_RVA, 4)
+    newlobby_cont_owner = owner(NEWLOBBY_LOOPBACK_RVA, len(NEWLOBBY_LOOPBACK))
+    require(newlobby_owner[:2] == (NEWLOBBY_HANDLER_RVA, NEWLOBBY_HANDLER_CONT_RVA),
+            "Entrada principal do handler newlobbyinfo mudou")
+    require(newlobby_cont_owner[:2] == (
+        NEWLOBBY_HANDLER_CONT_RVA, NEWLOBBY_HANDLER_CONT_END
+    ), "Fragmento .pdata do handler newlobbyinfo mudou")
+    unwind = rva_bytes(newlobby_cont_owner[2], 4)
+    require(unwind[0] >> 3 == 4, "Fragmento newlobbyinfo não usa UNW_FLAG_CHAININFO")
+    chain_offset = newlobby_cont_owner[2] + 4 + (((unwind[2] + 1) & ~1) * 2)
+    chained = struct.unpack("<III", rva_bytes(chain_offset, 12))
+    require(chained == newlobby_owner,
+            f"UNWIND_INFO não encadeia ao handler newlobbyinfo principal: {chained}")
+    newlobby_hits = [text_rva + x for x in all_hits(text, NEWLOBBY_LOOPBACK)]
+    require(newlobby_hits == [NEWLOBBY_LOOPBACK_RVA],
+            f"Filtro loopback newlobbyinfo ausente/duplicado: {newlobby_hits}")
+    newlobby_branch = rva_bytes(NEWLOBBY_BRANCH_RVA, 6)
+    require(newlobby_branch == NEWLOBBY_BRANCH_BYTES,
+            f"Branch do filtro newlobbyinfo inesperado: {newlobby_branch.hex()}")
+    newlobby_target = NEWLOBBY_BRANCH_RVA + 6 + struct.unpack_from("<i", newlobby_branch, 2)[0]
+    require(newlobby_target == 0x104A94,
+            f"Destino de rejeição do newlobbyinfo inesperado: 0x{newlobby_target:X}")
+
     preimage = rva_bytes(PATCH_RVA, 2)
     require(preimage == bytes((PATCH_OLD, 0x12)), f"Pre-image branch inesperada: {preimage.hex()}")
     target = PATCH_RVA + 2 + preimage[1]
@@ -148,10 +214,14 @@ def main():
     print(f"Teste literal de loopback: RVA 0x{LOOPBACK_RVA:X} | ocorrência única")
     print(f"Branch reversível: RVA 0x{PATCH_RVA:X} | 0x{PATCH_OLD:02X} -> 0x{PATCH_NEW:02X}")
     print(f"Destino: RVA 0x{target:X} | MOV AL,1")
-    print(f"CALL direto: RVA 0x{call_refs[0]:X} | ocorrência única")
+    print(f"CALL direto para rotina candidata: RVA 0x{call_refs[0]:X} | ocorrência única")
+    print(f"Caller: RVA 0x{caller_owner[0]:X}-0x{caller_owner[1]:X} | cópias do candidato: {[hex(x) for x in copy_calls]}")
     print(f"PartyHost_Frame: RVA 0x{frame_owner[0]:X}-0x{frame_owner[1]:X} | assinatura única")
+    print(f"newlobbyinfo dispatch: handler RVA 0x{NEWLOBBY_HANDLER_RVA:X} | entrada e funclet .pdata encadeados")
+    print(f"Filtro adicional de 127.0.0.1: RVA 0x{NEWLOBBY_LOOPBACK_RVA:X} | branch 0x{NEWLOBBY_BRANCH_RVA:X} -> 0x{newlobby_target:X}")
+    print("O filtro newlobbyinfo é reportado, não modificado pelo bridge atual.")
     print("PASSOU: verificação estrutural somente-leitura.")
-    print("Limite: remove somente a rejeição específica a 127.0.0.1; não garante a eleição local como host.")
+    print("Limite: o patch ativo remove somente a rejeição específica no teste de candidato; não garante a eleição local como host.")
     print("Nenhum byte foi alterado.")
 
 
