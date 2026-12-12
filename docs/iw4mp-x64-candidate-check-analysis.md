@@ -17,15 +17,33 @@ Análise estática do arquivo `iw4mp.exe` fornecido nesta conversa. A verificaç
 |---|---:|---|
 | Entrada da rotina candidata | `0x112AC0` | Prólogo x64 presente; entrada coberta por .pdata |
 | Fim da faixa .pdata | `0x112C29` | Registro RUNTIME_FUNCTION único |
-| Teste IPv4 loopback | `0x112BFB` | Assinatura completa, uma ocorrência em .text |
-| Branch alterável | `0x112BFE` | Byte original `75 12` (JNZ curto) |
-| Destino do branch | `0x112C12` | `mov al, 1` |
-| Caller direto observado | `0x292FAE` | CALL rel32 direto para a rotina candidata |
+| Teste IPv4 loopback da rotina candidata | `0x112BFB` | Assinatura completa, uma ocorrência em .text |
+| Branch alterável pelo bridge | `0x112BFE` | Byte original `75 12` (JNZ curto) |
+| Destino do branch | `0x112C12` | `mov al,1` (retorno de candidato aceito) |
+| CALL direto para a rotina candidata | `0x292FAE` | Único CALL rel32; caller coberto por .pdata |
+| Caller | `0x292E10–0x29307C` | Em caso de sucesso chama duas vezes a rotina de cópia em `0x111DE0` |
+| Handler `newlobbyinfo` | `0x104680` | Par de dispatch table em `.rdata` associa a string ao handler |
+| Segundo filtro loopback | `0x104966` | Fragmento .pdata `0x10479F–0x104AA4`, encadeado ao handler `newlobbyinfo` |
+| Branch do segundo filtro | `0x10499C` | `0F 84 F2 00 00 00`; destino `0x104A94` (caminho de rejeição) |
 | PartyHost_Frame (assinatura) | `0x10FE70` | Assinatura única e entrada .pdata válida; faixa inicial `0x10FE70–0x10FEC1` |
 
 O prólogo de 20 bytes aparece em 22 posições do .text; por isso, ele **não** é tratado como assinatura globalmente única. A identificação exige a posição exata, o proprietário .pdata, a assinatura loopback única na mesma faixa e o CALL direto conhecido.
 
 A faixa inicial de PartyHost_Frame não deve ser confundida com o corpo inteiro: o código x64 usa fragmentos/funclets posteriores com registros .pdata separados. A assinatura identifica a entrada; não substitui a análise de todos os caminhos da função.
+
+## Caminho de chamada e cópia do candidato
+
+O CALL em `0x292FAE` está dentro da função `0x292E10–0x29307C`. Nesse fluxo, o jogo prepara dois objetos globais de party (referenciados no código em `0x140E58680` e `0x140E5AAB0`) e chama a rotina candidata. Se ela retorna sucesso, o caller chama duas vezes a rotina em `0x111DE0`, uma para cada objeto, copiando os dados selecionados. Se retorna falha, segue pelo caminho de limpeza/retorno falso.
+
+Isso comprova que o teste é usado como uma porta de elegibilidade/registro em um caminho de inicialização de party. **Não** comprova que essa função compare todos os candidatos, calcule pesos de NAT/ping ou escolha o vencedor da eleição pública. O caller observado passa o índice de membro e um índice de registro; a rotina escolhe um registro de `0x60` bytes na tabela apontada por `PartyData + 0x100`.
+
+## Segundo filtro: handler `newlobbyinfo`
+
+O dispatch table em `.rdata` contém o par (string `newlobbyinfo`, função `0x140104680`) em RVA `0x369230`. O handler possui uma continuação/fragmento de código com RVA `0x10479F–0x104AA4`; seu `UNWIND_INFO` usa `UNW_FLAG_CHAININFO` e aponta para a entrada principal `0x104680–0x10479F`.
+
+Dentro dessa continuação há outra verificação do endereço remoto. Ela compara os quatro octetos com `127.0.0.1`; no branch em RVA `0x10499C`, a instrução `JE` leva ao caminho de rejeição em `0x104A94`. A assinatura completa do teste começa em `0x104966` e ocorre uma única vez no `.text`.
+
+Esse filtro pertence ao tratamento de `newlobbyinfo`, não ao teste candidato em `0x112AC0`. Ele demonstra que o binário tem pelo menos dois caminhos distintos que rejeitam o endereço literal loopback. O bridge atual **não** altera o filtro de `newlobbyinfo`: não foi provado que ele seja necessário para a eleição inicial, e alterar o handler de mensagens sem um teste controlado de sessão poderia interromper o recebimento de informações de lobby. O verificador confirma sua presença, pré-imagem, destino e vínculo .pdata, mas apenas relata esse filtro.
 
 ## Semântica do branch
 
@@ -57,10 +75,10 @@ O caller direto encontrado testa o retorno da rotina e só então prossegue por 
 
 ## Próximos alvos de engenharia reversa
 
-1. Reconstruir o caller em `0x292E10–0x29307C` e dar nome semântico aos dois helpers chamados depois do retorno positivo.
-2. Localizar e mapear os consumidores de dados de candidato: endereço, NAT, conectividade, medições de ping/bandwidth e critérios de descarte.
-3. Separar os fluxos de host inicial, host migration e simples elegibilidade.
-4. Validar cada global/estrutura e função por xrefs, .pdata, ABI e comparação de estado em lobby privado.
+1. Reconstruir os leitores/escritores dos registros candidatos e os helpers posteriores à rotina em `0x111DE0`.
+2. Descobrir se o filtro independente de `newlobbyinfo` afeta apenas a atualização de endereço/estado ou se é alcançado no caminho de criação de host local.
+3. Localizar e mapear os consumidores dos dados de candidato: endereço, NAT, conectividade, medições de ping/bandwidth e critérios de descarte.
+4. Separar os fluxos de host inicial, host migration e simples elegibilidade; o caller observado ainda não revela a ordenação completa.
 5. Somente depois avaliar um Force Host que afete a seleção real. Não copiar RVAs x86, nem RVAs de IW4x, para este executável Steam x64.
 
 ## Verificação reproduzível
