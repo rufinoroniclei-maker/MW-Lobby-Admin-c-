@@ -39,15 +39,8 @@ FetchContent_Declare(capstone
 )
 FetchContent_MakeAvailable(capstone)
 
-# MinHook is pinned to the upstream v1.3.4 release for the separate x64 bridge.
-FetchContent_Declare(minhook
-    GIT_REPOSITORY https://github.com/TsudaKageyu/minhook.git
-    GIT_TAG c3fcafdc10146beb5919319d0683e44e3c30d537
-    GIT_SHALLOW FALSE
-)
-FetchContent_MakeAvailable(minhook)
-configure_file("${minhook_SOURCE_DIR}/LICENSE.txt"
-               "${CMAKE_BINARY_DIR}/MINHOOK-LICENSE.txt" COPYONLY)
+# The MW2 bridge performs one signature-checked, reversible byte patch.
+# It no longer installs detours, so MinHook is intentionally not a dependency.
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
 find_path(NPCAP_INCLUDE_DIR NAMES pcap.h REQUIRED)
@@ -93,7 +86,6 @@ add_library(mw2_forcehost_x64 SHARED
     src/mw2_forcehost_profile.h
 )
 target_include_directories(mw2_forcehost_x64 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(mw2_forcehost_x64 PRIVATE minhook)
 set_target_properties(mw2_forcehost_x64 PROPERTIES
     PREFIX ""
     OUTPUT_NAME "mw2_forcehost_x64"
