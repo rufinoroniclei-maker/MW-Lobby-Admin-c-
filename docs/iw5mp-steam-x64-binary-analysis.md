@@ -57,7 +57,7 @@ O binário contém nomes de variáveis e descrições de configuração que trat
 
 | Nome encontrado | VA do texto | Descrição associada no binário |
 |---|---:|---|
-| `pt_useHostPingForDesirability` | `0x1404635B8` | Usa o ping do host em vez da média de ping dos membros para classificar salas a ingressar. |
+| `pt_useHostPingForDesirability` | `0x1404635B8` | Usa o ping do host em vez da média de ping dos membros para classificar salas a ingressar; não é, por si, uma eleição de host. |
 | `pt_migrationBandwidthBonusThreshold` | `0x1404634D0` | Excesso percentual de upload necessário para receber bônus ao pontuar hosts. |
 | `pt_migrationBandwidthBonusPing` | `0x140463548` | Ping equivalente ao bônus de largura de banda ao pontuar hosts. |
 | `partymigrate_pingtest_filterThreshold` | `0x140464348` | Diferença de ping aceitável em relação ao melhor host durante a seleção (ms). |
@@ -74,8 +74,8 @@ Outros nomes registrados no mesmo grupo incluem `partymigrate_pingtest_active`, 
 
 A sequência de inicialização em torno de VA `0x1400E88E0` contém chamadas repetidas para funções de registro de DVAR. É possível observar o endereço do nome/descrição passado a cada chamada e, em diversos casos, o slot global que recebe o ponteiro retornado. Por exemplo:
 
-- o registro de `partymigrate_pingtest_active` ocorre na sequência próxima de `0x1400E8AEF`, com o ponteiro resultante guardado em `0x14160DD58`;
-- `partymigrate_pingtest_retry` é registrado na sequência próxima de `0x1400E8AF2`, com o retorno guardado em `0x14160DD60`;
+- o registro de `partymigrate_pingtest_active` ocorre na chamada próxima de `0x1400E8AF2`, com o ponteiro resultante guardado em `0x14160DD60`;
+- `partymigrate_pingtest_retry` é registrado na chamada próxima de `0x1400E8B23`, com o retorno guardado em `0x14160DD68`;
 - os registros de timeout, seleção, thresholds, logging e upload aparecem no mesmo bloco de inicialização, que se estende aproximadamente até `0x1400E8E0D`.
 
 Esses slots globais são específicos do hash acima. Não são endereços portáteis para outra atualização, outra edição do jogo ou um executável x86.
