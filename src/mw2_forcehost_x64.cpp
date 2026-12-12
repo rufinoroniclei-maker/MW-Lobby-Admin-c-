@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <cstdint>
 #include <cstring>
+#include <cstdlib>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -136,6 +137,8 @@ bool validateContainingFunction(std::uintptr_t imageBase,
     const auto patternRva = patternAddress - imageBase;
     const auto* entries = reinterpret_cast<const RUNTIME_FUNCTION*>(
         imageBase + directory.VirtualAddress);
+    if (!isReadableRange(entries, directory.Size))
+        return false;
     const std::size_t count = directory.Size / sizeof(RUNTIME_FUNCTION);
     unsigned int matches = 0;
     for (std::size_t i = 0; i < count; ++i) {
@@ -144,7 +147,7 @@ bool validateContainingFunction(std::uintptr_t imageBase,
             continue;
         if (patternRva - entry.BeginAddress != kPartyHostLoopbackFunctionOffset ||
             entry.EndAddress <= entry.BeginAddress ||
-            patternLength > entry.EndAddress - patternRva)
+            patternLength + 2 > entry.EndAddress - patternRva)
             return false;
         const auto* functionStart = reinterpret_cast<const unsigned char*>(
             imageBase + entry.BeginAddress);
@@ -199,7 +202,7 @@ bool resolveCandidatePatch() {
 
     const auto branch = patternAddress + kPartyHostLoopbackBranchOffset;
     const auto* bytes = reinterpret_cast<const unsigned char*>(patternAddress);
-    if (!isReadableRange(bytes, loopbackPattern.bytes.size()) ||
+    if (!isReadableRange(bytes, loopbackPattern.bytes.size() + 2) ||
         bytes[kPartyHostLoopbackBranchOffset] != kPartyHostLoopbackBranchOriginal ||
         bytes[kPartyHostLoopbackBranchOffset + 1] != 0x12 ||
         bytes[loopbackPattern.bytes.size()] != 0xB0 ||
