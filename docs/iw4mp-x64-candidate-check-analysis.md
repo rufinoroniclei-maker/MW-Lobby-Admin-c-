@@ -49,7 +49,7 @@ Esse filtro pertence ao tratamento de `newlobbyinfo`, não ao teste candidato em
 
 A rotina compara os quatro bytes do endereço com `127.0.0.1`. Os desvios condicionais passam pelo teste quando o endereço é diferente; o caminho de rejeição só é alcançado quando os quatro bytes correspondem exatamente a `127.0.0.1`.
 
-O patch experimental troca somente o byte do branch em `0x112BFE` de `75` para `EB`. Isso elimina a rejeição especial ao endereço literal `127.0.0.1`. Os outros endereços já passavam por esse trecho e não ganham prioridade nova por causa da alteração.
+O patch experimental troca somente o byte do branch em `0x112BFE` de `75` para `EB`. Como esse é o primeiro `JNZ` da cadeia, o desvio passa diretamente para o retorno de sucesso antes de comparar os outros três octetos. O filtro original rejeita somente o endereço literal `127.0.0.1`, mas o patch passa a aceitar **qualquer endereço da faixa IPv4 `127.0.0.0/8`** nesse ponto. Os outros endereços já passavam por esse trecho.
 
 O bridge atual:
 - exige o SHA-256 exato antes de operar;
@@ -65,6 +65,7 @@ O bridge atual:
 Este é um teste de elegibilidade local correlacionado com a rotina `PartyHost_TestPotentialHost` de uma referência pública x64. A correspondência de bytes e fluxo é forte, mas o executável enviado não contém símbolos privados que confirmem o nome da função.
 
 O patch **não**:
+- limita a exceção a `127.0.0.1`: por ignorar as comparações seguintes, passa qualquer `127.x.x.x` nesse filtro;
 - escolhe a máquina vencedora da eleição inicial;
 - altera pesos de ping, NAT, conectividade, upload ou qualidade;
 - desativa a migração de host;
