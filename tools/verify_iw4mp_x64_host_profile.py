@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Verificador estrutural somente-leitura do perfil x64 de iw4mp.exe.
+
+Não executa nem modifica o jogo. Confere hash, PE, assinaturas, .pdata,
+branch de loopback e referência CALL para o binário exato validado.
+"""
+import argparse
+import hashlib
+import struct
+import sys
+from pathlib import Path
+
+SHA256 = "926f8a47959f2b24420898d07f599883e0866050d42d5289f94eef546a4a3492"
+IMAGE_BASE = 0x140000000
+IMAGE_SIZE = 0x0952C000
+TIMESTAMP = 0x6AAAA25A
+CANDIDATE_RVA = 0x112AC0
+CANDIDATE_END = 0x112C29
+LOOPBACK_RVA = 0x112BFB
+PATCH_RVA = 0x112BFE
+PATCH_OLD = 0x75
+PATCH_NEW = 0xEB
+PARTY_FRAME_RVA = 0x10FE70
+PARTY_FRAME_END = 0x10FEC1
+CALL_RVA = 0x292FAE
+PROLOGUE = bytes.fromhex(
+    "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 40"
+)
+LOOPBACK = bytes.fromhex(
+    "80 3F 7F 75 12 80 7F 01 00 75 0C 80 7F 02 00 75 06 "
+    "80 7F 03 01 74 A9"
+)
+PARTY_FRAME = (0x44, 0x89, 0x44, 0x24, None, 0x89, 0x54, 0x24, None, 0x57)
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def all_hits(data, needle):
+    out, pos = [], 0
+    while True:
+        pos = data.find(needle, pos)
+        if pos < 0:
+            return out
+        out.append(pos)
+        pos += 1
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("iw4mp", type=Path, help="Caminho para o iw4mp.exe")
+    path = ap.parse_args().iw4mp
+    data = path.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    require(digest == SHA256, f"SHA-256 diferente do perfil: {digest}")
+
+    require(data[:2] == b"MZ", "MZ ausente")
+    peoff = struct.unpack_from("<I", data, 0x3C)[0]
+    require(data[peoff:peoff + 4] == b"PE\0\0", "PE ausente")
+    fh = peoff + 4
+    machine, nsec, stamp, _, _, opt_size, _ = struct.unpack_from("<HHIIIHH", data, fh)
+    opt = fh + 20
+    magic = struct.unpack_from("<H", data, opt)[0]
+    entry = struct.unpack_from("<I", data, opt + 16)[0]
+    imagebase = struct.unpack_from("<Q", data, opt + 24)[0]
+    image_size = struct.unpack_from("<I", data, opt + 56)[0]
+    require(machine == 0x8664 and magic == 0x20B, "Não é PE32+ AMD64")
+    require(stamp == TIMESTAMP, f"Timestamp inesperado: 0x{stamp:X}")
+    require(imagebase == IMAGE_BASE and image_size == IMAGE_SIZE, "ImageBase/SizeOfImage inesperado")
+
+    section_table = opt + opt_size
+    sections = {}
+    for i in range(nsec):
+        off = section_table + i * 40
+        name = data[off:off + 8].split(b"\0", 1)[0].decode("ascii", "replace")
+        vs, va, raw_size, raw_off = struct.unpack_from("<IIII", data, off + 8)
+        sections[name] = (vs, va, raw_size, raw_off)
+
+    require(".text" in sections and ".pdata" in sections, "Seções .text/.pdata ausentes")
+    _, text_rva, text_size, text_off = sections[".text"]
+    text = data[text_off:text_off + text_size]
+
+    prologue_hits = [text_rva + x for x in all_hits(text, PROLOGUE)]
+    require(CANDIDATE_RVA in prologue_hits, "Prólogo esperado não está na entrada da função .pdata")
+    loop_hits = [text_rva + x for x in all_hits(text, LOOPBACK)]
+    require(loop_hits == [LOOPBACK_RVA], f"Assinatura loopback ausente/duplicada: {loop_hits}")
+
+    def scan_wild(pattern):
+        hits = []
+        for i in range(len(text) - len(pattern) + 1):
+            if all(byte is None or text[i + j] == byte for j, byte in enumerate(pattern)):
+                hits.append(text_rva + i)
+        return hits
+
+    frame_hits = scan_wild(PARTY_FRAME)
+    require(frame_hits == [PARTY_FRAME_RVA], f"Assinatura PartyHost_Frame inesperada: {frame_hits}")
+
+    # IMAGE_DIRECTORY_ENTRY_EXCEPTION is data-directory index 3.
+    ex_rva, ex_size = struct.unpack_from("<II", data, opt + 112 + 3 * 8)
+    pdata_vs, pdata_rva, pdata_raw_size, pdata_raw_off = sections[".pdata"]
+    require(ex_rva == pdata_rva and ex_size % 12 == 0, ".pdata directory inconsistente")
+    funcs = [struct.unpack_from("<III", data, pdata_raw_off + i)
+             for i in range(0, ex_size, 12)]
+
+    def owner(rva, size):
+        matches = [f for f in funcs if f[0] <= rva < f[1]]
+        require(len(matches) == 1, f"RVA 0x{rva:X}: proprietário .pdata não é único")
+        item = matches[0]
+        require(size <= item[1] - rva, f"Assinatura em 0x{rva:X} ultrapassa .pdata")
+        return item
+
+    candidate_owner = owner(CANDIDATE_RVA, len(PROLOGUE))
+    loop_owner = owner(LOOPBACK_RVA, len(LOOPBACK) + 2)
+    frame_owner = owner(PARTY_FRAME_RVA, len(PARTY_FRAME))
+    require(candidate_owner[:2] == (CANDIDATE_RVA, CANDIDATE_END), "Faixa .pdata da rotina candidata mudou")
+    require(loop_owner == candidate_owner, "Loopback não pertence à rotina candidata")
+    require(frame_owner[:2] == (PARTY_FRAME_RVA, PARTY_FRAME_END), "Faixa .pdata de PartyHost_Frame mudou")
+
+    def rva_bytes(rva, size):
+        for name, (vs, va, rs, ro) in sections.items():
+            if va <= rva and rva + size <= va + rs:
+                return data[ro + rva - va:ro + rva - va + size]
+        raise ValueError(f"RVA 0x{rva:X} fora dos dados brutos")
+
+    preimage = rva_bytes(PATCH_RVA, 2)
+    require(preimage == bytes((PATCH_OLD, 0x12)), f"Pre-image branch inesperada: {preimage.hex()}")
+    target = PATCH_RVA + 2 + preimage[1]
+    require(target == LOOPBACK_RVA + len(LOOPBACK), "Destino do branch não coincide com fim do teste")
+    require(rva_bytes(target, 2) == b"\xB0\x01", "Destino não inicia em MOV AL,1")
+
+    call_refs = []
+    for i in range(len(text) - 5):
+        if text[i] == 0xE8:
+            rel = struct.unpack_from("<i", text, i + 1)[0]
+            site = text_rva + i
+            if site + 5 + rel == CANDIDATE_RVA:
+                call_refs.append(site)
+    require(call_refs == [CALL_RVA], f"CALL direto inesperado: {call_refs}")
+
+    print(f"Arquivo: {path}")
+    print(f"Tamanho: {len(data):,} bytes")
+    print(f"SHA-256: {digest}")
+    print(f"PE: AMD64/PE32+ | ImageBase=0x{imagebase:X} | SizeOfImage=0x{image_size:X} | Timestamp=0x{stamp:08X}")
+    print(f"Rotina candidata: RVA 0x{candidate_owner[0]:X}-0x{candidate_owner[1]:X} | .pdata")
+    print(f"Prólogo: presente no início correto; a sequência aparece {len(prologue_hits)} vezes no .text")
+    print(f"Teste literal de loopback: RVA 0x{LOOPBACK_RVA:X} | ocorrência única")
+    print(f"Branch reversível: RVA 0x{PATCH_RVA:X} | 0x{PATCH_OLD:02X} -> 0x{PATCH_NEW:02X}")
+    print(f"Destino: RVA 0x{target:X} | MOV AL,1")
+    print(f"CALL direto: RVA 0x{call_refs[0]:X} | ocorrência única")
+    print(f"PartyHost_Frame: RVA 0x{frame_owner[0]:X}-0x{frame_owner[1]:X} | assinatura única")
+    print("PASSOU: verificação estrutural somente-leitura.")
+    print("Limite: remove somente a rejeição específica a 127.0.0.1; não garante a eleição local como host.")
+    print("Nenhum byte foi alterado.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, struct.error) as exc:
+        print(f"FALHA: {exc}", file=sys.stderr)
+        raise SystemExit(1)
