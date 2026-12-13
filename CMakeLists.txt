@@ -54,6 +54,8 @@ qt_add_executable(MW-Lobby-Admin-Roni
     src/mw2_forcehost_profile.h
     src/iw4x_nat_migration_profile.h
     src/iw4x_x64_reference.h
+    src/iw4x_oob_protocol.cpp
+    src/iw4x_oob_protocol.h
 )
 
 target_compile_definitions(MW-Lobby-Admin-Roni PRIVATE
