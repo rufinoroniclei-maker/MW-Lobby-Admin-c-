@@ -1,0 +1,116 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include "mw3_ocr.h"
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QPainter>
+#include <memory>
+
+namespace mw3ocr {
+namespace {
+struct Library {
+    HMODULE module;
+    explicit Library(const QString& path)
+        : module(LoadLibraryExW(path.toStdWString().c_str(), nullptr,
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32 |
+            LOAD_LIBRARY_SEARCH_APPLICATION_DIR)) {}
+    Library(const Library&) = delete;
+    Library& operator=(const Library&) = delete;
+    ~Library() { if (module) FreeLibrary(module); }
+    template<class T> T symbol(const char* name) const {
+        return reinterpret_cast<T>(GetProcAddress(module, name));
+    }
+};
+
+QImage prepare(QImage input) {
+    // Scale small letters, keep aspect ratio and leave a clear margin for OCR.
+    const int factor = qMin(3, 4096 / qMax(input.width(), input.height()));
+    QImage gray = input.convertToFormat(QImage::Format_Grayscale8);
+    if (factor > 1) gray = gray.scaled(gray.size() * factor, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    quint64 sum = 0;
+    for (int y = 0; y < gray.height(); ++y) {
+        const auto* row = gray.constScanLine(y);
+        for (int x = 0; x < gray.width(); ++x) sum += row[x];
+    }
+    if (sum < quint64(gray.width()) * gray.height() * 128) gray.invertPixels();
+    QImage padded(gray.width()+32, gray.height()+32, QImage::Format_Grayscale8);
+    padded.fill(255);
+    QPainter writer(&padded);
+    writer.drawImage(16, 16, gray);
+    writer.end();
+    return padded;
+}
+}
+
+Result readColumn(QImage crop) {
+    if (crop.isNull() || crop.width() < 12 || crop.height() < 8 ||
+        crop.width() > 2048 || crop.height() > 4096 || crop.sizeInBytes() > 40*1024*1024)
+        return {{}, QStringLiteral("Use Win+Shift+S e recorte apenas os nomes do placar, sem ícones ou pontos. Depois repita a leitura.")};
+
+    const QDir dir(QCoreApplication::applicationDirPath() + QStringLiteral("/ocr"));
+    QFile model(dir.filePath(QStringLiteral("eng.traineddata")));
+    if (!model.open(QIODevice::ReadOnly) || model.size() != 4113088)
+        return {{}, QStringLiteral("Modelo de leitura ausente. Extraia a pasta ocr do ZIP ao lado do aplicativo.")};
+    const auto bytes = model.readAll();
+    if (QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex() !=
+        "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2")
+        return {{}, QStringLiteral("O arquivo de reconhecimento está danificado. Extraia novamente o ZIP.")};
+
+    const Library tess(dir.absoluteFilePath(QStringLiteral("tesseract50.dll")));
+    if (!tess.module)
+        return {{}, QStringLiteral("Não foi possível carregar o Tesseract. Confira as DLLs da pasta ocr e o Visual C++ x64.")};
+    // Tesseract 5 C ABI, include/tesseract/capi.h. Use the memory API so that
+    // a non-ASCII installation path never needs to pass through the C runtime.
+    struct Api;
+    using Init = int(*)(Api*, const char*, int, const char*, int, char**, int, char**, char**, size_t, int);
+    const auto create = tess.symbol<Api*(*)()>("TessBaseAPICreate");
+    const auto release = tess.symbol<void(*)(Api*)>("TessBaseAPIDelete");
+    const auto init = tess.symbol<Init>("TessBaseAPIInit5");
+    const auto layout = tess.symbol<void(*)(Api*, int)>("TessBaseAPISetPageSegMode");
+    const auto setImage = tess.symbol<void(*)(Api*,const unsigned char*,int,int,int,int)>("TessBaseAPISetImage");
+    const auto getText = tess.symbol<char*(*)(Api*)>("TessBaseAPIGetUTF8Text");
+    const auto freeText = tess.symbol<void(*)(const char*)>("TessDeleteText");
+    if (!create || !release || !init || !layout || !setImage || !getText || !freeText)
+        return {{}, QStringLiteral("A biblioteca OCR não corresponde à versão do pacote.")};
+    const std::unique_ptr<Api, void(*)(Api*)> engine(create(), release);
+    if (!engine || init(engine.get(), bytes.constData(), int(bytes.size()), "eng", 1,
+                        nullptr, 0, nullptr, nullptr, 0, 0) != 0)
+        return {{}, QStringLiteral("Falha ao iniciar o modelo local de leitura.")};
+    const auto frame = prepare(std::move(crop));
+    layout(engine.get(), 6);  // PSM_SINGLE_BLOCK
+    setImage(engine.get(), frame.constBits(), frame.width(), frame.height(), 1, int(frame.bytesPerLine()));
+    const std::unique_ptr<char, void(*)(const char*)> utf8(getText(engine.get()), freeText);
+    const auto text = utf8 ? QString::fromUtf8(utf8.get()).trimmed() : QString();
+    if (text.isEmpty() || text.size() > 8192)
+        return {{}, QStringLiteral("Não consegui isolar os nomes. Recorte só a coluna de apelidos e tente novamente.")};
+    return {text, {}};
+}
+
+bool selfTest(QString* failure) {
+    if (readColumn(QImage()).error.isEmpty()) {
+        *failure = QStringLiteral("OCR accepted empty input");
+        return false;
+    }
+    for (const bool dark : {false, true}) {
+        QImage sample(320, 122, QImage::Format_RGB32);
+        sample.fill(dark ? Qt::black : Qt::white);
+        QPainter p(&sample);
+        QFont font(QStringLiteral("Arial"));
+        font.setPixelSize(36);
+        p.setFont(font);
+        p.setPen(dark ? Qt::white : Qt::black);
+        p.drawText(16, 47, QStringLiteral("ALPHA"));
+        p.drawText(16, 99, QStringLiteral("BRAVO"));
+        p.end();
+        const auto result = readColumn(sample);
+        if (!result.error.isEmpty() || result.text != QStringLiteral("ALPHA\nBRAVO")) {
+            *failure = QStringLiteral("OCR synthetic column: ") + result.error + result.text;
+            return false;
+        }
+    }
+    return true;
+}
+} // namespace mw3ocr

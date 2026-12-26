@@ -13,7 +13,7 @@ A linha de desenvolvimento é `feature/standalone-mw2-tool`. A integração na `
 
 Extraia todo o ZIP em uma pasta com permissão de escrita e abra `MW-Lobby-Admin-Roni.exe`. Se o Windows informar que falta MSVCP140.dll ou VCRUNTIME140.dll, execute o instalador da Microsoft `vc_redist.x64.exe` incluído no ZIP e tente de novo. Mantenha as DLLs e a pasta `platforms` ao lado dele. A captura de rede depende do Npcap e da interface Realtek aceita pelo projeto. A leitura de nomes locais funciona sem captura.
 
-1. No MW3, abra **Diagnóstico**. Para partida pública, escolha **Colar nomes do placar**. Cole só a coluna de apelidos, um por linha. Você pode extrair o texto com a Ferramenta de Captura do Windows. Confira os nomes e substitua a lista quando mudar de sala.
+1. No MW3, use **Win+Shift+S** e recorte só a coluna de apelidos, sem pontuações, ícones ou título. No aplicativo, abra **Diagnóstico → MW3 | Ler imagem do placar**. Revise os caracteres, retire linhas extras e confirme. Use **Colar nomes do placar** se preferir texto. Repita quando mudar de sala. A leitura ocorre no PC e exige a pasta `ocr` do ZIP. O aplicativo lê a imagem da área de transferência apenas por comando, sem gravá-la em arquivo ou enviá-la a um serviço. A Ferramenta de Captura do Windows pode guardar sua própria cópia.
 2. Para servidor próprio, use **Acompanhar log de servidor próprio**. Selecione um arquivo local UTF-8 de até 4 MiB com eventos compatíveis. O programa verifica alterações de tamanho e data a cada 1,5 segundo. Se o log desaparecer ou um registro estiver incompleto, a lista é apagada e a leitura recomeça quando o arquivo reaparecer ou for atualizado.
 3. **Limpar lista e parar leitura** remove os nomes locais. A troca de processo ou jogo também limpa a lista. Ao exportar o CSV do MW3, veja a coluna Origem. Os nomes locais ficam sem IP, porta e host. As linhas UDP ficam sem nome.
 4. Com o jogo aberto, **Diagnóstico → Relatório do jogo atual** copia o texto e tenta salvar um TXT em `diagnostics` no diretório de trabalho. A janela informa o caminho ou o motivo da falha. Revise os dados pessoais, caminhos, nomes e endereços antes de compartilhar um relatório. Não publique relatórios brutos.
@@ -28,7 +28,13 @@ Exemplo sintético de log compatível com dois jogadores no fim da leitura
 0:04 J;ghi;2;Lua
 ```
 
-A lista esperada é Lua e Sol. A leitura depende de um histórico de entradas e saídas. Não há garantia de que o cliente Steam gere esse log. A lista colada representa apenas o instante da cópia.
+A lista esperada é Lua e Sol. A leitura depende de um histórico de entradas e saídas. Não há garantia de que o cliente Steam gere esse log. A lista obtida do placar é uma fotografia do instante da cópia. O filtro visual preserva a lista completa na exportação.
+
+## Referências e limites da leitura
+
+- A análise do [IW4MAdmin](https://github.com/RaidMax/IW4M-Admin/blob/2500682eba50f18b12d32800de581680da2c2369/Application/EventParsers/BaseEventParser.cs) e do [BigBrotherBot](https://github.com/BigBrotherBot/big-brother-bot/blob/b7b7eb6b4a19acbc4fe60e15f2f13d68b32e3455/b3/parsers/cod.py) orientou a compatibilidade dos logs de servidor. O leitor aceita horários em segundos ou minutos e segundos, J para entrada, JT para equipe e Q para saída. Uma linha como `121 JT;abc;2;allies;Lua` contém o nome e o slot. Não identifica um host. Um erro de formato na rodada anterior deixa de bloquear a seguinte após o marcador de mapa.
+- O [Scoreboard Reader](https://github.com/Apl0x/VALORANT_scoreboard_reader/blob/fc24541a8fef6bfcd251282d3d7fca3791bd17be/scoreboard_reader.py) é uma referência de leitura por recorte em outro jogo. A implementação aqui recebe uma coluna selecionada pelo usuário e dispensa coordenadas fixas. Não houve portabilidade de código de jogo. O mecanismo é [Tesseract 5.2](https://github.com/charlesw/tesseract/tree/b5329d5be92fa670031d94c3875f879651a01f55/src/Tesseract/x64) com [Leptonica](https://github.com/DanBloomberg/leptonica/tree/1.82.0) e o modelo [eng do tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast/tree/87416418657359cb625c412a48b6e1d6d41c29bd). Licenças na pasta `ocr`. Símbolos, acentos, letras parecidas e nomes estilizados podem exigir correção. Os testes automatizados usam texto sintético.
+- A indicação de host continua desconhecida no MW3. A [API da Steam](https://partner.steamgames.com/doc/api/ISteamMatchmaking) trata o dono do lobby e o servidor separadamente. Não há ligação dos nomes lidos com endereços da tabela. A porta pública e o volume de pacotes não provam Force Host.
 
 ## Validação de campo pendente
 

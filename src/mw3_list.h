@@ -46,7 +46,8 @@ struct Snapshot {
     }
 };
 
-inline QStringList readServerLog(const QString& path, QString* error) {
+inline QStringList readServerLog(const QString& path, QString* error, bool* ioFailure) {
+    *ioFailure = true;
     QFile log(path);
     if (!QFileInfo(path).isFile() || !log.open(QIODevice::ReadOnly)) {
         *error = QStringLiteral("Não foi possível ler o arquivo selecionado. ") + log.errorString();
@@ -57,6 +58,7 @@ inline QStringList readServerLog(const QString& path, QString* error) {
         *error = log.errorString();
         return {};
     }
+    *ioFailure = false;
     return mw3log::parse(data, error);
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mw_diagnostics.h"
 #include <QByteArray>
 #include <QMap>
 #include <QRegularExpression>
@@ -11,7 +12,7 @@ inline constexpr qsizetype kMaxLogBytes = 4 * 1024 * 1024;
 
 // Local UTF-8 snapshot of a server log, in chronological file order.
 // Example: "0:05 J;abc;2;Ana\n0:07 Q;abc;2;Ana\nJ;def;2;Bia" -> {"Bia"}.
-// Only J/Q events can establish membership. No inference about host or network.
+// J and JT report presence. Q reports departure. No inference about host.
 // An empty list with an empty error is valid, e.g. after ShutdownGame.
 inline QStringList parse(const QByteArray& utf8, QString* error) {
     if (error)
@@ -32,13 +33,14 @@ inline QStringList parse(const QByteArray& utf8, QString* error) {
     };
     QMap<int, Occupant> roster;
     const QRegularExpression timePrefix(QStringLiteral(
-        R"(^[0-9]{1,9}:[0-5][0-9](?::[0-5][0-9])?(?:\.[0-9]{1,6})?[ \t]+)"));
+        R"(^[0-9]{1,19}(?::[0-5][0-9](?::[0-5][0-9])?)?(?:\.[0-9]{1,6})?[ \t]+)"));
     const QRegularExpression boundary(QStringLiteral(
         R"(^(?:InitGame|ExitLevel|ShutdownGame)(?:$|[:; \t]))"));
     const QRegularExpression event(QStringLiteral(
-        R"(^([JQ]);([A-Za-z0-9_.:-]{1,64});([0-9]{1,2});([^;\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{1,128})$)"));
+        R"(^(J|JT|Q);([A-Za-z0-9_.:-]{1,64});([0-9]{1,2});(?:([A-Za-z0-9_]{1,64});)?([^;\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{0,128})$)"));
     const QRegularExpression color(QStringLiteral(R"(\^[0-9])"));
     bool recognized = false;
+    int invalidLine = 0;
     int lineNumber = 0;
     for (qsizetype pos = 0; pos < utf8.size();) {
         const qsizetype newline = utf8.indexOf('\n', pos);
@@ -50,29 +52,45 @@ inline QStringList parse(const QByteArray& utf8, QString* error) {
         line.remove(timePrefix);
         if (boundary.match(line).hasMatch()) {
             roster.clear();
+            invalidLine = 0;
             continue;
         }
-        if (!line.startsWith(QStringLiteral("J;")) && !line.startsWith(QStringLiteral("Q;")))
+        if (invalidLine || (!line.startsWith(QStringLiteral("J;")) &&
+                            !line.startsWith(QStringLiteral("JT;")) &&
+                            !line.startsWith(QStringLiteral("Q;"))))
             continue;
 
-        // Fail the whole snapshot on a malformed join/quit, avoiding stale names.
+        // A malformed event invalidates its round, not subsequent rounds.
         const auto fields = event.match(line);
+        const bool team = fields.captured(1) == QStringLiteral("JT");
+        const bool hasTeam = !fields.captured(4).isEmpty();
+        const bool quit = fields.captured(1) == QStringLiteral("Q");
         const int slot = fields.captured(3).toInt();
-        const QString name = fields.captured(4).remove(color).trimmed();
-        if (!fields.hasMatch() || slot >= 64 || name.isEmpty())
-            return reject(QStringLiteral("Registro J/Q inválido na linha %1.").arg(lineNumber));
+        const QString name = fields.captured(5).remove(color).trimmed();
+        if (!fields.hasMatch() || slot >= 64 || team != hasTeam ||
+            (!quit && !mwdiag::hasNickname(name, false))) {
+            invalidLine = lineNumber;
+            continue;
+        }
         recognized = true;
         const QString id = fields.captured(2);
-        if (fields.captured(1) == QStringLiteral("J")) {
-            roster.insert(slot, Occupant{id, name});
-        } else {
-            auto current = roster.find(slot);
-            if (current != roster.end() && current->id == id)
+        auto current = roster.find(slot);
+        // Only J can replace a different occupant. ID zero is a placeholder,
+        // so a late JT or Q must also match the current name in that case.
+        if ((team || quit) && current != roster.end() &&
+            (current->id != id || (id == QStringLiteral("0") && current->name != name)))
+            continue;
+        if (quit) {
+            if (current != roster.end())
                 roster.erase(current);
+        } else {
+            roster.insert(slot, Occupant{id, name});
         }
     }
+    if (invalidLine)
+        return reject(QStringLiteral("Registro J/JT/Q inválido na linha %1.").arg(invalidLine));
     if (!recognized)
-        return reject(QStringLiteral("Nenhum evento J;id;slot;nome ou Q;id;slot;nome encontrado."));
+        return reject(QStringLiteral("Nenhum evento de jogador J, JT ou Q encontrado."));
     QStringList names;
     for (const auto& occupant : roster)
         names.append(occupant.name);
@@ -96,12 +114,27 @@ inline bool runMw3LogSelfTests(QString* failure) {
     const QStringList expected{QStringLiteral("Cris"), QStringLiteral("Ana"), QStringLiteral("Ana")};
     if (mw3log::parse(sample, &error) != expected || !error.isEmpty())
         return fail(QStringLiteral("MW3 log: slot reuse, repeated names or game reset"));
+    const QByteArray teams = "J;A;2\n120 InitGame: mp_test\n121 JT;A;4;allies;^2Lua\n"
+        "122 J;B;1;Sol\n123 JT;C;1;axis;Antigo\n124 Q;C;1;\n125 JT;A;4;axis;Luz\n126 Q;B;1;";
+    if (mw3log::parse(teams, &error) != QStringList{QStringLiteral("Luz")} || !error.isEmpty())
+        return fail(QStringLiteral("MW3 log: integer time, round recovery, team switch or unnamed quit"));
+    if (mw3log::parse("J;A;4;Lua\nJT;B;4;axis;Sol\nQ;B;4;", &error) !=
+            QStringList{QStringLiteral("Lua")} || !error.isEmpty())
+        return fail(QStringLiteral("MW3 log: late team or quit event displaced active player"));
+    const QByteArray reused = "J;0;3;Antigo\nJ;0;3;Novo\nQ;0;3;Antigo";
+    if (mw3log::parse(reused, &error) != QStringList{QStringLiteral("Novo")} || !error.isEmpty() ||
+        mw3log::parse(reused + "\nJT;0;3;axis;Antigo\nQ;0;3;", &error) !=
+            QStringList{QStringLiteral("Novo")} || !error.isEmpty() ||
+        !mw3log::parse(reused + "\nQ;0;3;Novo", &error).isEmpty() || !error.isEmpty())
+        return fail(QStringLiteral("MW3 log: reused slot with placeholder ID"));
     for (const auto* marker : {"ShutdownGame:", "ExitLevel: done", "InitGame:"}) {
         if (!mw3log::parse(sample + "\n" + marker, &error).isEmpty() || !error.isEmpty())
             return fail(QStringLiteral("MW3 log: previous round leaked into empty round"));
     }
     for (const QByteArray& bad : QList<QByteArray>{
              {}, "unrelated text", "J;a;64;Ana", "J;a;0;^1", "J;a;0;Ana\nQ;a;0",
+             "J;a;0;-", "JT;a;2;axis;^3-", "JT;a;2;Ana", "JT;a;1;;Ana", "JT;a;1;team;",
+             "J;a;1;Ana\n100 InitGame: map\n101 Q;a;1\n102 J;b;2;Sol",
              "J;a;0;Ana;extra", "J;x;2;\xff", QByteArray("J;x;2;A\0B", 9),
              QByteArray(16385, 'x') + "\nJ;a;1;Ana", QByteArray(100000, '\n') + "J;a;1;Ana",
              QByteArray(mw3log::kMaxLogBytes + 1, 'x')}) {

@@ -42,7 +42,7 @@ FetchContent_MakeAvailable(capstone)
 # The MW2 bridge performs one signature-checked, reversible byte patch.
 # It no longer installs detours, so MinHook is intentionally not a dependency.
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Concurrent)
 find_path(NPCAP_INCLUDE_DIR NAMES pcap.h REQUIRED)
 find_library(NPCAP_LIBRARY NAMES wpcap REQUIRED)
 find_library(PACKET_LIBRARY NAMES Packet REQUIRED)
@@ -50,6 +50,8 @@ find_library(PACKET_LIBRARY NAMES Packet REQUIRED)
 qt_add_executable(MW-Lobby-Admin-Roni
     src/main.cpp
     src/mw3_list.h
+    src/mw3_ocr.h
+    src/mw3_ocr.cpp
     src/mw3_log.h
     src/mw_diagnostics.h
     src/mw_diagnostics_tests.h
@@ -72,6 +74,7 @@ target_include_directories(MW-Lobby-Admin-Roni PRIVATE
 
 target_link_libraries(MW-Lobby-Admin-Roni PRIVATE
     Qt6::Widgets
+    Qt6::Concurrent
     "${NPCAP_LIBRARY}"
     "${PACKET_LIBRARY}"
     ws2_32

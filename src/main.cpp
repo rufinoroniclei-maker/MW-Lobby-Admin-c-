@@ -9,6 +9,10 @@
 #include <pcap.h>
 
 #include <QApplication>
+#include <QFutureWatcher>
+#include <QPlainTextEdit>
+#include <QtConcurrent/QtConcurrentRun>
+#include "mw3_ocr.h"
 #include <QMainWindow>
 #include <QWidget>
 #include <QVBoxLayout>
@@ -5709,11 +5713,11 @@ public:
         mw2Controls_ = hostBox;
         hostBox->hide();
 
-        localRoster_ = new QLabel(root);
-        localRoster_->setTextFormat(Qt::PlainText);
-        localRoster_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        localRoster_->setWordWrap(true);
-        localRoster_->setStyleSheet(QStringLiteral("background:#172235; padding:10px; color:#b4ecdd;"));
+        localRoster_ = new QPlainTextEdit(root);
+        localRoster_->setReadOnly(true);
+        localRoster_->setMaximumHeight(144);
+        localRoster_->setMinimumHeight(80);
+        localRoster_->setStyleSheet(QStringLiteral("background:#172235; padding:6px; color:#b4ecdd;"));
         localRoster_->hide();
         layout->addWidget(localRoster_);
 
@@ -5808,6 +5812,13 @@ public:
             csv.count(QStringLiteral("\"Lobo Azul\",,,,\"placar\"")) != 2 ||
             !csv.contains(QStringLiteral("\"\",\"192.0.2.15\",\"3001\",\"\"")))
             return fail(QStringLiteral("pending identity, duplicate endpoint or local name linked to traffic"));
+        showLocalList({QStringLiteral("Luna"), QStringLiteral("Sol")}, QStringLiteral("placar"));
+        search_->setText(QStringLiteral("LUN"));
+        if (localRoster_->toPlainText().contains(QStringLiteral("Sol")) ||
+            !localRoster_->toPlainText().contains(QStringLiteral("Luna")) ||
+            !csvText().contains(QStringLiteral("Sol")))
+            return fail(QStringLiteral("filtering must not change the export"));
+        search_->clear();
         QTemporaryDir folder(QDir::temp().filePath(QStringLiteral("mw3-ui-XXXXXX")));
         if (!folder.isValid()) return fail(folder.errorString());
         clearLocalList();
@@ -5866,7 +5877,9 @@ private:
     GameKind game_{GameKind::Unknown};
     QLabel* gameLabel_{};
     QGroupBox* mw2Controls_{};
-    QLabel* localRoster_{};
+    QPlainTextEdit* localRoster_{};
+    quint64 localListGeneration_ = 0;
+    bool ocrRunning_ = false;
     mw3list::Snapshot localList_;
     QString watchedLog_;
     qint64 lastLogSize_ = -1;
@@ -6559,6 +6572,7 @@ private:
 
 
     void clearLocalList() {
+        ++localListGeneration_;
         watchedLog_.clear();
         lastLogSize_ = -1;
         lastLogWrite_ = QDateTime();
@@ -6569,9 +6583,43 @@ private:
 
     void showLocalList(const QStringList& names, const QString& source) {
         localList_ = {names, source, QDateTime::currentDateTime()};
-        localRoster_->setText(localList_.title() + QLatin1Char('\n') +
-                              names.join(QStringLiteral("   •   ")));
+        renderLocalList();
         localRoster_->show();
+    }
+
+    void renderLocalList() {
+        if (!localList_.imported.isValid()) return;
+        const QString term = search_->text().trimmed();
+        const auto visible = term.isEmpty() ? localList_.names
+            : localList_.names.filter(term, Qt::CaseInsensitive);
+        const auto summary = term.isEmpty() ? localList_.title()
+            : localList_.title() + QStringLiteral(" | %1 na busca").arg(visible.size());
+        localRoster_->setPlainText(summary + QLatin1Char('\n') +
+                                   visible.join(QStringLiteral("   •   ")));
+    }
+
+    void readScoreboardCrop() {
+        if (ocrRunning_ || game_ == GameKind::MW2) return;
+        // This is the only clipboard read. No monitoring, storage or upload.
+        const QImage crop = QApplication::clipboard()->image();
+        const auto generation = localListGeneration_;
+        auto* task = new QFutureWatcher<mw3ocr::Result>(this);
+        ocrRunning_ = true;
+        status_->setText(QStringLiteral("Lendo os nomes localmente…"));
+        connect(task, &QFutureWatcher<mw3ocr::Result>::finished, this, [this, task, generation] {
+            ocrRunning_ = false;
+            task->deleteLater();
+            if (generation != localListGeneration_ || game_ == GameKind::MW2) return;
+            const auto result = task->result();
+            if (!result.error.isEmpty()) {
+                status_->setText(QStringLiteral("Leitura do placar indisponível."));
+                QMessageBox::warning(this, QStringLiteral("MW3 | Imagem do placar"), result.error);
+                return;
+            }
+            status_->setText(QStringLiteral("Leitura concluída. Confira os nomes antes de usar."));
+            chooseLocalList(false, result.text);
+        });
+        task->setFuture(QtConcurrent::run([crop] { return mw3ocr::readColumn(crop); }));
     }
 
     void refreshServerLog() {
@@ -6580,21 +6628,22 @@ private:
         if (file.isFile() && lastLogSize_ == file.size() &&
             lastLogWrite_ == file.lastModified()) return;
         QString error;
-        const auto names = mw3list::readServerLog(watchedLog_, &error);
-        lastLogSize_ = file.isFile() ? file.size() : -1;
+        bool ioFailure = false;
+        const auto names = mw3list::readServerLog(watchedLog_, &error, &ioFailure);
+        lastLogSize_ = !ioFailure && file.isFile() ? file.size() : -1;
         lastLogWrite_ = file.lastModified();
         if (!error.isEmpty()) {
             // A log may be rotated, truncated or observed midway through a write.
             // Never retain the old list. Retry on the next change to this file.
             localList_ = {};
-            localRoster_->setText(QStringLiteral("MW3 | Aguardando atualização do log. ") + error);
+            localRoster_->setPlainText(QStringLiteral("MW3 | Aguardando atualização do log. ") + error);
             localRoster_->show();
             return;
         }
         showLocalList(names, QStringLiteral("log local do servidor"));
     }
 
-    void chooseLocalList(bool server) {
+    void chooseLocalList(bool server, const QString& detectedNames = {}) {
         const auto originalGame = game_;
         const auto originalPid = monitoredProcessId_;
         const auto sameSession = [&] {
@@ -6610,20 +6659,30 @@ private:
             refreshServerLog();
             return;
         }
-        bool ok = false;
-        const auto text = QInputDialog::getMultiLineText(this, QStringLiteral("MW3 | Placar"),
-            QStringLiteral("Cole somente a coluna de nomes, um por linha. Confira o texto antes de salvar.\n"
-                           "A lista é manual. Atualize ao trocar de sala. Não há vínculo com IP ou host."),
-            QString(), &ok);
-        if (!ok || !sameSession()) return;
-        QString error;
-        const auto names = mw3list::fromScoreboard(text, &error);
-        if (!error.isEmpty()) {
-            QMessageBox::warning(this, QStringLiteral("MW3 | Placar"), error);
+        const bool detected = !detectedNames.isEmpty();
+        QString pending = detectedNames;
+        const auto prompt = detected
+            ? QStringLiteral("Revise os nomes reconhecidos. Corrija os caracteres e remova cabeçalhos.\n"
+                             "Um nome por linha. A lista não determina IP ou host.")
+            : QStringLiteral("Cole somente a coluna de nomes, um por linha. Confira o texto antes de salvar.\n"
+                             "A lista é manual. Atualize ao trocar de sala. Não há vínculo com IP ou host.");
+        while (sameSession()) {
+            bool ok = false;
+            pending = QInputDialog::getMultiLineText(this, QStringLiteral("MW3 | Placar"),
+                                                      prompt, pending, &ok);
+            if (!ok || !sameSession()) return;
+            QString error;
+            const auto names = mw3list::fromScoreboard(pending, &error);
+            if (!error.isEmpty()) {
+                QMessageBox::warning(this, QStringLiteral("MW3 | Placar"), error);
+                continue;
+            }
+            clearLocalList();
+            showLocalList(names, detected ? QStringLiteral("imagem do placar revisada")
+                                          : QStringLiteral("placar colado manualmente"));
+            status_->setText(QStringLiteral("Lista local atualizada. Repita a leitura ao trocar de sala."));
             return;
         }
-        clearLocalList();
-        showLocalList(names, QStringLiteral("placar colado manualmente"));
     }
 
     static QString saveDiagnostic(const QString& prefix, const QString& output, bool* saved) {
@@ -6751,9 +6810,11 @@ private:
         QAction* currentReport = menu.addAction(QStringLiteral("Relatório do jogo atual"));
         QAction* pcapCapture = menu.addAction(QStringLiteral("Captura ampla e salvar PCAP"));
         QAction* oobQuery = menu.addAction(QStringLiteral("Consulta OOB (IW4x)"));
-        QAction *score = nullptr, *log = nullptr, *clear = nullptr;
+        QAction *ocr = nullptr, *score = nullptr, *log = nullptr, *clear = nullptr;
         if (game_ != GameKind::MW2) {
             menu.addSeparator();
+            ocr = menu.addAction(QStringLiteral("MW3 | Ler imagem do placar (Win+Shift+S)…"));
+            ocr->setEnabled(!ocrRunning_);
             score = menu.addAction(QStringLiteral("MW3 | Colar nomes do placar…"));
             log = menu.addAction(QStringLiteral("MW3 | Acompanhar log de servidor próprio…"));
             clear = menu.addAction(QStringLiteral("MW3 | Limpar lista e parar leitura"));
@@ -6766,6 +6827,8 @@ private:
         if (!selected) return;
         if (selected == clear) {
             clearLocalList();
+        } else if (selected == ocr) {
+            readScoreboardCrop();
         } else if ((selected == score || selected == log) && game_ != GameKind::MW2) {
             chooseLocalList(selected == log);
         } else if (selected == currentReport) {
@@ -7809,6 +7872,7 @@ private:
     }
 
     void filterRows() {
+        renderLocalList();
         const QString term = search_->text().trimmed();
         for (int r = 0; r < table_->rowCount(); ++r) {
             bool ok = term.isEmpty();
@@ -10428,6 +10492,7 @@ int main(int argc, char* argv[]) {
         QString failure;
         if (runDiagnosticIoSelfTests(&failure) &&
             runMw3LogSelfTests(&failure) &&
+            mw3ocr::selfTest(&failure) &&
             mw3list::selfTest(&failure) &&
             runPartystateParserSelfTests(&failure) &&
             runResearchGuardSelfTests(&failure) &&

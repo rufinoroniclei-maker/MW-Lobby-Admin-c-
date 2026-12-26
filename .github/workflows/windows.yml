@@ -66,6 +66,7 @@ jobs:
         timeout-minutes: 3
         run: |
           $dest = New-Item -ItemType Directory -Path package
+          ./tools/package-ocr.ps1 -Destination ./package/ocr
           Copy-Item build/MW-Lobby-Admin-Roni.exe, build/*.dll, build/platforms -Destination $dest -Recurse
           # windeployqt --compiler-runtime stages the installer on MSVC.
           # Keep it optional for users with an up-to-date runtime already installed.
@@ -80,7 +81,7 @@ jobs:
               if (Test-Path partystate-self-test-failure.txt) { Get-Content partystate-self-test-failure.txt }
               throw "Offline MW2/MW3 tests failed ($($test.ExitCode))"
             }
-            Write-Host "Passed MW2/MW3 roster, UI, CSV, diagnostic I/O and existing regression tests."
+            Write-Host "Passed two real OCR runs on synthetic scoreboards, MW2/MW3 roster, UI, CSV, diagnostic I/O and existing regression tests."
             Get-FileHash .\MW-Lobby-Admin-Roni.exe -Algorithm SHA256 | Format-List
           } finally { Pop-Location }
 
