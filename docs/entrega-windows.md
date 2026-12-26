@@ -11,10 +11,10 @@ A linha de desenvolvimento é `feature/standalone-mw2-tool`. A integração na `
 
 ## Como usar
 
-Extraia todo o ZIP em uma pasta com permissão de escrita e abra `MW-Lobby-Admin-Roni.exe`. Se houver uma subpasta `build`, o executável fica nela. Mantenha as DLLs e a pasta `platforms` ao lado dele. A captura de rede depende do Npcap e da interface Realtek aceita pelo projeto. A leitura de nomes locais funciona sem captura.
+Extraia todo o ZIP em uma pasta com permissão de escrita e abra `MW-Lobby-Admin-Roni.exe`. Se o Windows informar que falta MSVCP140.dll ou VCRUNTIME140.dll, execute o instalador da Microsoft `vc_redist.x64.exe` incluído no ZIP e tente de novo. Mantenha as DLLs e a pasta `platforms` ao lado dele. A captura de rede depende do Npcap e da interface Realtek aceita pelo projeto. A leitura de nomes locais funciona sem captura.
 
 1. No MW3, abra **Diagnóstico**. Para partida pública, escolha **Colar nomes do placar**. Cole só a coluna de apelidos, um por linha. Você pode extrair o texto com a Ferramenta de Captura do Windows. Confira os nomes e substitua a lista quando mudar de sala.
-2. Para servidor próprio, use **Acompanhar log de servidor próprio**. Selecione um arquivo local UTF-8 de até 4 MiB com eventos compatíveis. O programa verifica alterações de tamanho e data a cada 1,5 segundo. Um registro inválido interrompe a leitura e exibe um aviso. Selecione novamente o arquivo corrigido.
+2. Para servidor próprio, use **Acompanhar log de servidor próprio**. Selecione um arquivo local UTF-8 de até 4 MiB com eventos compatíveis. O programa verifica alterações de tamanho e data a cada 1,5 segundo. Se o log desaparecer ou um registro estiver incompleto, a lista é apagada e a leitura recomeça quando o arquivo reaparecer ou for atualizado.
 3. **Limpar lista e parar leitura** remove os nomes locais. A troca de processo ou jogo também limpa a lista. Ao exportar o CSV do MW3, veja a coluna Origem. Os nomes locais ficam sem IP, porta e host. As linhas UDP ficam sem nome.
 4. Com o jogo aberto, **Diagnóstico → Relatório do jogo atual** copia o texto e tenta salvar um TXT em `diagnostics` no diretório de trabalho. A janela informa o caminho ou o motivo da falha. Revise os dados pessoais, caminhos, nomes e endereços antes de compartilhar um relatório. Não publique relatórios brutos.
 

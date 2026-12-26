@@ -67,6 +67,9 @@ jobs:
         run: |
           $dest = New-Item -ItemType Directory -Path package
           Copy-Item build/MW-Lobby-Admin-Roni.exe, build/*.dll, build/platforms -Destination $dest -Recurse
+          # windeployqt --compiler-runtime stages the installer on MSVC.
+          # Keep it optional for users with an up-to-date runtime already installed.
+          Copy-Item build/vc_redist.x64.exe -Destination $dest -ErrorAction Stop
           if (Test-Path build/styles) { Copy-Item build/styles -Destination $dest -Recurse }
           Copy-Item third_party/CAPSTONE-LICENSE.txt, LICENSE, docs/entrega-windows.md -Destination $dest
           if (!(Test-Path package/platforms/qwindows.dll)) { throw "Qt Windows plugin missing" }

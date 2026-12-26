@@ -5799,9 +5799,30 @@ public:
             csv.count(QStringLiteral("\"Lobo Azul\",,,,\"placar\"")) != 2 ||
             !csv.contains(QStringLiteral("\"\",\"192.0.2.15\",\"3001\",\"\"")))
             return fail(QStringLiteral("pending identity, duplicate endpoint or local name linked to traffic"));
+        QTemporaryDir folder(QDir::temp().filePath(QStringLiteral("mw3-ui-XXXXXX")));
+        if (!folder.isValid()) return fail(folder.errorString());
+        clearLocalList();
+        watchedLog_ = folder.filePath(QStringLiteral("test.log"));
+        const auto writeSample = [this](const QByteArray& bytes) {
+            QSaveFile file(watchedLog_);
+            if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
+                return false;
+            refreshServerLog();
+            return true;
+        };
+        if (!writeSample("J;abc;1;Lua") || localList_.names != QStringList{QStringLiteral("Lua")} ||
+            !writeSample("J;abc;1;Lua\nQ;abc;1") || localList_.imported.isValid() ||
+            !writeSample("J;abc;1;Lua\nQ;abc;1;Lua\nJ;xyz;2;Sol") ||
+            localList_.names != QStringList{QStringLiteral("Sol")} ||
+            !QFile::remove(watchedLog_))
+            return fail(QStringLiteral("failed to recover from partial server log"));
+        refreshServerLog();
+        if (localList_.imported.isValid() || !writeSample("J;xyz;3;Cris") ||
+            localList_.names != QStringList{QStringLiteral("Cris")})
+            return fail(QStringLiteral("failed to recover from log rotation"));
         resetPlayerSessionUi();
         updateDetectedGameUi(GameKind::MW2, QStringLiteral("offline"));
-        if (table_->rowCount() || !localList_.names.isEmpty() || !localRoster_->isHidden() ||
+        if (table_->rowCount() || !watchedLog_.isEmpty() || !localList_.names.isEmpty() || !localRoster_->isHidden() ||
             mw2Controls_->isHidden() || csvText() != QStringLiteral("Nickname,IP,Porta,Host\n"))
             return fail(QStringLiteral("session state leaked between games"));
         for (int i = 1; i <= 12; ++i) {
@@ -6527,14 +6548,16 @@ private:
             lastLogWrite_ == file.lastModified()) return;
         QString error;
         const auto names = mw3list::readServerLog(watchedLog_, &error);
+        lastLogSize_ = file.isFile() ? file.size() : -1;
+        lastLogWrite_ = file.lastModified();
         if (!error.isEmpty()) {
-            clearLocalList();
-            localRoster_->setText(QStringLiteral("MW3 | Leitura interrompida. ") + error);
+            // A log may be rotated, truncated or observed midway through a write.
+            // Never retain the old list. Retry on the next change to this file.
+            localList_ = {};
+            localRoster_->setText(QStringLiteral("MW3 | Aguardando atualização do log. ") + error);
             localRoster_->show();
             return;
         }
-        lastLogSize_ = file.size();
-        lastLogWrite_ = file.lastModified();
         showLocalList(names, QStringLiteral("log local do servidor"));
     }
 
