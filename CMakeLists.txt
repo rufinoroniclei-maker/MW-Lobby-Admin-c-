@@ -49,6 +49,10 @@ find_library(PACKET_LIBRARY NAMES Packet REQUIRED)
 
 qt_add_executable(MW-Lobby-Admin-Roni
     src/main.cpp
+    src/mw3_list.h
+    src/mw3_log.h
+    src/mw_diagnostics.h
+    src/mw_diagnostics_tests.h
     src/x64_disassembler.cpp
     src/x64_disassembler.h
     src/mw2_forcehost_profile.h

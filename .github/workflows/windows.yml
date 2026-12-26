@@ -61,24 +61,29 @@ jobs:
           if (!(Test-Path $exe)) { throw "Executável não encontrado: $exe" }
           windeployqt --release --compiler-runtime $exe
 
-      - name: Run MW2 parser self-tests
+      - name: Stage Windows package and test the shipped files
         shell: pwsh
+        timeout-minutes: 3
         run: |
-          & "build\MW-Lobby-Admin-Roni.exe" --self-test
-          if ($LASTEXITCODE -ne 0) {
-            if (Test-Path "partystate-self-test-failure.txt") {
-              Get-Content "partystate-self-test-failure.txt"
+          $dest = New-Item -ItemType Directory -Path package
+          Copy-Item build/MW-Lobby-Admin-Roni.exe, build/*.dll, build/platforms -Destination $dest -Recurse
+          if (Test-Path build/styles) { Copy-Item build/styles -Destination $dest -Recurse }
+          Copy-Item third_party/CAPSTONE-LICENSE.txt, LICENSE, docs/entrega-windows.md -Destination $dest
+          if (!(Test-Path package/platforms/qwindows.dll)) { throw "Qt Windows plugin missing" }
+          Push-Location package
+          try {
+            $test = Start-Process -FilePath .\MW-Lobby-Admin-Roni.exe -ArgumentList '--self-test' -Wait -PassThru
+            if ($test.ExitCode -ne 0) {
+              if (Test-Path partystate-self-test-failure.txt) { Get-Content partystate-self-test-failure.txt }
+              throw "Offline MW2/MW3 tests failed ($($test.ExitCode))"
             }
-            throw "MW2 partystate parser self-tests failed"
-          }
+            Write-Host "Passed MW2/MW3 roster, UI, CSV, diagnostic I/O and existing regression tests."
+            Get-FileHash .\MW-Lobby-Admin-Roni.exe -Algorithm SHA256 | Format-List
+          } finally { Pop-Location }
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: MW-Lobby-Admin-Roni-Windows-x64
-          path: |
-            build/MW-Lobby-Admin-Roni.exe
-            build/*.dll
-            build/platforms/
-            build/styles/
-            third_party/CAPSTONE-LICENSE.txt
+          if-no-files-found: error
+          path: package/

@@ -56,6 +56,8 @@
 #include "iw4x_nat_migration_profile.h"
 #include "iw4x_oob_protocol.h"
 #include <QSignalBlocker>
+#include "mw_diagnostics_tests.h"
+#include "mw3_list.h"
 
 #include <atomic>
 #include <thread>
@@ -1998,9 +2000,16 @@ static bool isBidirectionalTrafficLeader(quint64 bytesSent,
 static QString describePartystateRosterStatus(quint8 packetKind,
                                                bool hasFirstHalf,
                                                int combinedCount,
-                                               int advertisedCount) {
-    if (packetKind == 0x4)
-        return QStringLiteral("COMPLETO (pacote 0x?4)");
+                                               int advertisedCount,
+                                               bool invalidRecord = false) {
+    if (invalidRecord || packetKind == 0x4) {
+        if (!invalidRecord && advertisedCount > 0 && combinedCount == advertisedCount)
+            return QStringLiteral("COMPLETO (pacote 0x?4)");
+        return QStringLiteral("PARCIAL/NAO CONFIRMADO - %1/%2 registros (%3)")
+            .arg(combinedCount)
+            .arg(advertisedCount > 0 ? QString::number(advertisedCount) : QStringLiteral("?"))
+            .arg(invalidRecord ? QStringLiteral("registro invalido") : QStringLiteral("contagem nao confirmada"));
+    }
 
     if (!hasFirstHalf) {
         return QStringLiteral(
@@ -2517,6 +2526,13 @@ bool validateX64UnwindCodeSlots(const QByteArray& info, uint8_t codeCount,
 bool hasAsciiIdentifierBoundaries(const QByteArray& bytes, qsizetype offset, qsizetype length);
 
 static bool runPartystateParserSelfTests(QString* failure) {
+    if (!describePartystateRosterStatus(0x4, true, 10, 12).contains(QStringLiteral("10/12")) ||
+        !describePartystateRosterStatus(0x4, true, 12, 12, true).startsWith(QStringLiteral("PARCIAL")) ||
+        !describePartystateRosterStatus(0x4, true, 12, 0).startsWith(QStringLiteral("PARCIAL")) ||
+        !describePartystateRosterStatus(0x4, true, 13, 12).startsWith(QStringLiteral("PARCIAL"))) {
+        if (failure) *failure = QStringLiteral("Unexpected complete status for an incomplete roster");
+        return false;
+    }
     const QString matchingRoster = describePartystateRosterStatus(0x9, true, 15, 15);
     if (!matchingRoster.contains(QStringLiteral("15/15")) ||
         !matchingRoster.contains(QStringLiteral("0x?4")) ||
@@ -5613,7 +5629,7 @@ QString buildMw2SteamNatMigrationReadOnlyScan(DWORD pid) {
 
 class MainWindow final : public QMainWindow {
 public:
-    MainWindow() {
+    explicit MainWindow(bool offlineTest = false) {
         setWindowTitle(QStringLiteral("MW Lobby Admin Roni"));
         resize(1280, 800);
         setStyleSheet(QStringLiteral(
@@ -5629,7 +5645,7 @@ public:
 
         // Interface principal: controles operacionais, sem botoes de teste/sondas internas.
         auto* gameRow = new QHBoxLayout();
-        gameLabel_ = new QLabel(QStringLiteral("Jogo: detectando MW2 Steam x64..."));
+        gameLabel_ = new QLabel(QStringLiteral("Jogo: detectando MW2 ou MW3 Steam x64..."));
         autoCaptureCheck_ = new QCheckBox(QStringLiteral("Captura automatica"));
         autoCaptureCheck_->setChecked(true);
         gameRow->addWidget(gameLabel_, 1);
@@ -5690,6 +5706,16 @@ public:
         hostLayout->addWidget(forceHostButton_);
         hostLayout->addWidget(forceHostStatus_, 1);
         layout->addWidget(hostBox);
+        mw2Controls_ = hostBox;
+        hostBox->hide();
+
+        localRoster_ = new QLabel(root);
+        localRoster_->setTextFormat(Qt::PlainText);
+        localRoster_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        localRoster_->setWordWrap(true);
+        localRoster_->setStyleSheet(QStringLiteral("background:#172235; padding:10px; color:#b4ecdd;"));
+        localRoster_->hide();
+        layout->addWidget(localRoster_);
 
         search_ = new QLineEdit();
         search_->setPlaceholderText(QStringLiteral("Filtrar jogadores..."));
@@ -5707,7 +5733,7 @@ public:
         table_->setSortingEnabled(true);
         layout->addWidget(table_, 1);
 
-        status_ = new QLabel(QStringLiteral("Pronto — aguardando MW2 Steam."));
+        status_ = new QLabel(QStringLiteral("Pronto — aguardando MW2 ou MW3 Steam."));
         layout->addWidget(status_);
         setCentralWidget(root);
 
@@ -5740,6 +5766,7 @@ public:
         });
         connect(search_, &QLineEdit::textChanged, this, [this] { filterRows(); });
 
+        if (offlineTest) return;
         loadAdapters();
         monitorGameProcess();
 
@@ -5748,11 +5775,49 @@ public:
         gameMonitorTimer_ = new QTimer(this);
         connect(gameMonitorTimer_, &QTimer::timeout, this,
                 [this] { monitorGameProcess(); });
+        connect(gameMonitorTimer_, &QTimer::timeout, this, [this] { refreshServerLog(); });
         gameMonitorTimer_->start(1500);
 
         telemetryTimer_ = new QTimer(this);
         telemetryTimer_->setInterval(250);
         connect(telemetryTimer_, &QTimer::timeout, this, [this] { updateTelemetryCollection(); });
+    }
+
+    bool testRosterUi(QString* failure) {
+        const auto fail = [failure](const QString& why) {
+            *failure = QStringLiteral("Roster UI: ") + why;
+            return false;
+        };
+        updateDetectedGameUi(GameKind::MW3, QStringLiteral("offline"));
+        const QString ip = QStringLiteral("192.0.2.15");
+        showPendingEndpoint(ip, 3001);
+        showPendingEndpoint(ip, 3001);
+        showLocalList({QStringLiteral("Lobo Azul"), QStringLiteral("Lobo Azul")}, QStringLiteral("placar"));
+        const auto csv = csvText();
+        if (table_->rowCount() != 1 || !isPendingRow(0) || localRoster_->isHidden() ||
+            !mw2Controls_->isHidden() || csv.contains(QString::fromUtf8(kMw3PeerPendingIdentity)) ||
+            csv.count(QStringLiteral("\"Lobo Azul\",,,,\"placar\"")) != 2 ||
+            !csv.contains(QStringLiteral("\"\",\"192.0.2.15\",\"3001\",\"\"")))
+            return fail(QStringLiteral("pending identity, duplicate endpoint or local name linked to traffic"));
+        resetPlayerSessionUi();
+        updateDetectedGameUi(GameKind::MW2, QStringLiteral("offline"));
+        if (table_->rowCount() || !localList_.names.isEmpty() || !localRoster_->isHidden() ||
+            mw2Controls_->isHidden() || csvText() != QStringLiteral("Nickname,IP,Porta,Host\n"))
+            return fail(QStringLiteral("session state leaked between games"));
+        for (int i = 1; i <= 12; ++i) {
+            PartyPlayerInfo player;
+            player.steamId = i;
+            player.name = QStringLiteral("Nome %1").arg(i);
+            if (i <= 10) {
+                player.externalIp = ip;
+                player.externalPort = 3001;
+            }
+            upsertPartyPlayerRow(player, {});
+            upsertPartyPlayerRow(player, {});
+        }
+        if (table_->rowCount() != 12 || csvText().count(ip) != 10)
+            return fail(QStringLiteral("repeat or missing endpoint changed roster count"));
+        return true;
     }
 
     ~MainWindow() override {
@@ -5765,6 +5830,12 @@ public:
 private:
     GameKind game_{GameKind::Unknown};
     QLabel* gameLabel_{};
+    QGroupBox* mw2Controls_{};
+    QLabel* localRoster_{};
+    mw3list::Snapshot localList_;
+    QString watchedLog_;
+    qint64 lastLogSize_ = -1;
+    QDateTime lastLogWrite_;
     QPushButton* detectButton_{};
     QCheckBox* autoCaptureCheck_{};
     QTimer* gameMonitorTimer_{};
@@ -5821,7 +5892,6 @@ private:
     QMap<QString, EndpointStats> stats_;
     QList<PartyPlayerInfo> lastPartyPlayers_;
     qint64 trafficCaptureStartedAtMs_ = 0;
-    QMap<QString, QString> playerNickByEndpoint_;
     QString hostIp_;
     QString hostInternalIp_;
     quint16 hostPort_ = 0;
@@ -5838,11 +5908,12 @@ private:
 
     void updateDetectedGameUi(GameKind detected, const QString& proc) {
         game_ = detected;
+        mw2Controls_->setVisible(game_ == GameKind::MW2);
         if (game_ == GameKind::MW2) {
             gameLabel_->setText(QStringLiteral("Jogo: MW2 Steam (iw4mp.exe) | portas 28960+ / 30000+"));
             processNameEdit_->setText(QStringLiteral("iw4mp.exe"));
         } else if (game_ == GameKind::MW3) {
-            gameLabel_->setText(QStringLiteral("Jogo: MW3 (iw5mp.exe) | porta UDP do processo + portas conhecidas"));
+            gameLabel_->setText(QStringLiteral("MW3 Steam | Use Diagnóstico para ler a lista local de nomes"));
             processNameEdit_->setText(QStringLiteral("iw5mp.exe"));
         } else {
             gameLabel_->setText(QStringLiteral("Jogo: nao detectado - abra MW2 ou MW3"));
@@ -5853,12 +5924,12 @@ private:
     }
 
     void resetPlayerSessionUi() {
+        clearLocalList();
         extractPlayersMw2saStyle(nullptr, 0, true);
         fragmentCache_.clear();
         stats_.clear();
         lastPartyPlayers_.clear();
         trafficCaptureStartedAtMs_ = 0;
-        playerNickByEndpoint_.clear();
         if (table_)
             table_->setRowCount(0);
         hostIp_.clear();
@@ -5957,9 +6028,9 @@ private:
                 updateDetectedGameUi(GameKind::Unknown, QString());
                 status_->setText(QStringLiteral("Jogo encerrado; captura e sessao do lobby finalizadas."));
             } else if (game_ == GameKind::Unknown) {
-                gameLabel_->setText(QStringLiteral("Jogo: aguardando MW2 Steam x64"));
+                gameLabel_->setText(QStringLiteral("Jogo: aguardando MW2 ou MW3 Steam x64"));
                 if (!running_)
-                    status_->setText(QStringLiteral("Aguardando MW2 Steam. A captura iniciara automaticamente."));
+                    status_->setText(QStringLiteral("Aguardando MW2 ou MW3 Steam. A captura iniciara automaticamente."));
             }
             return;
         }
@@ -6433,6 +6504,81 @@ private:
     }
 
 
+    void clearLocalList() {
+        watchedLog_.clear();
+        lastLogSize_ = -1;
+        lastLogWrite_ = QDateTime();
+        localList_ = {};
+        localRoster_->clear();
+        localRoster_->hide();
+    }
+
+    void showLocalList(const QStringList& names, const QString& source) {
+        localList_ = {names, source, QDateTime::currentDateTime()};
+        localRoster_->setText(localList_.title() + QLatin1Char('\n') +
+                              names.join(QStringLiteral("   •   ")));
+        localRoster_->show();
+    }
+
+    void refreshServerLog() {
+        if (watchedLog_.isEmpty()) return;
+        const QFileInfo file(watchedLog_);
+        if (file.isFile() && lastLogSize_ == file.size() &&
+            lastLogWrite_ == file.lastModified()) return;
+        QString error;
+        const auto names = mw3list::readServerLog(watchedLog_, &error);
+        if (!error.isEmpty()) {
+            clearLocalList();
+            localRoster_->setText(QStringLiteral("MW3 | Leitura interrompida. ") + error);
+            localRoster_->show();
+            return;
+        }
+        lastLogSize_ = file.size();
+        lastLogWrite_ = file.lastModified();
+        showLocalList(names, QStringLiteral("log local do servidor"));
+    }
+
+    void chooseLocalList(bool server) {
+        const auto originalGame = game_;
+        const auto originalPid = monitoredProcessId_;
+        const auto sameSession = [&] {
+            return originalGame == game_ && originalPid == monitoredProcessId_;
+        };
+        if (server) {
+            const QString path = QFileDialog::getOpenFileName(this,
+                QStringLiteral("MW3 | Acompanhar log de servidor próprio (UTF-8, até 4 MiB)"),
+                QString(), QStringLiteral("Logs (*.log *.txt)"));
+            if (path.isEmpty() || !sameSession()) return;
+            clearLocalList();
+            watchedLog_ = path;
+            refreshServerLog();
+            return;
+        }
+        bool ok = false;
+        const auto text = QInputDialog::getMultiLineText(this, QStringLiteral("MW3 | Placar"),
+            QStringLiteral("Cole somente a coluna de nomes, um por linha. Confira o texto antes de salvar.\n"
+                           "A lista é manual. Atualize ao trocar de sala. Não há vínculo com IP ou host."),
+            QString(), &ok);
+        if (!ok || !sameSession()) return;
+        QString error;
+        const auto names = mw3list::fromScoreboard(text, &error);
+        if (!error.isEmpty()) {
+            QMessageBox::warning(this, QStringLiteral("MW3 | Placar"), error);
+            return;
+        }
+        clearLocalList();
+        showLocalList(names, QStringLiteral("placar colado manualmente"));
+    }
+
+    static QString saveDiagnostic(const QString& prefix, const QString& output, bool* saved) {
+        QString error;
+        const auto path = mwdiag::saveReport(QDir::current().filePath(QStringLiteral("diagnostics")),
+                                             prefix, output, &error);
+        *saved = !path.isEmpty();
+        return *saved ? QStringLiteral("TXT salvo em %1").arg(QDir::toNativeSeparators(path))
+                      : QStringLiteral("Falha ao salvar TXT. %1").arg(error);
+    }
+
     void generateMw3NetworkDiagnosticReport() {
         const QString executable = QStringLiteral("iw5mp.exe");
         const DWORD pid = findProcessId(executable);
@@ -6504,7 +6650,7 @@ private:
                 ? table_->item(row, 2)->text() : QString();
             const QString key = ip + QLatin1Char(':') + port;
             const EndpointStats traffic = stats_.value(key);
-            if (identity == QString::fromUtf8(kMw3PeerPendingIdentity))
+            if (!mwdiag::hasNickname(identity, isPendingRow(row)))
                 ++candidateCount;
             else
                 ++namedCount;
@@ -6517,27 +6663,24 @@ private:
         report << QStringLiteral("");
         report << QStringLiteral("Peers de identidade pendente: %1").arg(candidateCount);
         report << QStringLiteral("Linhas com nome fornecido por parser: %1").arg(namedCount);
-        report << QStringLiteral("O parser de roster MW3 ainda nao esta validado nesta versao. O aplicativo nao inventa nicknames, nao atribui host por volume de trafego e nao altera memoria do jogo.");
+        report << QStringLiteral("Host MW3 desconhecido. Tráfego UDP não identifica jogadores.");
+        if (localList_.imported.isValid()) {
+            report << QStringLiteral("") << localList_.title()
+                   << QStringLiteral("Fonte local independente. Não associar a endereços por ordem ou contagem.");
+            for (const auto& name : localList_.names)
+                report << QStringLiteral("  - ") + name;
+        }
         const QString output = report.join(QLatin1Char('\n'));
         QApplication::clipboard()->setText(output);
-
-        const QString directory = QDir::current().filePath(QStringLiteral("diagnostics"));
-        QDir().mkpath(directory);
-        const QString reportPath = QDir(directory).filePath(
-            QStringLiteral("mw3-network-%1.txt").arg(
-                QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"))));
-        QFile outputFile(reportPath);
-        if (outputFile.open(QIODevice::WriteOnly | QIODevice::Text)) {
-            outputFile.write(output.toUtf8());
-            outputFile.close();
-        }
-
-        status_->setText(QStringLiteral("Diagnostico MW3 gerado: %1 peers candidatos; nomes/host nao confirmados.")
-            .arg(candidateCount));
+        bool saved = false;
+        const QString result = saveDiagnostic(QStringLiteral("mw3-network"), output, &saved);
+        status_->setText(saved ? QStringLiteral("MW3 | TXT salvo | %1 endpoints pendentes").arg(candidateCount)
+                               : QStringLiteral("MW3 | Falha ao salvar TXT"));
         QMessageBox box(this);
-        box.setIcon(QMessageBox::Information);
+        box.setIcon(saved ? QMessageBox::Information : QMessageBox::Warning);
         box.setWindowTitle(QStringLiteral("Diagnóstico MW3"));
-        box.setText(QStringLiteral("Relatorio copiado e salvo em:\n%1").arg(reportPath));
+        box.setTextFormat(Qt::PlainText);
+        box.setText(QStringLiteral("Relatório copiado.\n") + result);
         box.setDetailedText(output);
         box.exec();
     }
@@ -6552,11 +6695,24 @@ private:
         QAction* currentReport = menu.addAction(QStringLiteral("Relatório do jogo atual"));
         QAction* pcapCapture = menu.addAction(QStringLiteral("Captura ampla e salvar PCAP"));
         QAction* oobQuery = menu.addAction(QStringLiteral("Consulta OOB (IW4x)"));
+        QAction *score = nullptr, *log = nullptr, *clear = nullptr;
+        if (game_ != GameKind::MW2) {
+            menu.addSeparator();
+            score = menu.addAction(QStringLiteral("MW3 | Colar nomes do placar…"));
+            log = menu.addAction(QStringLiteral("MW3 | Acompanhar log de servidor próprio…"));
+            clear = menu.addAction(QStringLiteral("MW3 | Limpar lista e parar leitura"));
+            clear->setEnabled(!localRoster_->isHidden());
+        }
         currentReport->setEnabled(game_ != GameKind::Unknown);
         oobQuery->setEnabled(game_ == GameKind::MW2);
         QAction* selected = menu.exec(
             diagnosticButton_->mapToGlobal(QPoint(0, diagnosticButton_->height())));
-        if (selected == currentReport) {
+        if (!selected) return;
+        if (selected == clear) {
+            clearLocalList();
+        } else if ((selected == score || selected == log) && game_ != GameKind::MW2) {
+            chooseLocalList(selected == log);
+        } else if (selected == currentReport) {
             if (game_ == GameKind::MW2)
                 generateCompleteDiagnosticReport();
             else if (game_ == GameKind::MW3)
@@ -6686,7 +6842,6 @@ private:
         stats_.clear();
         lastPartyPlayers_.clear();
         trafficCaptureStartedAtMs_ = 0;
-        playerNickByEndpoint_.clear();
         table_->setRowCount(0);
         hostIp_.clear();
         hostInternalIp_.clear();
@@ -7114,9 +7269,8 @@ private:
         ParsedPlayers parsedPlayers;
         if (isPartystatePacket && payLen >= 32)
             parsedPlayers = extractPlayersMw2saStyle(udpPayload, payLen);
-        const QMap<QString, QString> ipToNick = parsedPlayers.byIp;
         const QSet<QString> ambiguousPlayerIps = parsedPlayers.ambiguousIps;
-        const QMap<QString, QString> playerByEndpoint = parsedPlayers.byEndpoint;
+        const auto rosterNames = parsedPlayers.byEndpoint;
         const QSet<QString> ambiguousPartyEndpoints = parsedPlayers.ambiguousEndpoints;
         const QList<PartyPlayerInfo> partyPlayers = parsedPlayers.players;
         const QString packetHostIp = parsedPlayers.hostIp;
@@ -7142,21 +7296,10 @@ private:
         if (!self)
             return;
 
-        // Atualiza o endpoint remoto do pacote
-        QString nick;
-        if (endpointDirectionKnown) {
-            const QString observedEndpoint = endpointKey(remoteIp, remotePort);
-            nick = playerByEndpoint.value(observedEndpoint);
-            if (nick.isEmpty() &&
-                !ambiguousPartyEndpoints.contains(observedEndpoint) &&
-                !ambiguousPlayerIps.contains(remoteIp))
-                nick = ipToNick.value(remoteIp);
-        }
-
         const quint64 trafficBytes = static_cast<quint64>(udpLength);
         const qint64 packetObservedAtMs = QDateTime::currentMSecsSinceEpoch();
-        QMetaObject::invokeMethod(self, [self, remoteIp, remotePort, nick,
-                                         partyPlayers, ambiguousPartyEndpoints,
+        QMetaObject::invokeMethod(self, [self, remoteIp, remotePort,
+                                         partyPlayers, rosterNames, ambiguousPartyEndpoints,
                                          ambiguousPlayerIps,
                                          packetHostIp, packetHostInternalIp,
                                          packetHostPort, packetHostInternalPort, packetLobbyId,
@@ -7185,7 +7328,6 @@ private:
                 self->stats_.clear();
                 self->lastPartyPlayers_.clear();
                 self->trafficCaptureStartedAtMs_ = packetObservedAtMs;
-                self->playerNickByEndpoint_.clear();
                 self->hostIp_.clear();
                 self->hostInternalIp_.clear();
                 self->hostPort_ = 0;
@@ -7225,70 +7367,34 @@ private:
             }
             if (packetLobbyId != 0)
                 self->lobbyId_ = packetLobbyId;
-            // If a public IP:port is shared by multiple SteamIDs, remove any
-            // old endpoint->nickname association. A previous unambiguous packet
-            // must not make a later ambiguous endpoint look uniquely identified.
-            for (const QString& endpoint : ambiguousPartyEndpoints) {
-                self->playerNickByEndpoint_.remove(endpoint);
-                auto statsIt = self->stats_.find(endpoint);
-                if (statsIt != self->stats_.end())
-                    statsIt->nick.clear();
-            }
-            if (!packetHostIp.isEmpty() || !packetHostInternalIp.isEmpty()) {
+            if (partyPacketKind != 0) {
                 self->hostIp_ = packetHostIp;
                 self->hostInternalIp_ = packetHostInternalIp;
                 self->hostPort_ = packetHostPort;
                 self->hostInternalPort_ = packetHostInternalPort;
-                self->refreshHostColumn();
-            }
-            if (partyPacketKind == 0x4) {
-                // MW2KT defines 0x?4 as a complete roster. Remove departed
-                // members instead of leaving stale rows from earlier updates.
-                // Preserve packet/byte totals for the current capture window.
+                // Render the current snapshot, including the accumulated parts.
+                // A partial read must not inherit absent names from a previous list.
                 self->table_->setRowCount(0);
                 for (auto it = self->stats_.begin(); it != self->stats_.end(); ++it)
-                    it.value().nick.clear();
-                self->playerNickByEndpoint_.clear();
-            }
-            if (partyPacketKind != 0 && !self->partySessionActive_) {
-                self->partySessionActive_ = true;
-                self->partySessionStartedAtMs_ = QDateTime::currentMSecsSinceEpoch();
-            }
-            if (partyPacketKind != 0) {
+                    it.value().nick = rosterNames.value(it.key());
+                if (!self->partySessionActive_) {
+                    self->partySessionActive_ = true;
+                    self->partySessionStartedAtMs_ = QDateTime::currentMSecsSinceEpoch();
+                }
                 self->lastPartystateAtMs_ = packetObservedAtMs;
                 self->lastPartyPlayers_ = partyPlayers;
             }
 
-            // Popula a lista diretamente dos membros do partystate, incluindo
-            // o proprio host quando ele e o jogador local desta maquina.
-            for (const PartyPlayerInfo& player : partyPlayers) {
-                const bool hasExternalEndpoint =
-                    !player.externalIp.isEmpty() &&
-                    player.externalIp != QLatin1String("0.0.0.0") &&
-                    player.externalPort != 0;
-                const QString playerIp = hasExternalEndpoint
-                    ? player.externalIp : player.internalIp;
-                const quint16 playerPort = hasExternalEndpoint
-                    ? player.externalPort : player.internalPort;
-                if (!playerIp.isEmpty() && playerIp != QLatin1String("0.0.0.0") &&
-                    playerPort != 0)
-                    self->upsertPartyPlayerRow(player, ambiguousPartyEndpoints);
-            }
-            if (!remoteIp.isEmpty() && remotePort != 0) {
-                QString rowIdentity = nick;
-                if (self->game_ == GameKind::MW3) {
-                    const EndpointStats observed = self->stats_.value(
-                        endpointKey(remoteIp, remotePort));
-                    const quint64 packetCount =
-                        observed.packetsSent + observed.packetsReceived;
-                    if (shouldDisplayMw3PeerCandidate(
-                            self->game_, endpointDirectionKnown, targetGamePort,
-                            remoteIp, remotePort, packetCount)) {
-                        rowIdentity = QString::fromUtf8(kMw3PeerPendingIdentity);
-                    }
-                }
-                if (!rowIdentity.isEmpty() || self->game_ != GameKind::MW3)
-                    self->upsertRow(remoteIp, QString::number(remotePort), rowIdentity);
+            // The roster is the only source of MW2 player rows. An observation
+            // of the same connection must not create an extra generic player.
+            for (const auto& player : partyPlayers)
+                self->upsertPartyPlayerRow(player, ambiguousPartyEndpoints);
+            if (self->game_ == GameKind::MW3 && !remoteIp.isEmpty() && remotePort != 0) {
+                const auto observed = self->stats_.constFind(endpointKey(remoteIp, remotePort));
+                if (observed != self->stats_.cend() && shouldDisplayMw3PeerCandidate(
+                        self->game_, endpointDirectionKnown, targetGamePort, remoteIp, remotePort,
+                        observed->packetsSent + observed->packetsReceived))
+                    self->showPendingEndpoint(remoteIp, remotePort);
             }
 
             if (partyPacketKind != 0) {
@@ -7316,7 +7422,7 @@ private:
                 report << QStringLiteral("Status do roster: %1")
                     .arg(describePartystateRosterStatus(
                         partyPacketKind, pendingFirstHalfAvailable,
-                        combinedPlayerCount, advertisedPlayerCount));
+                        combinedPlayerCount, advertisedPlayerCount, stoppedOnInvalidPlayer));
                 report << QStringLiteral("Host externo no cabecalho: %1")
                     .arg(packetHostIp.isEmpty() || packetHostPort == 0
                         ? QStringLiteral("(indisponivel)")
@@ -7432,98 +7538,44 @@ private:
         }, Qt::QueuedConnection);
     }
 
-    void upsertRow(const QString& ip, const QString& port, const QString& nick) {
-        const QString key = ip + QLatin1Char(':') + port;
-        EndpointStats& st = stats_[key];
-        const QString endpoint = endpointKey(ip, port.toUShort());
-        if (!nick.trimmed().isEmpty()) {
-            playerNickByEndpoint_[endpoint] = nick.trimmed();
-            st.nick = nick.trimmed();
-        } else if (st.nick.isEmpty()) {
-            st.nick = playerNickByEndpoint_.value(endpoint);
-        }
-
-        int row = -1;
-        for (int i = 0; i < table_->rowCount(); ++i) {
-            if (table_->item(i, 0)) {
-                const QString identity = table_->item(i, 0)->data(Qt::UserRole).toString();
-                if (identity.startsWith(QStringLiteral("steam:")) ||
-                    identity.startsWith(QStringLiteral("party:")))
-                    continue;
-            }
-            if (table_->item(i, 1) && table_->item(i, 2) &&
-                table_->item(i, 1)->text() == ip && table_->item(i, 2)->text() == port) {
-                row = i;
-                break;
-            }
-        }
-        // A lista principal mostra somente jogadores com nickname confirmado.
-        // Endpoints sem identidade continuam nas estatisticas internas/diagnostico.
-        if (st.nick.isEmpty()) {
-            if (row >= 0)
-                table_->removeRow(row);
-            if (game_ == GameKind::MW3) {
-                status_->setText(QStringLiteral(
-                    "MW3: %1 peers identificados por trafego; endpoints totais em diagnostico: %2")
-                    .arg(table_->rowCount()).arg(stats_.size()));
-            } else {
-                status_->setText(QStringLiteral("Jogadores identificados: %1 | Endpoints em diagnostico: %2")
-                                     .arg(table_->rowCount()).arg(stats_.size()));
-            }
-            return;
-        }
-        const bool sortOn = table_->isSortingEnabled();
-        table_->setSortingEnabled(false);
-        if (row < 0) {
-            row = table_->rowCount();
-            table_->insertRow(row);
-        }
-
-        const QString values[] = {
-            st.nick.isEmpty() ? QStringLiteral("—") : st.nick,
-            ip, port,
-            (hostIp_.isEmpty() && hostInternalIp_.isEmpty())
-                ? QStringLiteral("—")
-                : ((ip == hostIp_ && (hostPort_ == 0 || port.toUShort() == hostPort_)) ||
-                   (ip == hostInternalIp_ &&
-                    (hostInternalPort_ == 0 || port.toUShort() == hostInternalPort_)))
-                    ? QStringLiteral("SIM") : QStringLiteral("NÃO")
-        };
-        for (int c = 0; c < 4; ++c) {
-            if (!table_->item(row, c))
-                table_->setItem(row, c, new QTableWidgetItem());
-            table_->item(row, c)->setText(values[c]);
-        }
-        if (table_->item(row, 0)) {
-            const bool pendingMw3Identity =
-                st.nick == QString::fromUtf8(kMw3PeerPendingIdentity);
-            table_->item(row, 0)->setData(Qt::UserRole,
-                pendingMw3Identity ? QStringLiteral("mw3-peer:%1").arg(key) : QVariant());
-            table_->item(row, 0)->setToolTip(pendingMw3Identity
-                ? QStringLiteral("Endpoint UDP observado em uma porta local pertencente ao iw5mp.exe. Pode ser peer, relay ou serviço; nickname e papel de host ainda nao foram confirmados.")
-                : QStringLiteral("Nickname associado por um decodificador de identidade disponivel."));
-        }
-        table_->setSortingEnabled(sortOn);
-        filterRows();
-        if (game_ == GameKind::MW3) {
-            status_->setText(QStringLiteral(
-                "MW3: %1 endpoints UDP recorrentes; jogadores/nicknames ainda nao confirmados | endpoints em diagnostico: %2")
-                .arg(table_->rowCount()).arg(stats_.size()));
-        } else {
-            status_->setText(QStringLiteral("Jogadores identificados: %1 | Endpoints em diagnostico: %2")
-                                 .arg(table_->rowCount()).arg(stats_.size()));
-        }
+    bool isPendingRow(int row) const {
+        const auto* cell = table_->item(row, 0);
+        return cell && cell->data(Qt::UserRole).toString().startsWith(QStringLiteral("mw3-peer:"));
     }
 
+    void showPendingEndpoint(const QString& ip, quint16 port) {
+        const auto key = QStringLiteral("mw3-peer:") + endpointKey(ip, port);
+        for (int i = 0; i < table_->rowCount(); ++i) {
+            const auto* cell = table_->item(i, 0);
+            if (cell && cell->data(Qt::UserRole).toString() == key)
+                return;
+        }
+        const bool sorting = table_->isSortingEnabled();
+        table_->setSortingEnabled(false);
+        const int row = table_->rowCount();
+        table_->insertRow(row);
+        auto* label = new QTableWidgetItem(QString::fromUtf8(kMw3PeerPendingIdentity));
+        label->setData(Qt::UserRole, key);
+        label->setToolTip(QStringLiteral("Tráfego recorrente. Pode ser um jogador, relay ou serviço. Identidade e host desconhecidos."));
+        table_->setItem(row, 0, label);
+        table_->setItem(row, 1, new QTableWidgetItem(ip));
+        table_->setItem(row, 2, new QTableWidgetItem(QString::number(port)));
+        table_->setItem(row, 3, new QTableWidgetItem(QStringLiteral("—")));
+        table_->setSortingEnabled(sorting);
+        filterRows();
+        status_->setText(QStringLiteral("MW3 | %1 endpoints UDP recorrentes | host desconhecido")
+                             .arg(table_->rowCount()));
+    }
 
     void upsertPartyPlayerRow(const PartyPlayerInfo& player,
                               const QSet<QString>& ambiguousEndpoints) {
         const QString identityKey = player.steamId != 0
             ? QStringLiteral("steam:%1").arg(player.steamId)
-            : QStringLiteral("party:%1|%2|%3|%4")
+            : QStringLiteral("party:%1|%2|%3|%4|%5")
                 .arg(player.name, player.externalIp)
                 .arg(player.externalPort)
-                .arg(player.internalIp + QLatin1Char(':') + QString::number(player.internalPort));
+                .arg(player.internalIp + QLatin1Char(':') + QString::number(player.internalPort))
+                .arg(player.wirePlayerId);
 
         const bool hasExternal =
             !player.externalIp.isEmpty() && player.externalIp != QLatin1String("0.0.0.0") &&
@@ -7574,34 +7626,6 @@ private:
             : QStringLiteral("Identidade da linha: SteamID quando disponivel."));
         table_->setSortingEnabled(sorting);
         filterRows();
-    }
-
-    void refreshHostColumn() {
-        for (int row = 0; row < table_->rowCount(); ++row) {
-            if (!table_->item(row, 1))
-                continue;
-            const QString ip = table_->item(row, 1)->text();
-            if (!table_->item(row, 3))
-                table_->setItem(row, 3, new QTableWidgetItem());
-            const QString port = table_->item(row, 2)
-                ? table_->item(row, 2)->text() : QString();
-            const bool hostKnown = !hostIp_.isEmpty() || !hostInternalIp_.isEmpty();
-            const QString identityKey = table_->item(row, 0)
-                ? table_->item(row, 0)->data(Qt::UserRole).toString() : QString();
-            if (identityKey.startsWith(QStringLiteral("steam:")) ||
-                identityKey.startsWith(QStringLiteral("party:"))) {
-                const bool playerIsHost = table_->item(row, 0)->data(Qt::UserRole + 1).toBool();
-                table_->item(row, 3)->setText(!hostKnown ? QStringLiteral("—")
-                    : (playerIsHost ? QStringLiteral("SIM") : QStringLiteral("NÃO")));
-            } else {
-                const bool isHost =
-                    (ip == hostIp_ && (hostPort_ == 0 || port.toUShort() == hostPort_)) ||
-                    (ip == hostInternalIp_ &&
-                     (hostInternalPort_ == 0 || port.toUShort() == hostInternalPort_));
-                table_->item(row, 3)->setText(!hostKnown ? QStringLiteral("—")
-                    : (isHost ? QStringLiteral("SIM") : QStringLiteral("NÃO")));
-            }
-        }
     }
 
     void readNicksFromMemory() {
@@ -7679,19 +7703,38 @@ private:
             QStringLiteral("CSV (*.csv)"));
         if (path.isEmpty())
             return;
-        QFile f(path);
-        if (!f.open(QIODevice::WriteOnly | QIODevice::Text))
-            return;
-        QTextStream out(&f);
-        out << "Nickname,IP,Porta,Host\n";
+        QSaveFile file(path);
+        if (file.open(QIODevice::WriteOnly)) {
+            const QByteArray data = csvText().toUtf8();
+            if (file.write(data) == data.size() && file.commit()) {
+                status_->setText(QStringLiteral("CSV salvo em %1").arg(path));
+                return;
+            }
+        }
+        QMessageBox::warning(this, QStringLiteral("CSV"),
+            QStringLiteral("Falha ao salvar o arquivo. ") + file.errorString());
+    }
+
+    QString csvText() const {
+        QString csv;
+        QTextStream out(&csv);
+        const bool withSource = game_ == GameKind::MW3 || localList_.imported.isValid();
+        out << "Nickname,IP,Porta,Host" << (withSource ? ",Origem\n" : "\n");
+        for (const auto& name : localList_.names)
+            out << mwdiag::csvCell(name) << ",,,," << mwdiag::csvCell(localList_.source) << "\n";
         for (int r = 0; r < table_->rowCount(); ++r) {
             QStringList cols;
             for (int c = 0; c < 4; ++c) {
-                const QString v = table_->item(r, c) ? table_->item(r, c)->text() : QString();
-                cols << QStringLiteral("\"%1\"").arg(QString(v).replace(QLatin1Char('"'), QStringLiteral("\"\"")));
+                QString value = table_->item(r, c) ? table_->item(r, c)->text() : QString();
+                if (isPendingRow(r) && (c == 0 || c == 3)) value.clear();
+                cols << mwdiag::csvCell(value);
             }
+            if (withSource) cols << mwdiag::csvCell(isPendingRow(r)
+                ? QStringLiteral("UDP sem identidade") : QStringLiteral("Jogo"));
             out << cols.join(QLatin1Char(',')) << "\n";
         }
+        out.flush();
+        return csv;
     }
 
     void filterRows() {
@@ -9591,13 +9634,16 @@ private:
         lastForceHostReport_ = report.join(QLatin1Char('\n'));
         if (saveReportButton_) saveReportButton_->setEnabled(true);
         QApplication::clipboard()->setText(lastForceHostReport_);
+        bool saved = false;
+        const QString result = saveDiagnostic(QStringLiteral("mw2-lobby"), lastForceHostReport_, &saved);
         forceHostStatus_->setText(QStringLiteral("Relatorio completo copiado | %1 aprovados | %2 falhas | %3 avisos | %4 informacoes")
             .arg(passed).arg(failed).arg(warnings).arg(information));
         QMessageBox box(this);
-        box.setIcon(failed == 0 ? QMessageBox::Information : QMessageBox::Warning);
+        box.setIcon(saved && failed == 0 ? QMessageBox::Information : QMessageBox::Warning);
+        box.setTextFormat(Qt::PlainText);
         box.setWindowTitle(QStringLiteral("Relatorio automatico completo"));
         box.setText(QStringLiteral("Relatorio gerado e copiado. %1 testes aprovados, %2 falhas, %3 avisos e %4 informacoes.")
-            .arg(passed).arg(failed).arg(warnings).arg(information));
+            .arg(passed).arg(failed).arg(warnings).arg(information) + QLatin1Char('\n') + result);
         box.setDetailedText(lastForceHostReport_);
         box.exec();
     }
@@ -10307,13 +10353,18 @@ bool runForceHostProfileSelfTests(QString* failure) {
 
 int main(int argc, char* argv[]) {
     if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--self-test")) {
+        QApplication app(argc, argv);
         QString failure;
-        if (runPartystateParserSelfTests(&failure) &&
+        if (runDiagnosticIoSelfTests(&failure) &&
+            runMw3LogSelfTests(&failure) &&
+            mw3list::selfTest(&failure) &&
+            runPartystateParserSelfTests(&failure) &&
             runResearchGuardSelfTests(&failure) &&
             runProcessDiagnosticSelfTests(&failure) &&
             runCapstoneX64SelfTests(&failure) &&
             runForceHostProfileSelfTests(&failure) &&
-            runMw2SteamNatMigrationProfileSelfTests(&failure)) {
+            runMw2SteamNatMigrationProfileSelfTests(&failure) &&
+            MainWindow(true).testRosterUi(&failure)) {
             QFile::remove(QStringLiteral("partystate-self-test-failure.txt"));
             return 0;
         }
