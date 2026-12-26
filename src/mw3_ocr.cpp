@@ -13,10 +13,13 @@ namespace mw3ocr {
 namespace {
 struct Library {
     HMODULE module;
-    explicit Library(const QString& path)
-        : module(LoadLibraryExW(path.toStdWString().c_str(), nullptr,
-            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32 |
-            LOAD_LIBRARY_SEARCH_APPLICATION_DIR)) {}
+    DWORD error;
+    explicit Library(const QString& path) {
+        const auto native = QDir::toNativeSeparators(path).toStdWString();
+        module = LoadLibraryExW(native.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
+            LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
+        error = module ? ERROR_SUCCESS : GetLastError();
+    }
     Library(const Library&) = delete;
     Library& operator=(const Library&) = delete;
     ~Library() { if (module) FreeLibrary(module); }
@@ -59,16 +62,19 @@ Result readColumn(QImage crop) {
         "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2")
         return {{}, QStringLiteral("O arquivo de reconhecimento está danificado. Extraia novamente o ZIP.")};
 
+    // Use native, absolute paths and keep Leptonica loaded for the engine lifetime.
+    const Library lept(dir.absoluteFilePath(QStringLiteral("leptonica-1.82.0.dll")));
+    if (!lept.module)
+        return {{}, QStringLiteral("Leptonica indisponível (Windows %1). Confira a pasta ocr e o Visual C++ x64.").arg(lept.error)};
     const Library tess(dir.absoluteFilePath(QStringLiteral("tesseract50.dll")));
     if (!tess.module)
-        return {{}, QStringLiteral("Não foi possível carregar o Tesseract. Confira as DLLs da pasta ocr e o Visual C++ x64.")};
-    // Tesseract 5 C ABI, include/tesseract/capi.h. Use the memory API so that
-    // a non-ASCII installation path never needs to pass through the C runtime.
+        return {{}, QStringLiteral("Tesseract indisponível (Windows %1). Confira a pasta ocr e o Visual C++ x64.").arg(tess.error)};
+    // The packaged native binary exposes Init3, not the newer in-memory Init5.
     struct Api;
-    using Init = int(*)(Api*, const char*, int, const char*, int, char**, int, char**, char**, size_t, int);
+    using Init = int(*)(Api*, const char*, const char*);
     const auto create = tess.symbol<Api*(*)()>("TessBaseAPICreate");
     const auto release = tess.symbol<void(*)(Api*)>("TessBaseAPIDelete");
-    const auto init = tess.symbol<Init>("TessBaseAPIInit5");
+    const auto init = tess.symbol<Init>("TessBaseAPIInit3");
     const auto layout = tess.symbol<void(*)(Api*, int)>("TessBaseAPISetPageSegMode");
     const auto setImage = tess.symbol<void(*)(Api*,const unsigned char*,int,int,int,int)>("TessBaseAPISetImage");
     const auto getText = tess.symbol<char*(*)(Api*)>("TessBaseAPIGetUTF8Text");
@@ -76,9 +82,9 @@ Result readColumn(QImage crop) {
     if (!create || !release || !init || !layout || !setImage || !getText || !freeText)
         return {{}, QStringLiteral("A biblioteca OCR não corresponde à versão do pacote.")};
     const std::unique_ptr<Api, void(*)(Api*)> engine(create(), release);
-    if (!engine || init(engine.get(), bytes.constData(), int(bytes.size()), "eng", 1,
-                        nullptr, 0, nullptr, nullptr, 0, 0) != 0)
-        return {{}, QStringLiteral("Falha ao iniciar o modelo local de leitura.")};
+    const auto dataDir = QDir::toNativeSeparators(dir.absolutePath()).toLocal8Bit();
+    if (!engine || init(engine.get(), dataDir.constData(), "eng") != 0)
+        return {{}, QStringLiteral("Falha ao iniciar o OCR. Extraia o ZIP em um caminho simples, sem caracteres especiais.")};
     const auto frame = prepare(std::move(crop));
     layout(engine.get(), 6);  // PSM_SINGLE_BLOCK
     setImage(engine.get(), frame.constBits(), frame.width(), frame.height(), 1, int(frame.bytesPerLine()));
