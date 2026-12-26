@@ -5755,7 +5755,9 @@ public:
         connect(autoCaptureCheck_, &QCheckBox::toggled, this, [this](bool enabled) {
             manualCaptureStopSuppressed_ = false;
             autoCaptureAttemptedPid_ = 0;
-            if (!enabled && running_)
+            if (!enabled && roomDiagnosticMode_)
+                finishRoomDiagnostic();
+            else if (!enabled && running_)
                 stopCapture(false);
             else if (enabled)
                 monitorGameProcess();
@@ -5789,6 +5791,13 @@ public:
             return false;
         };
         updateDetectedGameUi(GameKind::MW3, QStringLiteral("offline"));
+        const auto mw3Report = buildRoomDiagnosticReport();
+        if (!mw3Report.startsWith(QStringLiteral("MW3 (iw5mp.exe)")) ||
+            mw3Report.contains(QStringLiteral("IW4x")) ||
+            mw3Report.contains(QStringLiteral("partystate")) ||
+            !mw3Report.contains(QStringLiteral("\nHost da partida: nao confirmado\n")) ||
+            !mw3Report.contains(QStringLiteral("\nTOTAIS: ")))
+            return fail(QStringLiteral("incorrect MW3 diagnostic or missing newlines"));
         const QString ip = QStringLiteral("192.0.2.15");
         showPendingEndpoint(ip, 3001);
         showPendingEndpoint(ip, 3001);
@@ -5822,6 +5831,11 @@ public:
             return fail(QStringLiteral("failed to recover from log rotation"));
         resetPlayerSessionUi();
         updateDetectedGameUi(GameKind::MW2, QStringLiteral("offline"));
+        const auto mw2Report = buildRoomDiagnosticReport();
+        if (!mw2Report.startsWith(QStringLiteral("MW2 (iw4mp.exe)")) ||
+            !mw2Report.contains(QStringLiteral("\nHost no cabecalho partystate: ")) ||
+            !mw2Report.contains(QStringLiteral("\nTOTAIS: ")))
+            return fail(QStringLiteral("missing MW2 diagnostic fields"));
         if (table_->rowCount() || !watchedLog_.isEmpty() || !localList_.names.isEmpty() || !localRoster_->isHidden() ||
             mw2Controls_->isHidden() || csvText() != QStringLiteral("Nickname,IP,Porta,Host\n"))
             return fail(QStringLiteral("session state leaked between games"));
@@ -5892,6 +5906,7 @@ private:
     pcap_dumper_t* roomDiagnosticDumper_{};
     QString roomDiagnosticCapturePath_;
     bool roomDiagnosticMode_ = false;
+    bool roomFlushOk_ = false;
     QSet<QString> localIPv4_;
     int captureLinkType_ = DLT_EN10MB;
     QMap<QString, Ipv4FragmentAssembly> fragmentCache_;
@@ -6039,7 +6054,9 @@ private:
                 stopMw2SteamNatMigrationPattern();
             if (forceHostButton_)
                 forceHostButton_->setEnabled(false);
-            if (running_ || captureThread_.joinable())
+            if (roomDiagnosticMode_)
+                finishRoomDiagnostic(false);
+            else if (running_ || captureThread_.joinable())
                 stopCapture(false);
             if (monitoredProcessId_ != 0 || game_ != GameKind::Unknown) {
                 resetPlayerSessionUi();
@@ -6061,7 +6078,9 @@ private:
                 stopForceHost();
             if (steamNatMigrationProcessId_ != 0)
                 stopMw2SteamNatMigrationPattern();
-            if (running_ || captureThread_.joinable())
+            if (roomDiagnosticMode_)
+                finishRoomDiagnostic(false);
+            else if (running_ || captureThread_.joinable())
                 stopCapture(false);
             resetPlayerSessionUi();
             monitoredProcessId_ = pid;
@@ -6133,10 +6152,15 @@ private:
 
     QString buildRoomDiagnosticReport() const {
         QStringList report;
-        report << QStringLiteral("MW2 / IW4x - DIAGNOSTICO DE SALA (CAPTURA UDP AMPLA)");
+        const QString gameName = game_ == GameKind::MW3 ? QStringLiteral("MW3 (iw5mp.exe)")
+            : game_ == GameKind::MW2 ? QStringLiteral("MW2 (iw4mp.exe)")
+                                     : QStringLiteral("Jogo nao identificado");
+        report << gameName + QStringLiteral(" - DIAGNOSTICO DE SALA (CAPTURA UDP AMPLA)");
+        report << QStringLiteral("Versao do aplicativo: %1").arg(QString::fromLatin1(MW2_LOBBY_ADMIN_GIT_COMMIT));
         report << QStringLiteral("Modo: somente leitura; nenhuma memoria do jogo foi alterada.");
         report << QStringLiteral("Filtro de captura: UDP IPv4, sem restricao por porta de jogo.");
-        report << QStringLiteral("Portas 28960, 3000 e 3001 nao sao tratadas como obrigatorias.");
+        report << QStringLiteral("A captura ampla pode incluir outros aplicativos. A tabela exclui datagramas sem dados.");
+        report << QStringLiteral("O volume de trafego nao comprova o uso de Force Host.");
         report << QStringLiteral("Inicio: %1").arg(
             trafficCaptureStartedAtMs_ > 0
                 ? QDateTime::fromMSecsSinceEpoch(trafficCaptureStartedAtMs_).toString(Qt::ISODate)
@@ -6146,20 +6170,25 @@ private:
             localIPv4_.isEmpty() ? QStringLiteral("(nao identificados)")
                                  : QStringList(localIPv4_.values()).join(QStringLiteral(", ")));
         report << QStringLiteral("Endpoints remotos observados: %1").arg(stats_.size());
-        report << QStringLiteral("Lobby ID (se anunciado por partystate): 0x%1")
-                      .arg(lobbyId_, 0, 16);
-        report << QStringLiteral("Host no cabecalho partystate: %1").arg(
-            !hostIp_.isEmpty() && hostPort_ != 0
-                ? QStringLiteral("%1:%2").arg(hostIp_).arg(hostPort_)
-                : QStringLiteral("(nao identificado por partystate)"));
-        report << QStringLiteral("Host interno no cabecalho: %1").arg(
-            !hostInternalIp_.isEmpty() && hostInternalPort_ != 0
-                ? QStringLiteral("%1:%2").arg(hostInternalIp_).arg(hostInternalPort_)
-                : QStringLiteral("(nao identificado por partystate)"));
-        report << QStringLiteral("Partystate recente: %1").arg(
-            lastPartystateAtMs_ > 0
-                ? QDateTime::fromMSecsSinceEpoch(lastPartystateAtMs_).toString(Qt::ISODate)
-                : QStringLiteral("nao observado"));
+        if (game_ == GameKind::MW2) {
+            report << QStringLiteral("Lobby ID (se anunciado por partystate): 0x%1")
+                          .arg(lobbyId_, 0, 16);
+            report << QStringLiteral("Host no cabecalho partystate: %1").arg(
+                !hostIp_.isEmpty() && hostPort_ != 0
+                    ? QStringLiteral("%1:%2").arg(hostIp_).arg(hostPort_)
+                    : QStringLiteral("(nao identificado por partystate)"));
+            report << QStringLiteral("Host interno no cabecalho: %1").arg(
+                !hostInternalIp_.isEmpty() && hostInternalPort_ != 0
+                    ? QStringLiteral("%1:%2").arg(hostInternalIp_).arg(hostInternalPort_)
+                    : QStringLiteral("(nao identificado por partystate)"));
+            report << QStringLiteral("Partystate recente: %1").arg(
+                lastPartystateAtMs_ > 0
+                    ? QDateTime::fromMSecsSinceEpoch(lastPartystateAtMs_).toString(Qt::ISODate)
+                    : QStringLiteral("nao observado"));
+        } else {
+            report << QStringLiteral("Host da partida: nao confirmado");
+            report << QStringLiteral("Os dados UDP nao confirmam nomes, servidor ou dono da sala.");
+        }
         report << QStringLiteral("");
         report << QStringLiteral("ENDPOINTS UDP (IP:PORTA REMOTO):");
         report << QStringLiteral("Endpoint | Enviados | Recebidos | Bytes enviados | Bytes recebidos | Nick conhecido | OOB enviados | OOB recebidos | Playlist protobuf/hash");
@@ -6209,11 +6238,15 @@ private:
         report << QStringLiteral("- IP:porta representa o endpoint observado pelo seu computador, possivelmente apos NAT.");
         report << QStringLiteral("- Maior volume de trafego nao prova, isoladamente, que um endpoint seja o host.");
         report << QStringLiteral("- O roster e o host so sao marcados quando os dados do protocolo fornecem evidencia suficiente.");
-        report << QStringLiteral("- playlistResponse e analisado apenas como protobuf/hash: hash Jenkins e calculado sobre o buffer comprimido; o programa nao solicita playlist, nao valida senha e nao injeta a playlist no jogo.");
-        report << QStringLiteral("- CUIDADO COM PCAP: no fluxo IW4x, getplaylist carrega a senha no corpo OOB UDP; o PCAP bruto pode conter essa senha. Restrinja o acesso ao arquivo e sanitize-o antes de compartilhar.");
-        report << QStringLiteral("- A validacao do hash nao comprova que o payload descomprimido e uma playlist semantica valida; o IW4x executa adicionalmente zlib inflate e Playlist_ParsePlaylists.");
+        if (game_ == GameKind::MW2) {
+            report << QStringLiteral("- playlistResponse e analisado apenas como protobuf/hash: hash Jenkins e calculado sobre o buffer comprimido; o programa nao solicita playlist, nao valida senha e nao injeta a playlist no jogo.");
+            report << QStringLiteral("- CUIDADO COM PCAP: no fluxo IW4x, getplaylist carrega a senha no corpo OOB UDP; o PCAP bruto pode conter essa senha. Restrinja o acesso ao arquivo e sanitize-o antes de compartilhar.");
+            report << QStringLiteral("- A validacao do hash nao comprova que o payload descomprimido e uma playlist semantica valida; o IW4x executa adicionalmente zlib inflate e Playlist_ParsePlaylists.");
+        } else {
+            report << QStringLiteral("- Preserve o PCAP em local privado. Ele pode conter dados de outras aplicacoes.");
+        }
         report << QStringLiteral("- O PCAP salvo contem os pacotes capturados na interface selecionada e pode ser aberto no Wireshark.");
-        return report.join(QLatin1Char('\\n'));
+        return report.join(QLatin1Char('\n'));
     }
 
     QString bestObservedIw4xEndpoint() const {
@@ -6773,13 +6806,14 @@ private:
         QDir().mkpath(directory);
         const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
         const QString path = QFileDialog::getSaveFileName(
-            this, QStringLiteral("Salvar captura da sala IW4x + Steam"),
+            this, QStringLiteral("Salvar captura da sala"),
             QDir(directory).filePath(QStringLiteral("mw-lobby-diagnostic-%1.pcap").arg(stamp)),
             QStringLiteral("Captura PCAP (*.pcap)"));
         if (path.isEmpty())
             return;
         if (running_)
             stopCapture(false);
+        roomFlushOk_ = false;
         roomDiagnosticCapturePath_ = path;
         roomDiagnosticMode_ = true;
         startCapture(false);
@@ -6792,10 +6826,10 @@ private:
         diagnosticButton_->setText(QStringLiteral("Finalizar diagnóstico"));
         diagnosticButton_->setEnabled(true);
         status_->setText(QStringLiteral(
-            "Diagnostico amplo ativo: capturando UDP sem filtro de porta. Entre na sala IW4x + Steam."));
+            "Diagnóstico amplo ativo. Entre na sala e clique em Finalizar diagnóstico ao terminar."));
     }
 
-    void finishRoomDiagnostic() {
+    void finishRoomDiagnostic(bool interactive = true) {
         if (!roomDiagnosticMode_)
             return;
         stopCapture(false);
@@ -6805,18 +6839,29 @@ private:
             diagnosticButton_->setEnabled(true);
         }
         const QString report = buildRoomDiagnosticReport();
-        QApplication::clipboard()->setText(report);
+        if (interactive) QApplication::clipboard()->setText(report);
         const QString reportPath = roomDiagnosticCapturePath_ + QStringLiteral(".txt");
-        QFile reportFile(reportPath);
-        if (reportFile.open(QIODevice::WriteOnly | QIODevice::Text)) {
-            reportFile.write(report.toUtf8());
-            reportFile.close();
-        }
-        QMessageBox::information(this, QStringLiteral("Diagnostico concluido"),
-            QStringLiteral("Captura salva em:\\n%1\\n\\nRelatorio salvo em:\\n%2\\n\\nO relatorio tambem foi copiado para a area de transferencia.")
-                .arg(roomDiagnosticCapturePath_, reportPath));
-        status_->setText(QStringLiteral("Diagnostico concluido. PCAP e relatorio TXT salvos."));
+        QSaveFile reportFile(reportPath);
+        const auto bytes = report.toUtf8();
+        const bool txtOk = reportFile.open(QIODevice::WriteOnly) &&
+            reportFile.write(bytes) == bytes.size() && reportFile.commit();
+        const bool pcapOk = roomFlushOk_ && QFileInfo(roomDiagnosticCapturePath_).size() > 24;
+        QStringList messages;
+        messages << (pcapOk ? QStringLiteral("PCAP salvo em %1").arg(roomDiagnosticCapturePath_)
+                            : QStringLiteral("PCAP vazio ou com falha de gravação. Confira %1").arg(roomDiagnosticCapturePath_));
+        messages << (txtOk ? QStringLiteral("Relatório salvo em %1").arg(reportPath)
+                           : QStringLiteral("Falha ao salvar %1. %2").arg(reportPath, reportFile.errorString()));
+        if (interactive) messages << QStringLiteral("O relatório foi copiado para a área de transferência.");
+        const bool ok = pcapOk && txtOk;
+        const QString summary = ok ? QStringLiteral("Diagnóstico salvo em PCAP e TXT.")
+                                   : QStringLiteral("Diagnóstico incompleto. Verifique os arquivos.");
         roomDiagnosticCapturePath_.clear();
+        status_->setText(summary);
+        if (!interactive && ok) return;
+        QMessageBox box(ok ? QMessageBox::Information : QMessageBox::Warning, summary,
+                        messages.join(QLatin1Char('\n')), QMessageBox::Ok, this);
+        box.setTextFormat(Qt::PlainText);
+        box.exec();
     }
 
     void startCapture(bool automatic = false) {
@@ -6910,7 +6955,7 @@ private:
             status_->setText(QStringLiteral("Falha ao compilar filtro UDP: %1").arg(error));
             if (!automatic)
                 QMessageBox::critical(this, QStringLiteral("Filtro Npcap"),
-                    QStringLiteral("Nao foi possivel compilar o filtro de captura UDP.\\n\\n%1")
+                    QStringLiteral("Nao foi possivel compilar o filtro de captura UDP.\n\n%1")
                         .arg(error));
             return;
         }
@@ -6926,7 +6971,7 @@ private:
             status_->setText(QStringLiteral("Falha ao instalar filtro UDP: %1").arg(error));
             if (!automatic)
                 QMessageBox::critical(this, QStringLiteral("Filtro Npcap"),
-                    QStringLiteral("Nao foi possivel instalar o filtro de captura UDP.\\n\\n%1")
+                    QStringLiteral("Nao foi possivel instalar o filtro de captura UDP.\n\n%1")
                         .arg(error));
             return;
         }
@@ -6972,7 +7017,10 @@ private:
                 QMetaObject::invokeMethod(self, [self, captureError, captureGeneration] {
                     if (!self || self->captureGeneration_.load() != captureGeneration)
                         return;
-                    self->stopCapture(false);
+                    if (self->roomDiagnosticMode_)
+                        self->finishRoomDiagnostic(false);
+                    else
+                        self->stopCapture(false);
                     if (!captureError.isEmpty())
                         self->status_->setText(
                             QStringLiteral("Falha na captura: %1").arg(captureError));
@@ -6994,7 +7042,7 @@ private:
         if (captureThread_.joinable())
             captureThread_.join();
         if (roomDiagnosticDumper_) {
-            pcap_dump_flush(roomDiagnosticDumper_);
+            roomFlushOk_ = pcap_dump_flush(roomDiagnosticDumper_) == 0;
             pcap_dump_close(roomDiagnosticDumper_);
             roomDiagnosticDumper_ = nullptr;
         }
