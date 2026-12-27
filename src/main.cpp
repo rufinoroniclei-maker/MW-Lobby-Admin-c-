@@ -104,6 +104,7 @@ struct EndpointStats {
     quint32 lastPlaylistExpectedHash = 0;
     quint32 lastPlaylistComputedHash = 0;
     QString lastPlaylistStatus;
+    mw3diag::History local3074;
 };
 
 bool ensureNpcapRuntime() {
@@ -5650,6 +5651,7 @@ public:
         // Interface principal: controles operacionais, sem botoes de teste/sondas internas.
         auto* gameRow = new QHBoxLayout();
         gameLabel_ = new QLabel(QStringLiteral("Jogo: detectando MW2 ou MW3 Steam x64..."));
+        gameLabel_->setWordWrap(true);
         autoCaptureCheck_ = new QCheckBox(QStringLiteral("Captura automatica"));
         autoCaptureCheck_->setChecked(true);
         gameRow->addWidget(gameLabel_, 1);
@@ -5817,12 +5819,47 @@ public:
             reversed.local3074Remote3075 != 2 || reversed.udp != 8 || reversed.empty != 1 ||
             reversed.noLocalEnd != 2 || reversed.twoLocalEnds != 1)
             return fail(QStringLiteral("MW3 local and remote port direction"));
+        mw3diag::Comparison check;
+        if (check.pattern() != mw3diag::Pattern::Insufficient)
+            return fail(QStringLiteral("MW3 empty traffic"));
+        check.add({12, 0, 200, 0});
+        if (check.pattern() != mw3diag::Pattern::Insufficient)
+            return fail(QStringLiteral("MW3 one-way traffic"));
+        check.add({5, 10, 300, 400});
+        if (check.pattern() != mw3diag::Pattern::Split)
+            return fail(QStringLiteral("MW3 different leaders"));
+        check.add({12, 15, 350, 500}, true);
+        if (check.pattern() != mw3diag::Pattern::Split || check.alternativePort())
+            return fail(QStringLiteral("MW3 tie"));
+        check.add({13, 16, 400, 450}, true);
+        if (check.pattern() != mw3diag::Pattern::Packets || !check.alternativePort())
+            return fail(QStringLiteral("MW3 bytes differ"));
+        check.add({18, 25, 500, 700});
+        if (check.pattern() != mw3diag::Pattern::PacketsAndBytes || check.alternativePort())
+            return fail(QStringLiteral("MW3 shared maxima"));
+        auto& history = stats_[QStringLiteral("test")].local3074;
+        history.alternativePort = true;
+        history.add(10, true, 100);
+        history.add(10, false, 50);
+        history.add(10, true, 100);
+        if (history.recent(24).sent != 2 || history.recent(25).sent != 0 ||
+            history.recent(9).received != 0 || history.whole.receivedBytes != 50)
+            return fail(QStringLiteral("MW3 sliding window"));
+        history.add(25, false, 80);
+        if (history.recent(25).receivedBytes != 80 || history.recent(25).sent != 0 ||
+            !buildRoomDiagnosticReport().contains(QStringLiteral("captura inteira | mesmo líder em pacotes e bytes | porta remota alternativa")) ||
+            !buildRoomDiagnosticReport().contains(QStringLiteral("Force Host não confirmado")))
+            return fail(QStringLiteral("MW3 rotation and host summary"));
+        stats_.clear();
         const auto mw3Report = buildRoomDiagnosticReport();
         if (!mw3Report.startsWith(QStringLiteral("MW3 (iw5mp.exe)")) ||
             !mw3Report.contains(QStringLiteral("captura ampla: 4 | porta 3074: 3 | uma ponta: 2 | ambas: 1")) ||
             !mw3Report.contains(QStringLiteral("só local 1 | só remota 1 | ambas 1 | lado indeterminado 0")) ||
             !mw3Report.contains(QStringLiteral("3074 local e 3075 remota 1")) ||
             !mw3Report.contains(QStringLiteral("sem ponta local 1 | duas pontas locais 0 | sem dados 1")) ||
+            !mw3Report.contains(QStringLiteral("captura inteira | dados insuficientes")) ||
+            mw3Report.contains(QStringLiteral("porta remota alternativa")) ||
+            !mw3Report.contains(QStringLiteral("NAT aberto e UDP 3074 aberta")) ||
             mw3Report.contains(QStringLiteral("IW4x")) ||
             mw3Report.contains(QStringLiteral("partystate")) ||
             !mw3Report.contains(QStringLiteral("\nHost da partida: nao confirmado\n")) ||
@@ -6323,6 +6360,45 @@ private:
         report << QStringLiteral("A captura UDP não registra as chamadas locais de lobby da Steam.");
     }
 
+    mw3diag::Comparison trafficPattern(bool recent) const {
+        mw3diag::Comparison comparison;
+        const auto now = QDateTime::currentSecsSinceEpoch();
+        for (const auto& row : stats_) {
+            const auto& h = row.local3074;
+            comparison.add(recent ? h.recent(now) : h.whole, h.alternativePort);
+        }
+        return comparison;
+    }
+
+    static QString describeTraffic(const mw3diag::Comparison& result) {
+        if (result.pattern() == mw3diag::Pattern::Insufficient)
+            return QStringLiteral("dados insuficientes");
+        if (!result.hasLeader()) return QStringLiteral("empate ou líderes diferentes");
+        auto summary = result.pattern() == mw3diag::Pattern::PacketsAndBytes
+            ? QStringLiteral("mesmo líder em pacotes e bytes")
+            : QStringLiteral("mesmo líder em pacotes, bytes divergentes ou empatados");
+        summary += result.alternativePort()
+            ? QStringLiteral(" | porta remota alternativa | Force Host não confirmado")
+            : QStringLiteral(" | porta remota 3074");
+        return summary;
+    }
+
+    void appendMw3TrafficSummary(QStringList& report) const {
+        report << QStringLiteral("Regra de host por tráfego | maior envio e recebimento na UDP 3074 local");
+        report << QStringLiteral("Últimos 15 s | ") + describeTraffic(trafficPattern(true));
+        report << QStringLiteral("Na captura inteira | ") + describeTraffic(trafficPattern(false));
+        report << QStringLiteral("Critérios locais de elegibilidade | NAT aberto e UDP 3074 aberta");
+        bool bound = false;
+        {
+            std::lock_guard<std::mutex> lock(gameUdpPortsMutex_);
+            bound = monitoredProcessId_ && udpPortsProcessId_ == monitoredProcessId_ &&
+                    activeGameUdpPorts_.contains(3074);
+        }
+        report << (bound ? QStringLiteral("UDP 3074 vinculada ao processo local do MW3")
+                         : QStringLiteral("Vínculo da UDP 3074 ao processo local do MW3 não observado"));
+        report << QStringLiteral("NAT e acesso externo à porta | não medidos");
+    }
+
     QString buildRoomDiagnosticReport() const {
         QStringList report;
         const QString gameName = game_ == GameKind::MW3 ? QStringLiteral("MW3 (iw5mp.exe)")
@@ -6365,6 +6441,7 @@ private:
                 report << QStringLiteral("UDP válidos na captura ampla: %1 | porta 3074: %2 | uma ponta: %3 | ambas: %4")
                     .arg(roomTotals_.udp).arg(roomTotals_.matching()).arg(roomTotals_.oneSide).arg(roomTotals_.bothSides);
                 appendMw3PortSummary(report, roomTotals_);
+                appendMw3TrafficSummary(report);
                 report << QStringLiteral("Totais da interface, inclusive datagramas vazios e tráfego de outros aplicativos.");
                 if (localList_.imported.isValid()) report << localList_.title(false);
             }
@@ -6784,7 +6861,15 @@ private:
         const auto state = !running_ ? QStringLiteral("captura parada") :
             totals.matching() == 0 ? QStringLiteral("aguardando UDP 3074") :
             QStringLiteral("UDP 3074 em qualquer ponta %1").arg(totals.matching());
-        gameLabel_->setText(QStringLiteral("MW3 Steam | ") + state +
+        QString signalText;
+        if (running_) {
+            const auto pattern = trafficPattern(true);
+            if (pattern.hasLeader())
+                signalText = pattern.alternativePort()
+                    ? QStringLiteral(" | Host provável por tráfego · porta remota alternativa")
+                    : QStringLiteral(" | Host provável por tráfego · UDP remota 3074");
+        }
+        gameLabel_->setText(QStringLiteral("MW3 Steam | ") + state + signalText +
             QStringLiteral(" | ") + mw3source::describe(sourceState_));
     }
 
@@ -6994,6 +7079,7 @@ private:
         report << QStringLiteral("UDP 3074 na interface: %1 | uma ponta: %2 | ambas: %3")
             .arg(totals.matching()).arg(totals.oneSide).arg(totals.bothSides);
         appendMw3PortSummary(report, totals);
+        appendMw3TrafficSummary(report);
         report << QStringLiteral("A captura UDP não confirma a identidade dos jogadores ou o host.");
         if (!localList_.imported.isValid()) report << QStringLiteral("Lista MW3 indisponível.");
         if (localList_.imported.isValid()) report << QString() << localReport();
@@ -7662,6 +7748,8 @@ private:
             return;
 
         const quint64 trafficBytes = static_cast<quint64>(udpLength);
+        const bool mw3Local3074 = game_ == GameKind::MW3 && srcLocal != dstLocal &&
+                                  (srcLocal ? srcPort : dstPort) == 3074;
         const qint64 packetObservedAtMs = QDateTime::currentMSecsSinceEpoch();
         QMetaObject::invokeMethod(self, [self, remoteIp, remotePort,
                                          partyPlayers, rosterNames, ambiguousPartyEndpoints,
@@ -7676,7 +7764,7 @@ private:
                                          pendingFirstHalfAvailable, pendingFirstHalfCount,
                                          pendingFollowUpPackets, pendingStateAgeMs,
                                          endpointDirectionKnown, outgoing,
-                                         trafficBytes, packetObservedAtMs,
+                                         trafficBytes, packetObservedAtMs, mw3Local3074,
                                          isOobPacket, oobCommand,
                                          isPlaylistResponse, playlistEnvelopeDecoded,
                                          playlistHashMatches, playlistHasHashField,
@@ -7700,6 +7788,10 @@ private:
             }
             if (endpointDirectionKnown && !remoteIp.isEmpty() && remotePort != 0) {
                 EndpointStats& traffic = self->stats_[endpointKey(remoteIp, remotePort)];
+                if (mw3Local3074) {
+                    traffic.local3074.alternativePort = remotePort != 3074;
+                    traffic.local3074.add(packetObservedAtMs / 1000, outgoing, trafficBytes);
+                }
                 // UDP length counts the datagram (header + payload) once after
                 // IPv4 fragment reassembly; it is not Ethernet wire size.
                 if (outgoing) {
