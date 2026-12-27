@@ -54,9 +54,9 @@ A licença MIT deste repositório não substitui nem amplia as licenças de bibl
 
 This branch introduces a conservative UI and packet-processing pass:
 
-- The main table now contains only **confirmed** player records and has four columns: Nickname, IP, Port, Host.
-- Unidentified network endpoints are kept in internal counters rather than displayed as players.
-- The CSV export now matches the four visible columns.
+- The MW2 roster and the MW3 traffic table use distinct identity rules. MW3 traffic alone never confirms a player.
+- Recurring MW3 endpoints appear as unconfirmed traffic. Player names, when available, come from a separate local source.
+- The MW3 CSV adds an origin column. Local names have no assigned network address.
 - MW2 `partystate` decoding follows the supplied MW2KT source offsets, including the validation byte, host internal/external IPs and ports, UTF-8 names, and packet variants (`0x?4`, `0x?8`, `0x?9`). Split packets are merged by SteamID with a bounded timeout.
 - Host identity is read from the partystate header's external host IP; it is not inferred from member order.
 - Remote endpoint direction prefers local IPv4 addresses enumerated from Windows adapters, avoiding the previous mistake of treating a peer port (30000+) as the local game port. Ethernet VLAN tags and raw/loopback link types are also handled.
@@ -147,7 +147,7 @@ O Avast mantém revisão e whitelist próprias. Se um build for detectado incorr
 - Se a captura começar depois da primeira metade `0x?8`, continuações `0x?9` consecutivas são agora acumuladas por até 10 segundos, mesmo sem a primeira metade. A deduplicação usa SteamID; se ele não estiver disponível, usa endpoint e nickname. O diagnóstico mantém **Primeira metade 0x?8 disponivel: NAO** nesse cenário e mostra a idade real da sequência pendente.
 - Ao fechar o processo do jogo, a captura termina e o estado dos jogadores é limpo. Troca de processo/PID ou novo Lobby ID também inicia um contexto separado.
 - **Limitação conhecida:** ainda não há um marcador de fim de partida validado para esta build. Portanto, a aplicação não apaga a lista no intervalo entre partidas nem usa o pacote `0x?4` como sinal de fim: esse pacote significa roster completo. A captura permanece ativa enquanto `iw4mp.exe` estiver aberto e a lista é renovada por novos estados completos/Lobby IDs. A detecção precisa de fim de partida dentro do processo continua pendente de evidência de protocolo confiável.
-- A captura automática de jogadores é habilitada somente para MW2. O processo MW3 pode ser reconhecido na interface, mas o parser MW3 ainda não está validado.
+- A captura automática de tráfego funciona nos dois modos. O leitor de sessão do MW2 é exclusivo desse jogo. No MW3, a leitura direta de nomes e host em salas públicas continua pendente. Veja a [verificação das fontes do MW3](docs/mw3-fontes-2026-12-26.md).
 
 ## Prioridade Force Host — estado atual
 

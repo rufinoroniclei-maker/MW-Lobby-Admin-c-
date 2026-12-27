@@ -60,6 +60,7 @@
 #include <QSignalBlocker>
 #include "mw_diagnostics_tests.h"
 #include "mw3_list.h"
+#include "mw3_sources.h"
 
 #include <atomic>
 #include <thread>
@@ -5794,7 +5795,7 @@ public:
         };
         showLocalList({QStringLiteral("Lua"), QStringLiteral("Lua")}, QStringLiteral("log local"));
         search_->setText(QStringLiteral("ZZZ"));
-        if (localReport().count(QStringLiteral("  - Lua")) != 2 ||
+        if (localReport().count(QStringLiteral("  - [—] \"Lua\"")) != 2 ||
             !localReport().contains(QStringLiteral("log local")) || !csvText().contains(QStringLiteral("Lua")))
             return fail(QStringLiteral("offline list report lost source or duplicate names"));
         resetPlayerSessionUi();
@@ -5879,19 +5880,58 @@ public:
             return true;
         };
         const QByteArray first = R"({"success":true,"players":[{"name":"^1Lua"},{"name":"Sol","host":true}]})";
-        if (!publish(first) || !localReport().contains(QStringLiteral("[HOST] Sol")) ||
+        if (!publish(first) || !localReport().contains(QStringLiteral("[HOST] \"Sol\"")) ||
             !csvText().contains(QStringLiteral("\"Sol\",,,HOST,")) ||
             buildRoomDiagnosticReport().contains(QStringLiteral("Sol")) ||
             localList_.names.size() != 2 || localList_.names.first() != QStringLiteral("Lua") ||
             !publish(R"({"success":true,"players":[{"name":"Lua","host":true}]})") ||
-            !localRoster_->toPlainText().contains(QStringLiteral("[HOST] Lua")) ||
+            !localRoster_->toPlainText().contains(QStringLiteral("[HOST] \"Lua\"")) ||
             localReport().contains(QStringLiteral("Sol")) || !publish("{") || localList_.imported.isValid() ||
             !publish(first) || localList_.hostIndex != 1)
             return fail(QStringLiteral("MW3 state refresh, migration, departure or partial write"));
+        if (!publish(R"({"success":true,"players":[{"name":"[HOST] Lua"},{"name":"Sol","host":true}]})") ||
+            localList_.entry(0).startsWith(QStringLiteral("[HOST]")) ||
+            !localList_.entry(1).startsWith(QStringLiteral("[HOST]")) ||
+            !publish(R"({"success":true,"players":[]})") || sourceState_ != mw3source::State::Empty ||
+            !publish("{") || sourceState_ != mw3source::State::Invalid ||
+            !QFile::remove(autoStatePath_)) return fail(QStringLiteral("MW3 status or role label"));
+        refreshMw3Roster();
+        if (sourceState_ != mw3source::State::Missing || !publish(first) ||
+            sourceState_ != mw3source::State::Ready) return fail(QStringLiteral("MW3 recovery after file removal"));
         stateStart_ = QDateTime::currentDateTimeUtc().addSecs(5);
         refreshMw3Roster();
         if (localList_.imported.isValid() || csvText().contains(QStringLiteral("Lua")))
             return fail(QStringLiteral("stale lobby carried into new session"));
+        rosterSource_ = autoStatePath_;
+        stateFile_ = true;
+        refreshMw3Roster();
+        if (sourceState_ != mw3source::State::PriorSession || localList_.imported.isValid())
+            return fail(QStringLiteral("manually selected file predates monitored game"));
+        const auto now = QDateTime::currentDateTimeUtc();
+        if (mw3source::checkDate(now.addSecs(-31), now.addSecs(-60), now) != mw3source::State::Expired ||
+            mw3source::checkDate(now.addSecs(-30), now.addSecs(-60), now) != mw3source::State::Ready ||
+            mw3source::checkDate(now.addSecs(2), now.addSecs(-60), now) != mw3source::State::FutureDate)
+            return fail(QStringLiteral("MW3 source time boundaries"));
+        mw3source::Retry retry;
+        if (retry.due(0)) return fail(QStringLiteral("retry before failure"));
+        qint64 tick = 0;
+        for (const int delay : {3000, 6000, 12000}) {
+            retry.failed(tick);
+            tick += delay;
+            if (retry.due(tick-1) || !retry.due(tick)) return fail(QStringLiteral("MW3 retry delay"));
+        }
+        retry.failed(tick);
+        if (retry.due(tick+60000)) return fail(QStringLiteral("MW3 exceeded retry limit"));
+        const auto fakeExe = autoStatePath_; // only its parent directory is used
+        if (mw3source::inspectDemoDirectory(fakeExe, now, now) != mw3source::Demo::NoDirectory ||
+            !QDir(folder.path()).mkpath(QStringLiteral("main/demo"))) return fail(QStringLiteral("demo missing"));
+        QFile demo(folder.filePath(QStringLiteral("main/demo/test.demo")));
+        if (!demo.open(QIODevice::WriteOnly) || demo.write("test") != 4) return fail(demo.errorString());
+        demo.close();
+        const auto modifiedDemo = QFileInfo(demo).lastModified().toUTC();
+        if (mw3source::inspectDemoDirectory(fakeExe, modifiedDemo, modifiedDemo) != mw3source::Demo::Recent ||
+            mw3source::inspectDemoDirectory(fakeExe, modifiedDemo.addSecs(1), modifiedDemo.addSecs(2)) != mw3source::Demo::NoRecent)
+            return fail(QStringLiteral("MW3 replay timestamp"));
         resetPlayerSessionUi();
         if (mw3Totals().udp || !autoStatePath_.isEmpty())
             return fail(QStringLiteral("MW3 state carried into MW2"));
@@ -5939,6 +5979,9 @@ private:
     QString autoStatePath_;
     QDateTime stateStart_;
     bool stateFile_ = false;
+    mw3source::State sourceState_ = mw3source::State::Idle;
+    QDateTime sourceUpdated_;
+    mw3source::Retry captureRetry_;
     QByteArray lastRosterDigest_;
     QPushButton* detectButton_{};
     QCheckBox* autoCaptureCheck_{};
@@ -6032,6 +6075,7 @@ private:
         clearLocalList();
         autoStatePath_.clear();
         stateStart_ = QDateTime();
+        captureRetry_ = {};
         roomTotals_ = {};
         search_->clear();
         extractPlayersMw2saStyle(nullptr, 0, true);
@@ -6172,10 +6216,17 @@ private:
             autoCaptureAttemptedPid_ = pid;
             startCapture(true);
         } else if (detected == GameKind::MW3 && autoCaptureCheck_ &&
-                   autoCaptureCheck_->isChecked() && !running_ &&
-                   !manualCaptureStopSuppressed_ && autoCaptureAttemptedPid_ != pid) {
+                   autoCaptureCheck_->isChecked() && !running_ && !captureThread_.joinable() &&
+                   !manualCaptureStopSuppressed_ && !roomDiagnosticMode_) {
+            const auto now = QDateTime::currentMSecsSinceEpoch();
+            const bool first = autoCaptureAttemptedPid_ != pid;
+            if (!first && !captureRetry_.due(now)) return;
+            if (first) captureRetry_ = {};
+            else loadAdapters();
             autoCaptureAttemptedPid_ = pid;
             startCapture(true);
+            if (trafficCaptureStartedAtMs_ == 0 && !running_ && !captureThread_.joinable())
+                captureRetry_.failed(QDateTime::currentMSecsSinceEpoch());
         }
     }
 
@@ -6645,6 +6696,8 @@ private:
         ++localListGeneration_;
         rosterSource_.clear();
         stateFile_ = false;
+        sourceUpdated_ = QDateTime();
+        sourceState_ = mw3source::State::Idle;
         lastRosterDigest_.clear();
         localList_ = {};
         localRoster_->clear();
@@ -6653,6 +6706,7 @@ private:
 
     void showLocalList(const QStringList& names, const QString& source) {
         localList_ = {names, source, QDateTime::currentDateTime()};
+        sourceState_ = names.isEmpty() ? mw3source::State::Empty : mw3source::State::Ready;
         renderLocalList();
         localRoster_->show();
     }
@@ -6680,8 +6734,7 @@ private:
             totals.matching() == 0 ? QStringLiteral("aguardando UDP 3074") :
             QStringLiteral("%1 datagramas UDP 3074").arg(totals.matching());
         gameLabel_->setText(QStringLiteral("MW3 Steam | ") + state +
-            (localList_.imported.isValid() ? QStringLiteral(" | lista da fonte local")
-                                          : QStringLiteral(" | nomes e host não confirmados")));
+            QStringLiteral(" | ") + mw3source::describe(sourceState_));
     }
 
     void refreshMw3Roster() {
@@ -6696,23 +6749,24 @@ private:
         const auto path = automatic ? autoStatePath_ : rosterSource_;
         const bool state = automatic || stateFile_;
         const QFileInfo info(path);
-        const auto modified = info.lastModified().toUTC();
-        // Never replay an old snapshot as a live lobby after reopening the game.
-        if (state && game_ == GameKind::MW3) {
-            const auto age = modified.msecsTo(QDateTime::currentDateTimeUtc());
-            if (!info.isFile() || info.isSymLink() || !modified.isValid() ||
-                (automatic && modified < stateStart_) || age < -1000 || age > 30000) {
-                lastRosterDigest_.clear();
-                localList_ = {};
-                if (automatic) {
-                    localRoster_->clear();
-                    localRoster_->hide();
-                } else {
-                    localRoster_->setPlainText(QStringLiteral("MW3 | Aguardando estado atualizado."));
-                    localRoster_->show();
-                }
-                return;
+        sourceUpdated_ = info.lastModified().toUTC();
+        auto validity = mw3source::State::Ready;
+        if (!info.exists()) validity = mw3source::State::Missing;
+        else if (!info.isFile() || info.isSymLink()) validity = mw3source::State::Invalid;
+        else if (state && game_ == GameKind::MW3)
+            validity = mw3source::checkDate(sourceUpdated_, stateStart_, QDateTime::currentDateTimeUtc());
+        if (validity != mw3source::State::Ready) {
+            lastRosterDigest_.clear();
+            localList_ = {};
+            sourceState_ = validity;
+            if (automatic) {
+                localRoster_->clear();
+                localRoster_->hide();
+            } else {
+                localRoster_->setPlainText(QStringLiteral("MW3 | ") + mw3source::describe(sourceState_));
+                localRoster_->show();
             }
+            return;
         }
         QString error;
         const auto data = mw3list::readFile(path, state, &error);
@@ -6732,10 +6786,12 @@ private:
         }
         if (!error.isEmpty()) {
             localList_ = {};
+            sourceState_ = mw3source::State::Invalid;
             localRoster_->setPlainText(QStringLiteral("MW3 | ") + error);
         } else {
             // Replace the entire snapshot, including departures and host changes.
             localList_ = next;
+            sourceState_ = next.names.isEmpty() ? mw3source::State::Empty : mw3source::State::Ready;
             renderLocalList();
         }
         localRoster_->show();
@@ -6762,20 +6818,35 @@ private:
                       : QStringLiteral("Falha ao salvar TXT. %1").arg(error);
     }
 
-    void generateMw3NetworkDiagnosticReport() {
-        const QString executable = QStringLiteral("iw5mp.exe");
-        const DWORD pid = findProcessId(executable);
-        if (!pid) {
-            QMessageBox::warning(this, QStringLiteral("Diagnóstico MW3"),
-                QStringLiteral("O processo iw5mp.exe nao esta em execucao."));
-            return;
+    bool refreshBeforeExport() {
+        if (game_ == GameKind::MW3) {
+            const auto pid = findProcessId(QStringLiteral("iw5mp.exe"));
+            if (!pid || pid != monitoredProcessId_) {
+                clearLocalList();
+                autoStatePath_.clear();
+                status_->setText(QStringLiteral("O processo do MW3 mudou. Exportação cancelada para evitar misturar sessões."));
+                return false;
+            }
         }
+        if (game_ != GameKind::MW2) refreshMw3Roster();
+        return true;
+    }
 
+    void generateMw3NetworkDiagnosticReport() {
+        if (!refreshBeforeExport()) return;
+        const DWORD pid = monitoredProcessId_;
         QStringList report;
         report << QStringLiteral("MW3 STEAM - DIAGNOSTICO DE REDE / DETECCAO DE PEERS");
+        report << QStringLiteral("Versão: ") + QString::fromLatin1(MW2_LOBBY_ADMIN_GIT_COMMIT);
+        report << QStringLiteral("Lista de jogadores: ") + mw3source::describe(sourceState_);
+        if (sourceUpdated_.isValid())
+            report << QStringLiteral("Última alteração da fonte: ") + sourceUpdated_.toString(Qt::ISODateWithMs);
+        report << QStringLiteral("Falhas de início da captura automática: %1").arg(captureRetry_.failures);
         report << QStringLiteral("Data: %1").arg(QDateTime::currentDateTime().toString(Qt::ISODate));
         report << QStringLiteral("PID: %1").arg(pid);
         const QString executablePath = processImagePath(pid);
+        const auto replay = mw3source::inspectDemoDirectory(executablePath, stateStart_, QDateTime::currentDateTimeUtc());
+        report << QStringLiteral("Theater (somente metadados): ") + mw3source::describe(replay);
         const QString observedHash = processSha256(pid);
         const QString expectedHash = QString::fromLatin1(mw3steamprofile::kTargetExeSha256);
         report << QStringLiteral("Executavel: %1").arg(executablePath);
@@ -6914,7 +6985,7 @@ private:
                 generateCompleteDiagnosticReport();
             else if (game_ == GameKind::MW3)
                 generateMw3NetworkDiagnosticReport();
-            else if (localList_.imported.isValid())
+            else if (refreshBeforeExport() && localList_.imported.isValid())
                 publishMw3Report(localReport(), QStringLiteral("mw3-lista"));
         } else if (selected == pcapCapture) {
             startRoomDiagnostic();
@@ -6981,6 +7052,7 @@ private:
             diagnosticButton_->setText(QStringLiteral("Diagnóstico"));
             diagnosticButton_->setEnabled(true);
         }
+        if (game_ == GameKind::MW3) refreshRosterSource();
         const QString report = buildRoomDiagnosticReport();
         if (interactive) QApplication::clipboard()->setText(report);
         const QString reportPath = roomDiagnosticCapturePath_ + QStringLiteral(".txt");
@@ -7120,6 +7192,7 @@ private:
             return;
         }
         pcap_freecode(&filter);
+        captureRetry_ = {};
         trafficCaptureStartedAtMs_ = QDateTime::currentMSecsSinceEpoch();
         running_ = true;
         startButton_->setEnabled(false);
@@ -7914,6 +7987,7 @@ private:
     }
 
     void exportCsv() {
+        if (!refreshBeforeExport()) return;
         const QByteArray data = csvText().toUtf8();
         const QString path = QFileDialog::getSaveFileName(
             this, QStringLiteral("CSV"), QStringLiteral("mw-lobby-endpoints.csv"),

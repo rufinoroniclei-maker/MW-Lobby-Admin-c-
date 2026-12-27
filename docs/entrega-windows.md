@@ -6,6 +6,8 @@ O desenvolvimento continua em `feature/standalone-mw2-tool`. Extraia o ZIP intei
 
 A identificação direta de nicks e host nas partidas públicas da Steam continua pendente. O cabeçalho mostra o estado da captura e o número de datagramas UDP com a porta 3074 na origem, no destino ou em ambos. A contagem inclui outros aplicativos. Um endereço observado pode ser de um serviço ou relay. O volume, a ordem das linhas e as portas não comprovam o papel de host nem o uso de Force Host.
 
+Em caso de falha inicial, a captura automática do MW3 pode repetir a abertura da interface até três vezes, com intervalos mínimos de 3, 6 e 12 segundos. A parada manual é respeitada. O relatório do jogo atual distingue um arquivo ausente, inválido, expirado, com data futura ou anterior à sessão de uma lista válida e vazia. O texto também indica se houve atividade recente de replays em main/demo. Somente metadados de diretório são consultados, sem abrir as gravações.
+
 ### Lista de sessão compatível com MW3sa
 
 O [cliente web histórico](https://gist.github.com/Bluscream/4442c0bb41b0369d4d1d51d7840c1244) recebia uma resposta JSON com a lista de jogadores. O aplicativo consegue ler uma cópia local desse tipo de resposta. Essa compatibilidade se limita aos campos de apresentação. Não há evidência de que o MW3 Steam ou o MW3SA 1.0.3 produza o arquivo abaixo. O ZIP não contém um serviço que o forneça.

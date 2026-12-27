@@ -28,7 +28,11 @@ struct Snapshot {
             .arg(source).arg(names.size()).arg(imported.toString(QStringLiteral("HH:mm:ss")), includeName || hostIndex < 0 ? hostDescription() : QStringLiteral("host informado pela fonte"));
     }
     QString entry(int i) const {
-        return (i == hostIndex ? QStringLiteral("[HOST] ") : QString()) + names.at(i);
+        // Keep the role outside the quoted nickname, even if it contains "[HOST]".
+        QString nick = names.at(i);
+        nick.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return (i == hostIndex ? QStringLiteral("[HOST] ") : QStringLiteral("[—] ")) +
+            QLatin1Char('"') + nick + QLatin1Char('"');
     }
 };
 

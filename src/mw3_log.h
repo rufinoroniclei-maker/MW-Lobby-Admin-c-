@@ -3,6 +3,7 @@
 #include "mw_diagnostics.h"
 #include <QByteArray>
 #include <QMap>
+#include <QSet>
 #include <QRegularExpression>
 #include <QStringList>
 
@@ -32,8 +33,23 @@ inline QStringList parse(const QByteArray& utf8, QString* error) {
         QString name;
     };
     QMap<int, Occupant> roster;
-    // A late team event must not revive a departed occupant. J can rejoin.
-    QMap<int, Occupant> departed;
+    // Remember exits throughout this round, including multiple occupants of
+    // a slot. A team update is not evidence of a rejoin. Only J reopens it.
+    QSet<QString> departed;
+    QMap<QString, int> active;
+    const auto keyFor = [](int slot, const Occupant& who) {
+        return who.id == QStringLiteral("0")
+            ? QStringLiteral("slot/%1/").arg(slot) + who.name
+            : QStringLiteral("id/") + who.id;
+    };
+    const auto removeOccupant = [&](int slot) {
+        auto it = roster.find(slot);
+        if (it == roster.end()) return;
+        const QString key = keyFor(slot, it.value());
+        active.remove(key);
+        departed.insert(key);
+        roster.erase(it);
+    };
     const QRegularExpression timePrefix(QStringLiteral(
         R"(^[0-9]{1,19}(?::[0-5][0-9](?::[0-5][0-9])?)?(?:\.[0-9]{1,6})?[ \t]+)"));
     const QRegularExpression boundary(QStringLiteral(
@@ -55,6 +71,7 @@ inline QStringList parse(const QByteArray& utf8, QString* error) {
         if (boundary.match(line).hasMatch()) {
             roster.clear();
             departed.clear();
+            active.clear();
             recognized = true;
             invalidLine = 0;
             continue;
@@ -78,23 +95,25 @@ inline QStringList parse(const QByteArray& utf8, QString* error) {
         }
         recognized = true;
         const QString id = fields.captured(2);
-        auto current = roster.find(slot);
-        // Only J can replace a different occupant. ID zero is a placeholder,
-        // so a late JT or Q must also match the current name in that case.
-        if ((team || quit) && current != roster.end() &&
-            (current->id != id || (id == QStringLiteral("0") && current->name != name)))
+        const Occupant incoming{id, name};
+        const QString key = keyFor(slot, incoming);
+        const auto current = roster.constFind(slot);
+        if ((team || quit) && current != roster.cend() && keyFor(slot, current.value()) != key)
             continue;
+        const int previous = active.value(key, -1);
         if (quit) {
-            departed.insert(slot, current != roster.end() ? current.value() : Occupant{id, name});
-            if (current != roster.end()) roster.erase(current);
-        } else {
-            const auto previous = departed.constFind(slot);
-            if (team && previous != departed.cend() && previous->id == id &&
-                (id != QStringLiteral("0") || previous->name == name))
-                continue;
-            departed.remove(slot);
-            roster.insert(slot, Occupant{id, name});
+            if (previous != -1 && previous != slot) continue;
+            removeOccupant(slot);
+            departed.insert(key);
+            continue;
         }
+        if (team && (departed.contains(key) || (previous != -1 && previous != slot))) continue;
+        if (current != roster.cend() && keyFor(slot, current.value()) != key)
+            removeOccupant(slot);
+        if (previous != -1 && previous != slot) removeOccupant(previous);
+        departed.remove(key);
+        active.insert(key, slot);
+        roster.insert(slot, incoming);
     }
     if (invalidLine)
         return reject(QStringLiteral("Registro J/JT/Q inválido na linha %1.").arg(invalidLine));
@@ -140,6 +159,16 @@ inline bool runMw3LogSelfTests(QString* failure) {
         if (!mw3log::parse(sample + "\n" + marker, &error).isEmpty() || !error.isEmpty())
             return fail(QStringLiteral("MW3 log: previous round leaked into empty round"));
     }
+    const QByteArray twoExits = "J;A;2;Lua\nQ;A;2;Lua\nJ;B;2;Sol\nQ;B;2;Sol\nJT;A;2;axis;Lua";
+    if (!mw3log::parse(twoExits, &error).isEmpty() || !error.isEmpty() ||
+        mw3log::parse(twoExits + "\nJ;A;4;Lua", &error) != QStringList{QStringLiteral("Lua")} ||
+        mw3log::parse("J;A;1;Lua\nJ;A;2;Luz\nJT;A;1;axis;Lua\nQ;A;1;Lua", &error)
+            != QStringList{QStringLiteral("Luz")} ||
+        mw3log::parse("J;0;1;Lua\nJ;0;2;Lua", &error)
+            != QStringList{QStringLiteral("Lua"), QStringLiteral("Lua")} ||
+        !mw3log::parse("J;A;1;Lua\nJ;B;1;Sol\nQ;B;1;Sol\nJT;A;1;allies;Lua", &error).isEmpty() ||
+        !error.isEmpty())
+        return fail(QStringLiteral("MW3 log: multiple departures, displaced ID or player move"));
     const QByteArray late = "J;A;2;Lua\nQ;A;2;Lua\nJT;A;2;axis;Lua";
     for (const auto& empty : QList<QByteArray>{late, "InitGame: map", "ShutdownGame:",
             "Q;A;2;Lua\nJT;A;2;axis;Lua", "J;0;3;Ana\nQ;0;3;Ana\nJT;0;3;axis;Ana"}) {
