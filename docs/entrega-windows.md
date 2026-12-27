@@ -51,3 +51,11 @@ A comparação exige uma única conexão com o maior número de pacotes enviados
 O indicador ao vivo usa o segundo atual e os 14 segundos anteriores, com o horário de captura de cada pacote. Ao parar, o programa processa as atualizações pendentes e mantém a janela final no relatório. O TXT compara a janela e a captura completa separadamente. A indicação é estatística e não atribui um nick nem modifica a marcação de host fornecida pela lista da sala.
 
 O relatório usa NAT aberto e UDP 3074 aberta como critérios de elegibilidade local definidos para o projeto. Registra se o processo do MW3 está vinculado à porta local. O tipo de NAT e a acessibilidade externa dessa porta ficam sem medição. O aplicativo não muda a configuração de rede.
+
+### Leitura opcional da Steam no aplicativo principal
+
+O MW-Lobby-Admin-Roni acompanha o mesmo [diagnóstico local da Steam](../mw3/LEIA-ME.md) do monitor separado. O leitor aceita registros novos após detectar o MW3. Ele não ativa o registro nem altera a Steam. A disponibilidade de uma lista completa no cliente público ainda precisa de validação. O aplicativo segue monitorando o tráfego mesmo sem esse arquivo.
+
+Uma lista local atual tem prioridade, inclusive quando informa uma sala vazia. Se não houver uma fonte local atual, o aplicativo pode mostrar uma lista completa do lobby Steam. Nomes do lobby ficam separados dos endereços da captura. Uma sala parcialmente enumerada não fornece nomes. Ao sair do lobby, os nomes dessa fonte são descartados. A escolha manual de um arquivo ou a interrupção da leitura encerra o monitor automático da Steam nessa sessão.
+
+Os dois diagnósticos de rede mostram o estado do leitor e a quantidade de nomes. Esses campos não incluem nomes nem identificadores. O relatório detalhado do jogo pode incluir a lista em outra seção e a captura ampla contém informações de rede. Mantenha os arquivos privados.

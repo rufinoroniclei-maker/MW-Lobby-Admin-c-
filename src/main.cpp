@@ -62,6 +62,7 @@
 #include "mw_diagnostics_tests.h"
 #include "mw3_list.h"
 #include "mw3_local.h"
+#include "../mw3/steam_tail.h"
 #include "mw3_sources.h"
 
 #include <atomic>
@@ -6024,6 +6025,39 @@ public:
             !localReport().contains(QStringLiteral("Modo: war")) || localList_.hostIndex >= 0 ||
             !publish(first) || !rosterContext_.isEmpty() || localList_.hostIndex != 1)
             return fail(QStringLiteral("MW3 automatic log context or JSON priority"));
+        if (!QFile::remove(autoStatePath_) || !QFile::remove(currentLog.fileName()))
+            return fail(QStringLiteral("MW3 Steam fixture setup"));
+        QFile steamFixture(folder.filePath(QStringLiteral("synthetic-steam.log")));
+        const auto appendSteam = [&](const QByteArray& sample) {
+            if (!steamFixture.open(QIODevice::Append)) return false;
+            const bool written = steamFixture.write(sample) == sample.size();
+            steamFixture.close();
+            refreshMw3Roster();
+            return written;
+        };
+        const QByteArray members =
+            "0001 iw5mp.exe:04 > IClientMatchmaking::GetNumLobbyMembers( [L:1:1], ) = 1,\r\n"
+            "0002 iw5mp.exe:04 > IClientMatchmaking::GetLobbyMemberByIndex( [L:1:1], 0, ) = [U:1:9],\r\n";
+        const QByteArray nick =
+            "0003 iw5mp.exe:04 > IClientFriends::GetFriendPersonaName( [U:1:9], ) = \"Alba\",\r\n";
+        if (!appendSteam(members + nick)) return fail(QStringLiteral("MW3 Steam seed"));
+        beginSteamRoster(steamFixture.fileName());
+        refreshMw3Roster();
+        if (localList_.imported.isValid() || !appendSteam(members) || localList_.imported.isValid() ||
+            !buildRoomDiagnosticReport().contains(QStringLiteral("lista incompleta de membros")))
+            return fail(QStringLiteral("MW3 Steam stale or partial list"));
+        if (!appendSteam(nick) || !showingSteam_ || localList_.names != QStringList{QStringLiteral("Alba")} ||
+            !localRoster_->toPlainText().contains(QStringLiteral("Alba")) || localList_.hostIndex >= 0 ||
+            !buildRoomDiagnosticReport().contains(QStringLiteral("Nomes disponíveis na lista: 1")) ||
+            buildRoomDiagnosticReport().contains(QStringLiteral("Alba")))
+            return fail(QStringLiteral("MW3 Steam fallback or diagnostic privacy"));
+        if (!publish(R"({"success":true,"players":[]})") || showingSteam_ || !localList_.names.isEmpty() ||
+            !publish(first) || localList_.hostIndex != 1 || !QFile::remove(autoStatePath_))
+            return fail(QStringLiteral("MW3 Steam overrode an explicit roster"));
+        refreshMw3Roster();
+        if (!showingSteam_ || !appendSteam("0004 iw5mp.exe:04 > IClientMatchmaking::LeaveLobby( [L:1:1], ) = void,\r\n") ||
+            showingSteam_ || localList_.imported.isValid() || csvText().contains(QStringLiteral("Alba")))
+            return fail(QStringLiteral("MW3 Steam stale name after leave"));
         resetPlayerSessionUi();
         if (mw3Totals().udp || !autoStatePath_.isEmpty() || !gameRoot_.isEmpty() ||
             !localReader_.loadedPath.isEmpty() || !rosterContext_.isEmpty())
@@ -6075,6 +6109,23 @@ private:
     QString autoStatePath_;
     QString gameRoot_;
     mw3local::Reader localReader_;
+    steamview::Tail steamTail_;
+    QElapsedTimer steamClock_;
+    QString steamSummary_;
+    bool showingSteam_ = false;
+
+    void beginSteamRoster(const QString& path) {
+        steamTail_.begin(path);
+        steamClock_.start();
+        steamSummary_ = steamTail_.summary({});
+    }
+
+    void appendRosterStatus(QStringList& report) const {
+        report << QStringLiteral("Lista de jogadores: ") + mw3source::describe(sourceState_);
+        report << QStringLiteral("Nomes disponíveis na lista: %1").arg(localList_.names.size());
+        report << QStringLiteral("Leitor Steam | ") +
+            (steamSummary_.isEmpty() ? QStringLiteral("monitor inativo") : steamSummary_);
+    }
     QString rosterContext_;
     QDateTime stateStart_;
     bool stateFile_ = false;
@@ -6307,6 +6358,7 @@ private:
             updateDetectedGameUi(detected, proc);
             if (detected == GameKind::MW3) {
                 stateStart_ = QDateTime::currentDateTimeUtc();
+                beginSteamRoster(steamview::knownLog());
                 const auto executable = processImagePath(pid);
                 if (!executable.isEmpty()) gameRoot_ = QFileInfo(executable).absolutePath();
                 autoStatePath_ = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("mw3/state.json"));
@@ -6473,6 +6525,7 @@ private:
                     .arg(roomTotals_.udp).arg(roomTotals_.matching()).arg(roomTotals_.oneSide).arg(roomTotals_.bothSides);
                 appendMw3PortSummary(report, roomTotals_);
                 appendMw3TrafficSummary(report);
+                appendRosterStatus(report);
                 report << QStringLiteral("Totais da interface, inclusive datagramas vazios e tráfego de outros aplicativos.");
                 if (localList_.imported.isValid()) report << localList_.title(false);
             }
@@ -6850,6 +6903,10 @@ private:
         ++localListGeneration_;
         rosterSource_.clear();
         localReader_ = {};
+        steamTail_ = {};
+        steamClock_.invalidate();
+        steamSummary_.clear();
+        showingSteam_ = false;
         rosterContext_.clear();
         stateFile_ = false;
         sourceUpdated_ = QDateTime();
@@ -6919,8 +6976,30 @@ private:
             const auto previousPath = localReader_.loadedPath;
             const auto previousReason = localReader_.reason;
             localReader_.read(source, true, stateStart_, now);
+            const bool wasSteam = showingSteam_;
+            showingSteam_ = false;
+            if (steamClock_.isValid()) {
+                const auto lobby = steamTail_.read(steamClock_.elapsed());
+                steamSummary_ = steamTail_.summary(lobby);
+                // Keep explicit lists (including empty ones) authoritative. Never
+                // merge Steam names into a session file, a log or a network row.
+                const auto state = localReader_.status;
+                if (!lobby.roster.names.isEmpty() && (state == mw3source::State::Missing ||
+                    state == mw3source::State::Expired || state == mw3source::State::PriorSession)) {
+                    showingSteam_ = true;
+                    if (wasSteam && localList_.names == lobby.roster.names &&
+                        localList_.hostIndex == lobby.roster.hostIndex) return;
+                    localList_ = lobby.roster;
+                    sourceUpdated_ = localList_.imported.toUTC();
+                    sourceState_ = mw3source::State::Ready;
+                    rosterContext_ = QStringLiteral("Membros do lobby Steam. A composição da partida pode mudar.");
+                    renderLocalList();
+                    localRoster_->show();
+                    return;
+                }
+            }
             sourceUpdated_ = localReader_.modified;
-            if (sourceState_ == localReader_.status && previousDigest == localReader_.digest &&
+            if (!wasSteam && sourceState_ == localReader_.status && previousDigest == localReader_.digest &&
                 previousPath == localReader_.loadedPath && previousReason == localReader_.reason) return;
             sourceState_ = localReader_.status;
             localList_ = localReader_.roster;
@@ -7027,7 +7106,7 @@ private:
         QStringList report;
         report << QStringLiteral("MW3 STEAM - DIAGNOSTICO DE REDE / DETECCAO DE PEERS");
         report << QStringLiteral("Versão: ") + QString::fromLatin1(MW2_LOBBY_ADMIN_GIT_COMMIT);
-        report << QStringLiteral("Lista de jogadores: ") + mw3source::describe(sourceState_);
+        appendRosterStatus(report);
         if (sourceUpdated_.isValid())
             report << QStringLiteral("Última alteração da fonte: ") + sourceUpdated_.toString(Qt::ISODateWithMs);
         report << QStringLiteral("Falhas de início da captura automática: %1").arg(captureRetry_.failures);

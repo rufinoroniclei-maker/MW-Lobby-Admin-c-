@@ -70,6 +70,7 @@ target_compile_definitions(MW-Lobby-Admin-Roni PRIVATE
 )
 
 target_include_directories(MW-Lobby-Admin-Roni PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${NPCAP_INCLUDE_DIR}"
 )
 
