@@ -5858,6 +5858,21 @@ public:
         if (localList_.imported.isValid() || !writeSample("J;xyz;3;Cris") ||
             localList_.names != QStringList{QStringLiteral("Cris")})
             return fail(QStringLiteral("failed to recover from log rotation"));
+        // Same byte length and timestamp as the prior log, but different contents.
+        const auto modified = QFileInfo(watchedLog_).lastModified();
+        QFile replaced(watchedLog_);
+        if (!replaced.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
+            replaced.write("J;xyz;3;Luna") != 12 || !replaced.flush() ||
+            !replaced.setFileTime(modified, QFileDevice::FileModificationTime))
+            return fail(QStringLiteral("unable to stage same-size log replacement"));
+        replaced.close();
+        refreshServerLog();
+        if (localList_.names != QStringList{QStringLiteral("Luna")})
+            return fail(QStringLiteral("log replacement was not detected"));
+        const auto timestamp = localList_.imported;
+        refreshServerLog();
+        if (localList_.imported != timestamp)
+            return fail(QStringLiteral("unchanged log advanced timestamp"));
         resetPlayerSessionUi();
         updateDetectedGameUi(GameKind::MW2, QStringLiteral("offline"));
         const auto mw2Report = buildRoomDiagnosticReport();
@@ -5902,8 +5917,7 @@ private:
     mw3diag::Totals roomTotals_;
     mw3list::Snapshot localList_;
     QString watchedLog_;
-    qint64 lastLogSize_ = -1;
-    QDateTime lastLogWrite_;
+    QByteArray lastLogDigest_;
     QPushButton* detectButton_{};
     QCheckBox* autoCaptureCheck_{};
     QTimer* gameMonitorTimer_{};
@@ -6602,8 +6616,7 @@ private:
     void clearLocalList() {
         ++localListGeneration_;
         watchedLog_.clear();
-        lastLogSize_ = -1;
-        lastLogWrite_ = QDateTime();
+        lastLogDigest_.clear();
         localList_ = {};
         localRoster_->clear();
         localRoster_->hide();
@@ -6677,14 +6690,19 @@ private:
 
     void refreshServerLog() {
         if (watchedLog_.isEmpty()) return;
-        const QFileInfo file(watchedLog_);
-        if (file.isFile() && lastLogSize_ == file.size() &&
-            lastLogWrite_ == file.lastModified()) return;
+        // File replacement can preserve both length and modification time.
+        // Compare bounded content and parse only on changes. Do not retain raw logs.
         QString error;
-        bool ioFailure = false;
-        const auto names = mw3list::readServerLog(watchedLog_, &error, &ioFailure);
-        lastLogSize_ = !ioFailure && file.isFile() ? file.size() : -1;
-        lastLogWrite_ = file.lastModified();
+        const auto data = mw3list::readServerLog(watchedLog_, &error);
+        QStringList names;
+        if (error.isEmpty()) {
+            const auto digest = QCryptographicHash::hash(data, QCryptographicHash::Sha256);
+            if (lastLogDigest_ == digest) return;
+            lastLogDigest_ = digest;
+            names = mw3log::parse(data, &error);
+        } else {
+            lastLogDigest_.clear();
+        }
         if (!error.isEmpty()) {
             // A log may be rotated, truncated or observed midway through a write.
             // Never retain the old list. Retry on the next change to this file.
@@ -6720,8 +6738,15 @@ private:
                              "A lista é manual. Atualize ao trocar de sala. Não há vínculo com IP ou host.");
         while (sameSession()) {
             bool ok = false;
+            QString message = prompt;
+            if (detected) {
+                QString errorPreview;
+                const auto count = mw3list::fromScoreboard(pending, &errorPreview).size();
+                if (errorPreview.isEmpty())
+                    message.prepend(QStringLiteral("%1 nomes lidos. Compare o total com o placar.\n").arg(count));
+            }
             pending = QInputDialog::getMultiLineText(this, QStringLiteral("MW3 | Placar"),
-                                                      prompt, pending, &ok);
+                                                      message, pending, &ok);
             if (!ok || !sameSession()) return;
             QString error;
             const auto names = mw3list::fromScoreboard(pending, &error);

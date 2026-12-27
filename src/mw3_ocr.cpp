@@ -158,6 +158,26 @@ bool selfTest(QString* failure) {
         }
     }
     p.end();
+    // Exercise real widget mouse events at half resolution, without opening a game.
+    QWidget parent;
+    mw3image::Preview preview(board, &parent);
+    preview.setFixedSize(500, 250);
+    int releases = 0;
+    preview.changed = [&releases] { ++releases; };
+    const auto drag = [&preview](const QPointF& start, const QPointF& end) {
+        QMouseEvent down(QEvent::MouseButtonPress, start, start, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent move(QEvent::MouseMove, end, end, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent up(QEvent::MouseButtonRelease, end, end, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(&preview, &down);
+        QCoreApplication::sendEvent(&preview, &move);
+        QCoreApplication::sendEvent(&preview, &up);
+    };
+    drag(QPointF(10,20), QPointF(169,189));
+    drag(QPointF(260,20), QPointF(419,189));
+    if (releases != 2 || preview.columns != columns) {
+        *failure = QStringLiteral("MW3 mouse selection lost or scaled a team incorrectly");
+        return false;
+    }
     if (columns.first() != QRect(20,40,320,340) ||
         readAreas(board, {QRect(-1,0,20,20)}).error.isEmpty() ||
         readAreas(board, {}).error.isEmpty()) {
