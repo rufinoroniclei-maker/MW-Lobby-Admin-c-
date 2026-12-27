@@ -90,3 +90,77 @@ jobs:
           name: MW-Lobby-Admin-Roni-Windows-x64
           if-no-files-found: error
           path: package/
+
+  mw3:
+    name: MW3 standalone Windows x64
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt for MSVC x64
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          cache: true
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure standalone MW3
+        run: cmake -S mw3 -B build-mw3 -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build standalone MW3
+        run: cmake --build build-mw3 --config Release
+
+      - name: Deploy isolated MW3 package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = (New-Item -ItemType Directory -Path package-mw3).FullName
+          Copy-Item build-mw3/MW3-Lobby-Admin.exe, LICENSE, mw3/LEIA-ME.md -Destination $dest
+          $exe = Join-Path $dest 'MW3-Lobby-Admin.exe'
+          windeployqt --release --compiler-runtime --dir $dest $exe
+          if ($LASTEXITCODE -ne 0) { throw 'Qt deployment failed' }
+          foreach ($file in 'platforms/qwindows.dll', 'vc_redist.x64.exe') {
+            if (!(Test-Path (Join-Path $dest $file) -PathType Leaf)) { throw "Missing $file" }
+          }
+          $forbidden = '^(wpcap|Packet|mw2_forcehost_x64)\.dll$'
+          if (Get-ChildItem $dest -File -Recurse | Where-Object { $_.Name -match $forbidden }) {
+            throw 'Unexpected legacy DLL in the MW3 package'
+          }
+          $deps = dumpbin /nologo /dependents $exe
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect executable dependencies' }
+          if ($deps | Where-Object { $_.Trim() -match $forbidden }) {
+            throw 'Unexpected legacy dependency in the MW3 executable'
+          }
+
+      - name: Test packaged MW3 from a clean working directory
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path 'package-mw3/MW3-Lobby-Admin.exe').Path
+          $failure = Join-Path $env:RUNNER_TEMP 'mw3-test-failure.txt'
+          if (Test-Path $failure) { Remove-Item -LiteralPath $failure }
+          Get-ChildItem Env: | Where-Object { $_.Name -match '^(QT|QML|CMAKE_PREFIX_PATH)' } | Remove-Item
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $test = Start-Process -FilePath $exe -ArgumentList '--self-test' -WorkingDirectory $env:RUNNER_TEMP -Wait -PassThru
+          if ($test.ExitCode -ne 0) {
+            if (Test-Path $failure) { Get-Content -LiteralPath $failure }
+            throw "MW3 self-test failed ($($test.ExitCode))"
+          }
+          $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+          "$hash  MW3-Lobby-Admin.exe" | Tee-Object -FilePath 'package-mw3/SHA256SUMS.txt'
+
+      - name: Upload tested standalone MW3 package
+        uses: actions/upload-artifact@v4
+        with:
+          name: MW3-Lobby-Admin-Windows-x64
+          path: package-mw3/
+          if-no-files-found: error

@@ -6,16 +6,54 @@
 #include <QSet>
 #include <QRegularExpression>
 #include <QStringList>
+#include <QStringView>
 
 namespace mw3log {
 
 inline constexpr qsizetype kMaxLogBytes = 4 * 1024 * 1024;
 
+struct Details {
+    QString server, map, mode;
+};
+
+// Only public labels from an InitGame info string. Ignore the rest of the
+// line, which can include private settings. A server label is not a host player.
+inline Details initDetails(QStringView line) {
+    constexpr QStringView prefix(u"InitGame:");
+    if (!line.startsWith(prefix)) return {};
+    line = line.sliced(prefix.size());
+    while (!line.isEmpty() && line.front() == QLatin1Char(' ')) line = line.sliced(1);
+    if (!line.startsWith(QLatin1Char('\\'))) return {};
+    static const QRegularExpression unsafe(QStringLiteral(R"([\p{Cc}\p{Cf}\p{Zl}\p{Zp}])"));
+    static const QRegularExpression token(QStringLiteral(R"(^[a-zA-Z0-9_-]{1,64}$)"));
+    static const QRegularExpression color(QStringLiteral(R"(\^[0-9])"));
+    if (unsafe.matchView(line).hasMatch()) return {};
+    const auto fields = line.sliced(1).split(QLatin1Char('\\'));
+    if (fields.size() % 2) return {};
+    Details result;
+    for (qsizetype i = 0; i < fields.size(); i += 2) {
+        const auto key = fields.at(i);
+        const auto value = fields.at(i+1);
+        if (key.isEmpty()) return {};
+        if (key == u"sv_hostname") {
+            if (value.size() > 128 || !result.server.isEmpty()) return {};
+            result.server = value.toString().remove(color).trimmed();
+        } else if (key == u"mapname" || key == u"g_gametype") {
+            auto& output = key == u"mapname" ? result.map : result.mode;
+            if (!output.isEmpty() || !token.matchView(value).hasMatch()) return {};
+            output = value.toString();
+        }
+    }
+    return result;
+}
+
 // Local UTF-8 snapshot of a server log, in chronological file order.
 // Example: "0:05 J;abc;2;Ana\n0:07 Q;abc;2;Ana\nJ;def;2;Bia" -> {"Bia"}.
 // J and JT report presence. Q reports departure. No inference about host.
 // An empty list with an empty error is valid, e.g. after ShutdownGame.
-inline QStringList parse(const QByteArray& utf8, QString* error) {
+inline QStringList parse(const QByteArray& utf8, QString* error, Details* details = nullptr) {
+    Details currentDetails;
+    if (details) *details = {};
     if (error)
         error->clear();
     const auto reject = [error](const QString& reason) -> QStringList {
@@ -65,10 +103,16 @@ inline QStringList parse(const QByteArray& utf8, QString* error) {
         const qsizetype end = newline < 0 ? utf8.size() : newline;
         if (++lineNumber > 100000 || end - pos > 16384)
             return reject(QStringLiteral("A amostra excede 100.000 linhas ou 16 KiB por linha."));
-        QString line = QString::fromUtf8(utf8.constData() + pos, end - pos).trimmed();
+        const auto raw = QString::fromUtf8(utf8.constData() + pos, end - pos);
+        QString line = raw.trimmed();
         pos = end + 1;
         line.remove(timePrefix);
         if (boundary.match(line).hasMatch()) {
+            if (details) {
+                auto record = QStringView(raw).sliced(raw.indexOf(line));
+                if (record.endsWith(QLatin1Char('\r'))) record.chop(1);
+                currentDetails = initDetails(record);
+            }
             roster.clear();
             departed.clear();
             active.clear();
@@ -122,6 +166,7 @@ inline QStringList parse(const QByteArray& utf8, QString* error) {
     QStringList names;
     for (const auto& occupant : roster)
         names.append(occupant.name);
+    if (details) *details = currentDetails;
     return names;
 }
 
@@ -134,6 +179,34 @@ inline bool runMw3LogSelfTests(QString* failure) {
         return false;
     };
     QString error;
+    mw3log::Details details;
+    const auto cleared = [&] {
+        return details.server.isEmpty() && details.map.isEmpty() && details.mode.isEmpty();
+    };
+    const QByteArray declared =
+        R"(  0:00 InitGame: \sv_hostname\^2Servidor Azul\mapname\mp_abc\g_gametype\war\password\hidden)"
+        "\r\n0:01 J;A;1;Lua";
+    if (mw3log::parse(declared, &error, &details) != QStringList{QStringLiteral("Lua")} ||
+        !error.isEmpty() || details.server != QStringLiteral("Servidor Azul") ||
+        details.map != QStringLiteral("mp_abc") || details.mode != QStringLiteral("war") ||
+        mw3log::parse(declared, &error) != QStringList{QStringLiteral("Lua")})
+        return fail(QStringLiteral("MW3 log: server info allowlist or legacy parse"));
+    if (!mw3log::parse(declared + "\nInitGame: \\mapname\\mp_next", &error, &details).isEmpty() ||
+        !error.isEmpty() || details.map != QStringLiteral("mp_next") ||
+        !details.server.isEmpty() || !details.mode.isEmpty())
+        return fail(QStringLiteral("MW3 log: map changed without clearing old server details"));
+    for (const auto* reset : {"ExitLevel:", "ShutdownGame:", "InitGame: map", "InitGame: \\password\\hidden",
+             "InitGame: \\sv_hostname\\Bad\tName", "InitGame: \\sv_hostname\\Bad\xe2\x80\xae",
+             "InitGame: \\sv_hostname\\Test\\mapname", "InitGame: \\mapname\\one\\mapname\\two",
+             "InitGame: \\g_gametype\\war|secret"}) {
+        mw3log::parse(declared + "\n" + reset, &error, &details);
+        if (!error.isEmpty() || !cleared())
+            return fail(QStringLiteral("MW3 log: invalid or obsolete server info displayed"));
+    }
+    mw3log::parse(declared, &error, &details);
+    mw3log::parse(declared + "\nQ;A;1", &error, &details);
+    if (error.isEmpty() || !cleared() || error.contains(QStringLiteral("hidden")))
+        return fail(QStringLiteral("MW3 log: failed parse retained server info or exposed fields"));
     const QByteArray sample = "\xEF\xBB\xBF  0:00 J;1;1;Antigo\r\n"
         "  1:00 InitGame: mp_test\r\n"
         "  1:01 J;A;7;^2Ana\nJ;B;4;Joao\nJ;C;4;Ana\n"
