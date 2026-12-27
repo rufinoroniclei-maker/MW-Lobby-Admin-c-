@@ -33,3 +33,11 @@ A lista aceita até 64 registros, cada um com nome de até 64 caracteres após a
 As versões [cf81336](https://github.com/rufinoroniclei-maker/MW-Lobby-Admin-c-/commit/cf81336151bf2bbddb2dfa16ccd34da6dc7c012d) e [1af1618](https://github.com/rufinoroniclei-maker/MW-Lobby-Admin-c-/commit/1af1618359eb9f1305c877832832c01d0266fd73) usavam o leitor de sessão apenas para MW2. O leitor MW2 permanece separado. O MW3 segue a mesma lógica de atualizar a lista completa, descartar a sessão anterior e exigir uma indicação de host sem ambiguidade.
 
 O GitHub Actions executa o autoteste do pacote final no Windows, com casos sintéticos de troca de host, saída de jogadores, nomes repetidos, arquivo truncado, recuperação, troca de sessão e exportação. Esses testes não demonstram a disponibilidade da lista na Steam.
+
+## Como conferir a porta 3074 no diagnóstico do MW3
+
+A captura ampla conta datagramas da interface inteira. O TXT separa os que usam a porta 3074 somente no computador, somente na outra ponta ou nas duas pontas. Se apenas uma ponta usa 3074 e o IPv4 da interface não permite determinar o lado, o registro fica em **lado indeterminado**. O par local 3074 e remoto 3075 já faz parte de **só local**.
+
+Os totais de interface incluem pacotes sem ponta local identificável, entre endereços locais e sem dados. Essas categorias podem coincidir. A tabela de conexões exige dados e uma direção utilizável. O volume em cada porta não identifica a pessoa que hospeda a partida.
+
+O diagnóstico UDP e o diagnóstico do [leitor de lobby Steam](../mw3/LEIA-ME.md) têm origens diferentes. O PCAP não inclui as chamadas locais entre aplicativos. Confira a revisão no TXT antes de comparar os resultados.

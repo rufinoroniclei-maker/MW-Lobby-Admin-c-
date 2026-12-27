@@ -10,3 +10,12 @@ target_link_libraries(MW3-Lobby-Admin PRIVATE Qt6::Widgets)
 if(MSVC)
     target_compile_options(MW3-Lobby-Admin PRIVATE /utf-8 /W4)
 endif()
+
+# Distinguish offline diagnostics from different revisions of the reader.
+execute_process(COMMAND git rev-parse --short=12 HEAD
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    OUTPUT_VARIABLE MW3_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(NOT MW3_REVISION MATCHES "^[0-9a-f]+$")
+    set(MW3_REVISION "desconhecida")
+endif()
+target_compile_definitions(MW3-Lobby-Admin PRIVATE MW3_REVISION="${MW3_REVISION}")

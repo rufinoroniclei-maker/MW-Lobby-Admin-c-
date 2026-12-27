@@ -18,29 +18,48 @@ inline QString knownLog() {
 // Only observe new, complete records after detecting the game. Never enable
 // logging, load a previous session, follow network paths or save the log.
 class Tail {
+    enum class State { Inactive, Missing, Waiting, Unreadable };
+    State state = State::Inactive;
     Reader reader;
     QString path;
     qint64 next = 0;
     QDateTime created;
     bool discard = false;
 public:
+    // Fixed labels only. The report never receives file paths, raw lines or IDs.
+    QString summary(const View& view) const {
+        if (!view.roster.names.isEmpty()) return QStringLiteral("lista completa de membros do lobby");
+        if (view.incomplete) return QStringLiteral("lista incompleta de membros do lobby");
+        switch (state) {
+        case State::Missing: return QStringLiteral("arquivo de diagnóstico indisponível");
+        case State::Waiting: return QStringLiteral("sem dados novos de membros do lobby");
+        case State::Unreadable: return QStringLiteral("leitura interrompida");
+        default: return QStringLiteral("monitor inativo");
+        }
+    }
     void begin(const QString& file) {
         *this = {};
+        state = State::Missing;
         if (file.isEmpty()) return;
         path = file;
         const QFileInfo info(path);
         if (!info.isFile() || info.isSymLink() || info.isJunction()) return;
         next = info.size();
+        state = State::Waiting;
         created = info.birthTime();
         if (next > 0) {
             QFile input(path);
-            discard = !input.open(QIODevice::ReadOnly) || !input.seek(next-1) || input.read(1) != "\n";
+            if (!input.open(QIODevice::ReadOnly) || !input.seek(next-1)) {
+                discard = true;
+                state = State::Unreadable;
+            } else discard = input.read(1) != "\n";
         }
     }
     View read(qint64 now) {
         if (path.isEmpty()) return {};
         const QFileInfo info(path);
         if (!info.isFile() || info.isSymLink() || info.isJunction()) {
+            state = State::Missing;
             reader = {};
             next = 0;
             created = {};
@@ -54,25 +73,29 @@ public:
             return {};
         }
         created = info.birthTime();
+        if (state == State::Missing) state = State::Waiting;
         reader.expire(now);
         if (size == next) return reader.view(now);
         QFile file(path);
         if (!file.open(QIODevice::ReadOnly) || !file.seek(next)) {
+            state = State::Unreadable;
             reader = {};
             next = size;
             discard = true;
             return {};
         }
+        state = State::Waiting;
         int lines = 0;
         while (next < size) {
             if (++lines > 20000) {
+                state = State::Unreadable;
                 reader = {};
                 next = size;
                 discard = true;
                 return {};
             }
             const auto bytes = file.readLine((std::min)(qint64(2049),size-next+1));
-            if (bytes.isEmpty()) { reader = {}; return {}; }
+            if (bytes.isEmpty()) { state = State::Unreadable; reader = {}; return {}; }
             if (!bytes.endsWith('\n')) {
                 if (bytes.size() < 2048 && !discard) break;
                 discard = true;
@@ -103,17 +126,25 @@ inline bool testTail(QString* error) {
         "0001 iw5mp.exe:04 > IClientMatchmaking::GetNumLobbyMembers( [L:1:1], ) = 1,\r\n"
         "0002 iw5mp.exe:04 > IClientMatchmaking::GetLobbyMemberByIndex( [L:1:1], 0, ) = [U:1:9],\r\n"
         "0003 iw5mp.exe:04 > IClientFriends::GetFriendPersonaName( [U:1:9], ) = \"Lua\",";
-    if (!write(fixture+"\n")) return false;
     Tail cursor;
+    if (cursor.summary(cursor.read(0)) != "monitor inativo") return false;
+    cursor.begin(f.fileName());
+    if (cursor.summary(cursor.read(0)) != "arquivo de diagnóstico indisponível") return false;
+    if (!write(fixture+"\n")) return false;
     cursor.begin(f.fileName());
     if (!cursor.read(0).roster.names.isEmpty() ||
+        cursor.summary(cursor.read(0)) != "sem dados novos de membros do lobby" ||
         !write("0007 other.exe:05 > IClientFriends::GetPersonaName( ) = \"Outro\",\n"+fixture) ||
-        !cursor.read(1).roster.names.isEmpty() || !write("\r\n") ||
+        !cursor.read(1).roster.names.isEmpty() ||
+        cursor.summary(cursor.read(1)) != "lista incompleta de membros do lobby" || !write("\r\n") ||
         cursor.read(2).roster.names != QStringList{"Lua"} ||
         cursor.read(3).roster.names != QStringList{"Lua"} ||
+        cursor.summary(cursor.read(3)) != "lista completa de membros do lobby" ||
         !f.resize(0) || !cursor.read(4).roster.names.isEmpty()) return false;
     if (!write(fixture+"\n") || cursor.read(5).roster.names != QStringList{"Lua"} ||
-        !cursor.read(30006).roster.names.isEmpty()) return false;
+        !cursor.read(30006).roster.names.isEmpty() ||
+        cursor.summary(cursor.read(30006)) != "sem dados novos de membros do lobby" ||
+        !f.remove() || cursor.summary(cursor.read(30007)) != "arquivo de diagnóstico indisponível") return false;
     error->clear();
     return true;
 }

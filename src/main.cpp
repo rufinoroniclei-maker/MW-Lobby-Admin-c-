@@ -5803,13 +5803,26 @@ public:
         if (!search_->text().isEmpty() || !localReport().isEmpty())
             return fail(QStringLiteral("offline list or search leaked into game"));
         updateDetectedGameUi(GameKind::MW3, QStringLiteral("offline"));
-        roomTotals_.observe(3074, 51000);
-        roomTotals_.observe(51000, 3074);
-        roomTotals_.observe(3074, 3074);
-        roomTotals_.observe(5000, 6000);
+        roomTotals_.observe(3074, 3075, true, false, false);
+        roomTotals_.observe(51000, 3074, true, false, false);
+        roomTotals_.observe(3074, 3074, false, true, false);
+        roomTotals_.observe(5000, 6000, false, false, true);
+        auto reversed = roomTotals_;
+        reversed.observe(3075, 3074, false, true, false);
+        reversed.observe(3074, 51000, false, true, false);
+        reversed.observe(3074, 3075, false, false, false);
+        reversed.observe(3075, 3074, true, true, false);
+        if (reversed.localOnly != 2 || reversed.remoteOnly != 2 || reversed.unknownSide != 2 ||
+            reversed.oneSide != 6 || reversed.bothSides != 1 || reversed.matching() != 7 ||
+            reversed.local3074Remote3075 != 2 || reversed.udp != 8 || reversed.empty != 1 ||
+            reversed.noLocalEnd != 2 || reversed.twoLocalEnds != 1)
+            return fail(QStringLiteral("MW3 local and remote port direction"));
         const auto mw3Report = buildRoomDiagnosticReport();
         if (!mw3Report.startsWith(QStringLiteral("MW3 (iw5mp.exe)")) ||
             !mw3Report.contains(QStringLiteral("captura ampla: 4 | porta 3074: 3 | uma ponta: 2 | ambas: 1")) ||
+            !mw3Report.contains(QStringLiteral("só local 1 | só remota 1 | ambas 1 | lado indeterminado 0")) ||
+            !mw3Report.contains(QStringLiteral("3074 local e 3075 remota 1")) ||
+            !mw3Report.contains(QStringLiteral("sem ponta local 1 | duas pontas locais 0 | sem dados 1")) ||
             mw3Report.contains(QStringLiteral("IW4x")) ||
             mw3Report.contains(QStringLiteral("partystate")) ||
             !mw3Report.contains(QStringLiteral("\nHost da partida: nao confirmado\n")) ||
@@ -6300,6 +6313,16 @@ private:
         }
     }
 
+    static void appendMw3PortSummary(QStringList& report, const mw3diag::Totals& totals) {
+        report << QStringLiteral("UDP 3074 | só local %1 | só remota %2 | ambas %3 | lado indeterminado %4")
+            .arg(totals.localOnly).arg(totals.remoteOnly).arg(totals.bothSides).arg(totals.unknownSide);
+        report << QStringLiteral("Do total só local, 3074 local e 3075 remota %1").arg(totals.local3074Remote3075);
+        report << QStringLiteral("Interface inteira | sem ponta local %1 | duas pontas locais %2 | sem dados %3")
+            .arg(totals.noLocalEnd).arg(totals.twoLocalEnds).arg(totals.empty);
+        report << QStringLiteral("A direção usa o IPv4 da interface. Contagens sem dados podem incluir qualquer direção.");
+        report << QStringLiteral("A captura UDP não registra as chamadas locais de lobby da Steam.");
+    }
+
     QString buildRoomDiagnosticReport() const {
         QStringList report;
         const QString gameName = game_ == GameKind::MW3 ? QStringLiteral("MW3 (iw5mp.exe)")
@@ -6341,6 +6364,7 @@ private:
             if (game_ == GameKind::MW3) {
                 report << QStringLiteral("UDP válidos na captura ampla: %1 | porta 3074: %2 | uma ponta: %3 | ambas: %4")
                     .arg(roomTotals_.udp).arg(roomTotals_.matching()).arg(roomTotals_.oneSide).arg(roomTotals_.bothSides);
+                appendMw3PortSummary(report, roomTotals_);
                 report << QStringLiteral("Totais da interface, inclusive datagramas vazios e tráfego de outros aplicativos.");
                 if (localList_.imported.isValid()) report << localList_.title(false);
             }
@@ -6759,7 +6783,7 @@ private:
         const auto totals = mw3Totals();
         const auto state = !running_ ? QStringLiteral("captura parada") :
             totals.matching() == 0 ? QStringLiteral("aguardando UDP 3074") :
-            QStringLiteral("%1 datagramas UDP 3074").arg(totals.matching());
+            QStringLiteral("UDP 3074 em qualquer ponta %1").arg(totals.matching());
         gameLabel_->setText(QStringLiteral("MW3 Steam | ") + state +
             QStringLiteral(" | ") + mw3source::describe(sourceState_));
     }
@@ -6969,6 +6993,7 @@ private:
         const auto totals = mw3Totals();
         report << QStringLiteral("UDP 3074 na interface: %1 | uma ponta: %2 | ambas: %3")
             .arg(totals.matching()).arg(totals.oneSide).arg(totals.bothSides);
+        appendMw3PortSummary(report, totals);
         report << QStringLiteral("A captura UDP não confirma a identidade dos jogadores ou o host.");
         if (!localList_.imported.isValid()) report << QStringLiteral("Lista MW3 indisponível.");
         if (localList_.imported.isValid()) report << QString() << localReport();
@@ -7511,10 +7536,13 @@ private:
             return;
         const quint16 srcPort = (quint16(udp[0]) << 8) | udp[1];
         const quint16 dstPort = (quint16(udp[2]) << 8) | udp[3];
+        const bool srcLocal = localIPv4_.contains(srcIp);
+        const bool dstLocal = localIPv4_.contains(dstIp);
         QSet<quint16> processOwnedUdpPorts;
         {
             std::lock_guard<std::mutex> lock(gameUdpPortsMutex_);
-            if (game_ == GameKind::MW3) roomTotals_.observe(srcPort, dstPort);
+            if (game_ == GameKind::MW3)
+                roomTotals_.observe(srcPort, dstPort, srcLocal, dstLocal, udpLength == 8);
             processOwnedUdpPorts = activeGameUdpPorts_;
         }
         const int payLen = int(udpLength) - 8;
@@ -7564,8 +7592,6 @@ private:
         }
         const bool isPartystatePacket = game_ == GameKind::MW2 &&
             hasMw2PartystateMarker(udpPayload, payLen);
-        const bool srcLocal = localIPv4_.contains(srcIp);
-        const bool dstLocal = localIPv4_.contains(dstIp);
         const bool targetGamePort = isGamePacketRelevant(
             game_, srcPort, dstPort, srcLocal, dstLocal, processOwnedUdpPorts);
         // MW2 partystate is self-identifying. Do not drop it merely because
