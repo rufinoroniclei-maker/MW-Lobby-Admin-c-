@@ -1,4 +1,6 @@
 #include "mw3_local.h"
+#include "steam_tail.h"
+#include "steam_view_tests.h"
 #include "mw_diagnostics_tests.h"
 #include <QApplication>
 #include <QFileDialog>
@@ -19,6 +21,7 @@ struct Game {
     DWORD pid = 0;
     QString root;
     bool multiple = false;
+    bool client = false;
 };
 
 // Resolve only the installation directory of a running local game.
@@ -37,6 +40,7 @@ Game detect() {
                 break;
             }
             found.pid = entry.th32ProcessID;
+            found.client = name == "iw5mp.exe";
             const auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, found.pid);
             if (process) {
                 wchar_t buffer[32768];
@@ -57,33 +61,44 @@ class Window final : public QWidget {
     mw3local::Reader reader;
     mw3local::Selection selected;
     bool review = false;
+    steamview::Tail steam;
+    steamview::View lobby;
+    QElapsedTimer clock;
+    bool fromSteam() const { return !lobby.roster.names.isEmpty(); }
+    const mw3list::Snapshot& displayed() const {
+        return fromSteam() ? lobby.roster : reader.roster;
+    }
     QLabel *mode, *status, *info, *total, *host, *source;
     QTableWidget* table;
     QLineEdit* filter;
     QPushButton *automatic, *exportButton;
 
     void updateView() {
-        const auto& roster = reader.roster;
+        const auto& roster = displayed();
         mode->setText(review ? "REVISÃO DE ARQUIVO" : "MONITOR LOCAL");
         automatic->setVisible(review);
         QString message;
         if (!review && game.multiple) message = "Há várias instâncias do jogo. A leitura automática está suspensa.";
         else if (!review && !game.pid) message = "Aguardando o MW3 Steam ou um servidor local.";
         else if (!review && game.root.isEmpty()) message = "MW3 aberto. Pasta de instalação inacessível.";
+        else if (fromSteam()) message = "Membros do lobby Steam. A composição da partida pode mudar.";
+        else if (lobby.incomplete && roster.names.isEmpty()) message = "Steam  /  Aguardando lista completa de membros e nomes.";
         else if (!reader.reason.isEmpty()) message = reader.reason;
         else if (!review && reader.status == mw3source::State::Missing)
             message = "MW3 aberto. Nenhuma lista local disponível. A sala pública pode não fornecer esses dados.";
         else message = (review ? QString("Arquivo  /  ") : QString("MW3 aberto  /  ")) + mw3source::describe(reader.status);
         status->setText(message);
-        const QString details = mw3local::context(reader.details);
+        const QString details = !fromSteam() ? mw3local::context(reader.details)
+            : lobby.ownerIndex < 0 ? QString() : "Dono do lobby  /  " + roster.names.at(lobby.ownerIndex);
         info->setText(details);
         info->setVisible(!details.isEmpty());
-        source->setText(reader.modified.isValid()
+        source->setText(fromSteam() ? QString("Steam  /  Registro local de chamadas do MW3") : reader.modified.isValid()
             ? QFileInfo(selected.path).fileName() + "   /   Última gravação em " +
               reader.modified.toLocalTime().toString("dd/MM/yyyy HH:mm:ss")
             : QString("Fontes compatíveis  /  Log de servidor ou lista de provedor externo"));
         total->setText(QString("Jogadores  ·  %1").arg(roster.names.size()));
-        host->setText(roster.hostDescription());
+        host->setText(fromSteam() && roster.hostIndex >= 0 ?
+            "Servidor local anunciado  /  " + roster.names.at(roster.hostIndex) : roster.hostDescription());
         exportButton->setEnabled(!roster.names.isEmpty());
         const auto query = filter->text().trimmed();
         table->setRowCount(0);
@@ -92,15 +107,17 @@ class Window final : public QWidget {
             const int row = table->rowCount();
             table->insertRow(row);
             table->setItem(row, 0, new QTableWidgetItem(roster.names.at(i)));
-            auto role = new QTableWidgetItem(i == roster.hostIndex ? "HOST" : "—");
+            auto role = new QTableWidgetItem(i == roster.hostIndex ? (fromSteam() ? "HOST LOCAL" : "HOST") : "—");
             if (i == roster.hostIndex) role->setForeground(QColor("#54edba"));
             table->setItem(row, 1, role);
         }
     }
     void poll(Game current) {
         const auto now = QDateTime::currentDateTimeUtc();
-        if (game.pid != current.pid || game.root != current.root || game.multiple != current.multiple) {
+        if (game.pid != current.pid || game.root != current.root || game.multiple != current.multiple || game.client != current.client) {
             game = current;
+            lobby = {};
+            steam.begin(game.client && !game.root.isEmpty() ? steamview::knownLog() : QString());
             start = now;
             reader = {};
             filter->clear();
@@ -112,11 +129,14 @@ class Window final : public QWidget {
             const auto state = QDir(QCoreApplication::applicationDirPath()).filePath("mw3/state.json");
             selected = mw3local::discover(game.root, state, start, now);
             reader.read(selected, true, start, now);
+            lobby = current.client ? steam.read(clock.elapsed()) : steamview::View{};
         }
         updateView();
     }
     void openReview(const QString& path) {
         review = true;
+        steam = {};
+        lobby = {};
         game = {};
         filter->clear();
         selected = {path, path.endsWith(".json", Qt::CaseInsensitive)};
@@ -125,27 +145,28 @@ class Window final : public QWidget {
         updateView();
     }
     QString report(const QString& folder, QString* error) const {
-        const auto& list = reader.roster;
+        const auto& list = displayed();
         const auto role = list.ambiguous ? "ambíguo" : list.hostIndex < 0 ? "desconhecido" : "informado pela fonte";
         const auto text = QStringList{"MW3 Lobby Admin  /  Windows x64", QDateTime::currentDateTime().toString(Qt::ISODate),
             mode->text(), status->text(), "Fonte  /  " + list.source,
-            "Atualização UTC  /  " + reader.modified.toString(Qt::ISODate),
+            fromSteam() ? QString("Steam local") : "Atualização UTC  /  " + reader.modified.toString(Qt::ISODate),
             total->text(), QString("Host  /  ") + role}.join("\r\n");
         return mwdiag::saveReport(folder, "MW3", text + "\r\n", error);
     }
     bool saveCsv(const QString& path) const {
         QSaveFile output(path);
         if (!output.open(QIODevice::WriteOnly)) return false;
-        QByteArray data = "\xef\xbb\xbfJogador;Papel\r\n";
-        for (int i = 0; i < reader.roster.names.size(); ++i) {
-            data += mwdiag::csvCell(reader.roster.names.at(i)).toUtf8();
-            data += i == reader.roster.hostIndex ? ";HOST\r\n" : ";\r\n";
+        QByteArray bytes = "\xef\xbb\xbfJogador;Papel\r\n";
+        for (int i = 0; i < displayed().names.size(); ++i) {
+            bytes += mwdiag::csvCell(displayed().names.at(i)).toUtf8();
+            bytes += i == displayed().hostIndex ? (fromSteam() ? ";HOST LOCAL\r\n" : ";HOST\r\n") : ";\r\n";
         }
-        return output.write(data) == data.size() && output.commit();
+        return output.write(bytes) == bytes.size() && output.commit();
     }
 
 public:
     explicit Window(bool testing) {
+        clock.start();
         setWindowTitle("MW3 Lobby Admin");
         resize(760, 600);
         setMinimumSize(620, 480);
@@ -239,7 +260,7 @@ public:
             connect(timer, &QTimer::timeout, this, [this]{ if (!review) poll(detect()); });
             timer->start(1500);
         }
-        poll(detect());
+        poll(testing ? Game{} : detect());
     }
 
     bool testUi(QString* failure) {
@@ -261,6 +282,15 @@ public:
         if (table->rowCount() != 1) return false;
         poll({});
         if (table->rowCount() || !filter->text().isEmpty() || exportButton->isEnabled()) return false;
+        *failure = "Steam lobby and match separation";
+        lobby.roster.names = QStringList{"Dono", "Local"};
+        lobby.ownerIndex = 0;
+        updateView();
+        if (table->rowCount() != 2 || !info->text().contains("Dono") ||
+            table->item(0,1)->text().contains("HOST") || !host->text().contains("desconhecido")) return false;
+        lobby.roster.hostIndex = 1;
+        updateView();
+        if (table->item(1,1)->text() != "HOST LOCAL" || table->item(0,1)->text().contains("HOST")) return false;
         *failure = "Host column and exports";
         QSaveFile file(dir.filePath("players.json"));
         if (!file.open(QIODevice::WriteOnly) ||
@@ -293,7 +323,8 @@ int main(int argc, char** argv) {
     window.show();
     if (testing) QTimer::singleShot(50, &window, [&]{
         QString why;
-        const bool ok = runMw3LogSelfTests(&why) && mw3list::selfTest(&why) &&
+        const bool ok = steamview::test(&why) && steamview::testTail(&why) &&
+                        runMw3LogSelfTests(&why) && mw3list::selfTest(&why) &&
                         mw3local::selfTest(&why) && runDiagnosticIoSelfTests(&why) && window.testUi(&why);
         if (!ok) {
             QFile file("mw3-test-failure.txt");

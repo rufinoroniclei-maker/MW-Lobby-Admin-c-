@@ -85,6 +85,7 @@ jobs:
           } finally { Pop-Location }
 
       - name: Upload artifact
+        if: "!contains(github.event.head_commit.message, '[test-only]')"
         uses: actions/upload-artifact@v4
         with:
           name: MW-Lobby-Admin-Roni-Windows-x64
@@ -159,6 +160,7 @@ jobs:
           "$hash  MW3-Lobby-Admin.exe" | Tee-Object -FilePath 'package-mw3/SHA256SUMS.txt'
 
       - name: Upload tested standalone MW3 package
+        if: "!contains(github.event.head_commit.message, '[test-only]')"
         uses: actions/upload-artifact@v4
         with:
           name: MW3-Lobby-Admin-Windows-x64

@@ -16,3 +16,11 @@ O **cliente Steam do MW3 de 2011 em sala pública** pode ficar sem uma lista. N�
 ## Verificação da versão
 
 O arquivo SHA256SUMS.txt registra o hash do executável. O comando MW3-Lobby-Admin.exe --self-test verifica a janela, a troca de fonte, as listas e as exportações com arquivos temporários. Os testes são locais e não validam uma partida online.
+
+## Integração experimental com o diagnóstico da Steam
+
+A versão de desenvolvimento acompanha as linhas novas de um registro de diagnóstico da Steam já existente durante a execução do iw5mp.exe. Não ativa a geração desse registro nem altera a configuração da Steam. O log é opcional e pode conter informações sensíveis. Mantenha-o privado.
+
+O leitor procura uma contagem da sala, os membros de cada posição e seus nomes. Uma enumeração parcial ou com mais de 30 segundos não apresenta nomes. A indicação de dono do lobby aparece separada. O papel de host local exige que o mesmo servidor seja informado pela instância local e anunciado na sala, com o usuário local na lista. Um host remoto permanece desconhecido. A interface distingue a lista do lobby da composição de uma partida.
+
+O formato das chamadas foi modelado com base na [documentação de diagnóstico da Valve](https://partner.steamgames.com/doc/sdk/api/debugging). A cobertura das chamadas na versão do MW3 em uso depende de validação real. Os testes usam registros sintéticos. A integração não publica os registros, os identificadores internos ou os demais campos das chamadas.
