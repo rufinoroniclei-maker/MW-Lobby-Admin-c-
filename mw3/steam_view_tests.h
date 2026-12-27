@@ -49,10 +49,6 @@ inline bool test(QString* failure) {
         r.push(prefix + first, 102);
         r.push(prefix + lua, 103);
         if (!r.view(104).roster.names.isEmpty()) return fail("repeated index completed a roster");
-        // A duplicate invalidates that enumeration. Begin a clean pass.
-        r.push(prefix + count, 105);
-        r.push(prefix + first, 105);
-        r.push(prefix + lua, 105);
         r.push(prefix + second, 105);
         r.push(prefix + "IClientFriends::GetFriendPersonaName( [U:1:99], ) = \"Outro\",", 106);
         if (!r.view(107).roster.names.isEmpty()) return fail("missing name or non-member exposed");
@@ -61,8 +57,23 @@ inline bool test(QString* failure) {
         const auto v = r.view(110);
         if (v.roster.names != expected || v.ownerIndex != 0 || v.roster.hostIndex != -1)
             return fail("membership, owner or host without server evidence");
-        r.push(prefix + "IClientMatchmaking::LeaveLobby( [L:1:9], )", 111);
-        if (!empty(r.view(112))) return fail("roster survived leave");
+        r.push(prefix + first, 111);
+        r.push(prefix + second, 112);
+        if (r.view(113).roster.names != expected || r.view(113).ownerIndex != 0)
+            return fail("identical member lookup discarded a complete roster");
+        r.push(prefix + "IClientMatchmaking::LeaveLobby( [L:1:9], )", 114);
+        if (!empty(r.view(115))) return fail("roster survived leave");
+    }
+    {
+        Reader r;
+        for (const auto& event : {count, first, second, lua, sol}) r.push(prefix + event, 120);
+        r.push(prefix + "IClientMatchmaking::GetLobbyMemberByIndex( [L:1:9], 0, ) = [U:1:14],", 121);
+        r.push(prefix + "IClientFriends::GetFriendPersonaName( [U:1:14], ) = \"Mar\",", 122);
+        if (!empty(r.view(123))) return fail("conflicting lookup changed a slot in place");
+        for (const auto& event : {count, first, second, lua, sol}) r.push(prefix + event, 130);
+        for (const auto& event : {first, second, lua, sol}) r.push(prefix + event, 20000);
+        if (r.view(20001).roster.names != expected || !empty(r.view(30131)))
+            return fail("repeated indexes changed the lifetime of the roster");
     }
     {
         Reader r;
@@ -82,6 +93,31 @@ inline bool test(QString* failure) {
             return fail("server change retained host");
         if (r.view(30200).roster.names != expected) return fail("session expired too early");
         if (!empty(r.view(30207))) return fail("expired session still visible");
+    }
+    for (const bool explicitLeave : {false, true}) {
+        Reader r;
+        for (const auto& event : {count, first, second, lua, localId, localName, server, announced})
+            r.push(prefix + event, 230);
+        if (r.view(231).roster.hostIndex != 1) return fail("local host setup");
+        if (explicitLeave) r.push(prefix + "IClientMatchmaking::LeaveLobby( [L:1:9], )", 232);
+        for (auto event : {count, first, second, lua, announced})
+            r.push(prefix + event.replace("[L:1:9]", "[L:1:10]"), 233);
+        if (r.view(234).roster.names != expected || r.view(234).roster.hostIndex != -1)
+            return fail("new lobby reused local server evidence");
+        r.push(prefix + server, 235);
+        if (r.view(236).roster.hostIndex != 1) return fail("fresh local server evidence ignored");
+    }
+    {
+        Reader r;
+        r.push(prefix + localId, 0);
+        r.push(prefix + localName, 25000);
+        r.expire(31000);
+        r.push(prefix + "IClientUser::GetSteamID( ) = [U:1:12],", 31001);
+        for (const auto& event : {count, first, second, sol, server, announced}) r.push(prefix + event, 31002);
+        if (!empty(r.view(31003))) return fail("expired local identity supplied a different user's name");
+        r.push(prefix + "IClientFriends::GetPersonaName( ) = \"Lua\",", 31004);
+        if (r.view(31005).roster.names != expected || r.view(31005).roster.hostIndex != 0)
+            return fail("fresh local account did not recover");
     }
     {
         Reader r;
@@ -128,6 +164,17 @@ inline bool test(QString* failure) {
         r.push(prefix + lua, 604);
         r.push(prefix + sol, 605);
         if (!r.view(606).roster.names.isEmpty()) return fail("malformed or out-of-range member");
+    }
+    {
+        Reader r;
+        for (const auto& event : {count, first, second, lua}) r.push(prefix + event, 800);
+        r.push(prefix + "IClientFriends::GetFriendPersonaName( [U:1:13], ) = \"[unknown]\",", 801);
+        const auto pending = r.view(802);
+        if (!empty(pending) || !pending.incomplete) return fail("pending persona went live");
+        r.push(prefix + sol, 5800);
+        if (r.view(5801).roster.names != expected || r.view(5801).incomplete)
+            return fail("late persona did not complete the same lobby");
+        if (!empty(r.view(30801))) return fail("late persona outlived the lobby");
     }
     for (const auto& invalid : QList<QByteArray>{"", "[unknown]", "[unassigned]", "^1", "A\tB", QByteArray(65, 'x')}) {
         Reader r;

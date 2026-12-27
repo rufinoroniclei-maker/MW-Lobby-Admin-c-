@@ -67,13 +67,14 @@ public:
             return {};
         }
         const auto size = info.size();
-        if (size < next || (created.isValid() && created != info.birthTime()) || size-next > 2*1024*1024) {
+        // A restored log may contain an entire previous session. Start at EOF.
+        if (state == State::Missing || size < next || (created.isValid() && created != info.birthTime()) ||
+            size-next > 2*1024*1024) {
             const auto resetPath = path;
             begin(resetPath);
             return {};
         }
         created = info.birthTime();
-        if (state == State::Missing) state = State::Waiting;
         reader.expire(now);
         if (size == next) return reader.view(now);
         QFile file(path);
@@ -145,6 +146,11 @@ inline bool testTail(QString* error) {
         !cursor.read(30006).roster.names.isEmpty() ||
         cursor.summary(cursor.read(30006)) != "sem dados novos de membros do lobby" ||
         !f.remove() || cursor.summary(cursor.read(30007)) != "arquivo de diagnóstico indisponível") return false;
+    *error = "Steam log restoration replayed stale records or blocked fresh records";
+    if (!write(fixture+"\n") || !cursor.read(30008).roster.names.isEmpty() ||
+        !cursor.read(30009).roster.names.isEmpty() ||
+        !write(QByteArray(fixture).replace("Lua", "Sol")+"\n") ||
+        cursor.read(30010).roster.names != QStringList{"Sol"}) return false;
     error->clear();
     return true;
 }

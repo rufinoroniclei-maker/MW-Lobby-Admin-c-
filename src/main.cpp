@@ -9,6 +9,7 @@
 #include <pcap.h>
 
 #include <QApplication>
+#include <QEvent>
 #include <QPlainTextEdit>
 #include "mw3_totals.h"
 #include <QMainWindow>
@@ -5837,6 +5838,10 @@ public:
         check.add({18, 25, 500, 700});
         if (check.pattern() != mw3diag::Pattern::PacketsAndBytes || check.alternativePort())
             return fail(QStringLiteral("MW3 shared maxima"));
+        mw3diag::Comparison tiny;
+        tiny.add({2, 1, 200, 100}, true);
+        if (tiny.hasLeader() || tiny.alternativePort())
+            return fail(QStringLiteral("MW3 tiny sample produced a host signal"));
         auto& history = stats_[QStringLiteral("test")].local3074;
         history.alternativePort = true;
         history.add(10, true, 100);
@@ -5846,10 +5851,32 @@ public:
             history.recent(9).received != 0 || history.whole.receivedBytes != 50)
             return fail(QStringLiteral("MW3 sliding window"));
         history.add(25, false, 80);
+        history.add(10, true, 100); // delayed sample cannot erase second 25
+        history.add(26, false, 80);
         if (history.recent(25).receivedBytes != 80 || history.recent(25).sent != 0 ||
             !buildRoomDiagnosticReport().contains(QStringLiteral("captura inteira | mesmo líder em pacotes e bytes | porta remota alternativa")) ||
             !buildRoomDiagnosticReport().contains(QStringLiteral("Force Host não confirmado")))
             return fail(QStringLiteral("MW3 rotation and host summary"));
+        stats_.clear();
+        const auto beforeStop = captureGeneration_.load();
+        QMetaObject::invokeMethod(&mw3PacketEvents_, [this, beforeStop] {
+            if (captureGeneration_.load() != beforeStop) return;
+            auto& queued = stats_[QStringLiteral("queued")].local3074;
+            const auto now = QDateTime::currentSecsSinceEpoch();
+            for (int i = 0; i < 3; ++i) {
+                queued.add(now, true, 100);
+                queued.add(now, false, 80);
+            }
+        }, Qt::QueuedConnection);
+        running_ = true; // No device or worker is opened by this offline case.
+        stopCapture(false);
+        if (running_ || mw3StoppedSecond_ < 0 || captureGeneration_.load() == beforeStop ||
+            !trafficPattern(true).hasLeader() || !trafficPattern(false).hasLeader())
+            return fail(QStringLiteral("MW3 stop lost queued events"));
+        mw3StoppedSecond_ = 12;
+        if (trafficPattern(true).hasLeader() || !trafficPattern(false).hasLeader())
+            return fail(QStringLiteral("MW3 frozen time or lifetime totals"));
+        mw3StoppedSecond_ = -1;
         stats_.clear();
         const auto mw3Report = buildRoomDiagnosticReport();
         if (!mw3Report.startsWith(QStringLiteral("MW3 (iw5mp.exe)")) ||
@@ -6040,6 +6067,9 @@ private:
     QPlainTextEdit* localRoster_{};
     quint64 localListGeneration_ = 0;
     mw3diag::Totals roomTotals_;
+    // A dedicated receiver allows flushing only pending MW3 samples at stop.
+    QObject mw3PacketEvents_;
+    qint64 mw3StoppedSecond_ = -1;
     mw3list::Snapshot localList_;
     QString rosterSource_;
     QString autoStatePath_;
@@ -6147,6 +6177,7 @@ private:
         stateStart_ = QDateTime();
         captureRetry_ = {};
         roomTotals_ = {};
+        mw3StoppedSecond_ = -1;
         search_->clear();
         extractPlayersMw2saStyle(nullptr, 0, true);
         fragmentCache_.clear();
@@ -6362,7 +6393,7 @@ private:
 
     mw3diag::Comparison trafficPattern(bool recent) const {
         mw3diag::Comparison comparison;
-        const auto now = QDateTime::currentSecsSinceEpoch();
+        const auto now = mw3StoppedSecond_ >= 0 ? mw3StoppedSecond_ : QDateTime::currentSecsSinceEpoch();
         for (const auto& row : stats_) {
             const auto& h = row.local3074;
             comparison.add(recent ? h.recent(now) : h.whole, h.alternativePort);
@@ -7280,6 +7311,7 @@ private:
         // Npcap device. Never mix in IPs from Intel, Wi-Fi, VPN or virtual NICs.
         localIPv4_ = getAdapterIPv4Addresses(selectedDevice);
         roomTotals_ = {};
+        mw3StoppedSecond_ = -1;
         fragmentCache_.clear();
         extractPlayersMw2saStyle(nullptr, 0, true);
         lastPartyDiagnosticReport_.clear();
@@ -7412,13 +7444,20 @@ private:
             manualCaptureStopSuppressed_ = true;
         if (!running_ && !captureThread_.joinable())
             return;
-        // Discard packet/UI callbacks queued by this or any earlier session.
-        captureGeneration_.fetch_add(1);
+        const bool flushMw3 = game_ == GameKind::MW3;
+        if (!flushMw3) captureGeneration_.fetch_add(1);
         running_ = false;
         if (captureHandle_)
             pcap_breakloop(captureHandle_);
         if (captureThread_.joinable())
             captureThread_.join();
+        if (flushMw3) {
+            mw3StoppedSecond_ = QDateTime::currentSecsSinceEpoch();
+            // No producer remains. Do not pump timers, clicks or other GUI calls.
+            QCoreApplication::sendPostedEvents(&mw3PacketEvents_, QEvent::MetaCall);
+            captureGeneration_.fetch_add(1);
+            refreshMw3Label();
+        }
         if (roomDiagnosticDumper_) {
             roomFlushOk_ = pcap_dump_flush(roomDiagnosticDumper_) == 0;
             pcap_dump_close(roomDiagnosticDumper_);
@@ -7751,7 +7790,10 @@ private:
         const bool mw3Local3074 = game_ == GameKind::MW3 && srcLocal != dstLocal &&
                                   (srcLocal ? srcPort : dstPort) == 3074;
         const qint64 packetObservedAtMs = QDateTime::currentMSecsSinceEpoch();
-        QMetaObject::invokeMethod(self, [self, remoteIp, remotePort,
+        const qint64 sampleSecond = header->ts.tv_sec > 0
+            ? qint64(header->ts.tv_sec) : packetObservedAtMs / 1000;
+        QObject* receiver = game_ == GameKind::MW3 ? &mw3PacketEvents_ : static_cast<QObject*>(self.data());
+        QMetaObject::invokeMethod(receiver, [self, remoteIp, remotePort,
                                          partyPlayers, rosterNames, ambiguousPartyEndpoints,
                                          ambiguousPlayerIps,
                                          packetHostIp, packetHostInternalIp,
@@ -7764,7 +7806,7 @@ private:
                                          pendingFirstHalfAvailable, pendingFirstHalfCount,
                                          pendingFollowUpPackets, pendingStateAgeMs,
                                          endpointDirectionKnown, outgoing,
-                                         trafficBytes, packetObservedAtMs, mw3Local3074,
+                                         trafficBytes, packetObservedAtMs, mw3Local3074, sampleSecond,
                                          isOobPacket, oobCommand,
                                          isPlaylistResponse, playlistEnvelopeDecoded,
                                          playlistHashMatches, playlistHasHashField,
@@ -7790,7 +7832,7 @@ private:
                 EndpointStats& traffic = self->stats_[endpointKey(remoteIp, remotePort)];
                 if (mw3Local3074) {
                     traffic.local3074.alternativePort = remotePort != 3074;
-                    traffic.local3074.add(packetObservedAtMs / 1000, outgoing, trafficBytes);
+                    traffic.local3074.add(sampleSecond, outgoing, trafficBytes);
                 }
                 // UDP length counts the datagram (header + payload) once after
                 // IPv4 fragment reassembly; it is not Ethernet wire size.

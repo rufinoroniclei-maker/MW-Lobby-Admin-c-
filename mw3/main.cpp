@@ -113,13 +113,15 @@ class Window final : public QWidget {
             table->setItem(row, 1, role);
         }
     }
-    void poll(Game current) {
+    void poll(Game current, const QString& fixtureRoot = {}) {
         const auto now = QDateTime::currentDateTimeUtc();
         if (game.pid != current.pid || game.root != current.root || game.multiple != current.multiple || game.client != current.client) {
             game = current;
             lobby = {};
             steam = {};
-            if (game.client && !game.root.isEmpty()) steam.begin(steamview::knownLog());
+            if (game.client && !game.root.isEmpty())
+                steam.begin(fixtureRoot.isEmpty() ? steamview::knownLog()
+                                                  : QDir(fixtureRoot).filePath("ipc_SteamClient.log"));
             start = now;
             reader = {};
             filter->clear();
@@ -128,7 +130,8 @@ class Window final : public QWidget {
             reader = {};
             selected = {};
         } else {
-            const auto state = QDir(QCoreApplication::applicationDirPath()).filePath("mw3/state.json");
+            const auto state = QDir(fixtureRoot.isEmpty() ? QCoreApplication::applicationDirPath() : fixtureRoot)
+                                   .filePath("mw3/state.json");
             selected = mw3local::discover(game.root, state, start, now);
             reader.read(selected, true, start, now);
             lobby = current.client ? steam.read(clock.elapsed()) : steamview::View{};
@@ -246,11 +249,11 @@ public:
             const auto path = QFileDialog::getOpenFileName(this, "Revisar arquivo", {}, "Dados locais (*.log *.json)");
             if (!path.isEmpty()) openReview(path);
         });
-        connect(automatic, &QPushButton::clicked, this, [this]{
+        connect(automatic, &QPushButton::clicked, this, [this, testing]{
             review = false;
             reader = {};
             filter->clear();
-            poll(detect());
+            poll(testing ? Game{} : detect());
         });
         connect(exportButton, &QPushButton::clicked, this, [this]{
             const auto path = QFileDialog::getSaveFileName(this, "Lista completa", "MW3.csv", "CSV (*.csv)");
@@ -280,27 +283,52 @@ public:
         if (!isVisible()) return false;
         QTemporaryDir dir;
         if (!dir.isValid() || !QDir(dir.path()).mkdir("main")) return false;
-        poll({123, dir.path()});
+        poll({123, dir.path()}, dir.path());
         const auto log = dir.filePath("main/games_mp.log");
         QSaveFile f(log);
         start = start.addSecs(-1);
         *failure = "Log discovery and table";
         if (!f.open(QIODevice::WriteOnly) ||
             f.write("InitGame: \\sv_hostname\\Casa\nJ;A;1;Lua\nJ;B;2;Sol\n") < 0 || !f.commit()) return false;
-        poll({123, dir.path()});
+        poll({123, dir.path()}, dir.path());
         if (table->rowCount() != 2 || table->item(1,0)->text() != "Sol" ||
             table->item(0,1)->text() == "HOST" || !info->text().contains("Casa")) return false;
         filter->setText("lua");
         if (table->rowCount() != 1) return false;
         poll({});
         if (table->rowCount() || !filter->text().isEmpty() || exportButton->isEnabled()) return false;
-        *failure = "Steam lobby and match separation";
-        lobby.roster.names = QStringList{"DonoTeste", "LocalTeste"};
-        lobby.roster.source = "Lobby Steam do MW3";
-        lobby.ownerIndex = 0;
-        updateView();
-        if (table->rowCount() != 2 || !info->text().contains("Dono") ||
-            table->item(0,1)->text().contains("HOST") || !host->text().contains("desconhecido")) return false;
+        *failure = "Steam monitor replayed an earlier lobby";
+        QTemporaryDir clientDir;
+        if (!clientDir.isValid()) return false;
+        const Game client{456, clientDir.path(), false, true};
+        const auto monitor = [&]{ poll(client, client.root); };
+        const auto append = [&](const QByteArray& events) {
+            QFile stream(clientDir.filePath("ipc_SteamClient.log"));
+            return stream.open(QIODevice::Append) && stream.write(events) == events.size() && stream.flush();
+        };
+        if (!append("0001 iw5mp.exe:04 > IClientMatchmaking::GetNumLobbyMembers( [L:1:1], ) = 1,\r\n"
+                    "0002 iw5mp.exe:04 > IClientMatchmaking::GetLobbyMemberByIndex( [L:1:1], 0, ) = [U:1:8],\r\n"
+                    "0003 iw5mp.exe:04 > IClientFriends::GetFriendPersonaName( [U:1:8], ) = \"Anterior\",\r\n")) return false;
+        monitor();
+        if (table->rowCount() || lobby.incomplete || exportButton->isEnabled()) return false;
+        *failure = "Steam monitor exposed an unresolved member";
+        if (!append("0004 iw5mp.exe:04 > IClientMatchmaking::GetNumLobbyMembers( [L:1:2], ) = 2,\r\n"
+                    "0005 iw5mp.exe:04 > IClientMatchmaking::GetLobbyMemberByIndex( [L:1:2], 0, ) = [U:1:9],\r\n"
+                    "0006 iw5mp.exe:04 > IClientMatchmaking::GetLobbyMemberByIndex( [L:1:2], 1, ) = [U:1:10],\r\n"
+                    "0007 iw5mp.exe:04 > IClientMatchmaking::GetLobbyOwner( [L:1:2], ) = [U:1:9],\r\n"
+                    "0008 iw5mp.exe:04 > IClientFriends::GetFriendPersonaName( [U:1:9], ) = \"[unknown]\",\r\n"
+                    "0009 iw5mp.exe:04 > IClientUser::GetSteamID( ) = [U:1:10],\r\n"
+                    "0010 iw5mp.exe:04 > IClientFriends::GetPersonaName( ) = \"LocalTeste\",\r\n")) return false;
+        monitor();
+        if (!lobby.incomplete || table->rowCount() || exportButton->isEnabled() ||
+            !status->text().contains("Aguardando lista completa")) return false;
+        *failure = "Steam delayed name and lobby owner separation";
+        if (!append("0011 iw5mp.exe:04 > IClientFriends::GetFriendPersonaName( [U:1:9], ) = \"DonoTeste\",\r\n")) return false;
+        monitor();
+        if (table->rowCount() != 2 || table->item(0,0)->text() != "DonoTeste" ||
+            table->item(1,0)->text() != "LocalTeste" || !info->text().contains("DonoTeste") ||
+            table->item(0,1)->text().contains("HOST") || !host->text().contains("desconhecido") ||
+            !exportButton->isEnabled()) return false;
         const auto privateReport = [this, &dir](const QString& expectedHost) {
             QString reason;
             QFile output(report(dir.path(), &reason));
@@ -314,10 +342,29 @@ public:
         };
         status->setText("IClient [U:1:9] 192.0.2.1");
         if (!privateReport("Host  /  desconhecido")) return false;
-        lobby.roster.hostIndex = 1;
-        updateView();
-        if (table->item(1,1)->text() != "HOST LOCAL" || table->item(0,1)->text().contains("HOST") ||
+        *failure = "Steam independent local host evidence";
+        if (!append("0012 iw5mp.exe:04 > IClientGameServer::GetSteamID( ) = [G:1:74],\r\n"
+                    "0013 iw5mp.exe:04 > IClientMatchmaking::SetLobbyGameServer( [L:1:2], 0, 0, [G:1:74], )\r\n")) return false;
+        monitor();
+        if (table->rowCount() != 2 || table->item(1,1)->text() != "HOST LOCAL" ||
+            table->item(0,1)->text().contains("HOST") ||
             !privateReport("Host  /  local, servidor anunciado coincide com o servidor local")) return false;
+        *failure = "Steam lobby migration reused a previous name or role";
+        if (!append("0014 iw5mp.exe:04 > IClientMatchmaking::GetNumLobbyMembers( [L:1:3], ) = 1,\r\n"
+                    "0015 iw5mp.exe:04 > IClientMatchmaking::GetLobbyMemberByIndex( [L:1:3], 0, ) = [U:1:9],\r\n")) return false;
+        monitor();
+        if (!lobby.incomplete || table->rowCount() || !info->text().isEmpty() || exportButton->isEnabled()) return false;
+        if (!append("0016 iw5mp.exe:04 > IClientFriends::GetFriendPersonaName( [U:1:9], ) = \"NovoTeste\",\r\n")) return false;
+        monitor();
+        if (table->rowCount() != 1 || table->item(0,0)->text() != "NovoTeste" ||
+            table->item(0,1)->text().contains("HOST") || !info->text().isEmpty() ||
+            !host->text().contains("desconhecido")) return false;
+        *failure = "Steam monitor failed to clear on leave or shutdown";
+        if (!append("0017 iw5mp.exe:04 > IClientMatchmaking::LeaveLobby( [L:1:3], )\r\n")) return false;
+        monitor();
+        if (lobby.incomplete || table->rowCount() || !info->text().isEmpty() || exportButton->isEnabled()) return false;
+        poll({});
+        if (steam.summary(lobby) != "monitor inativo" || table->rowCount()) return false;
         *failure = "Host column and exports";
         QSaveFile file(dir.filePath("players.json"));
         if (!file.open(QIODevice::WriteOnly) ||

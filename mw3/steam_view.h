@@ -41,6 +41,7 @@ class Reader {
         began = -1;
         owner = {};
         declared = {};
+        localServer = {};
         people.clear();
     }
 public:
@@ -48,6 +49,7 @@ public:
         if (began >= 0 && (now < began || now-began > 30000)) clearRoom();
         for (Recent* field : {&local, &myName, &localServer, &declared, &owner})
             if (!field->fresh(now)) *field = {};
+        if (local.value.isEmpty()) myName = {};
         for (auto it = people.begin(); it != people.end();)
             if (!it->fresh(now)) it = people.erase(it); else ++it;
     }
@@ -72,11 +74,14 @@ public:
         if (api == "User" && method == "GetSteamID") {
             auto id = account.match(args).captured(1);
             if (!local.value.isEmpty() && id != local.value) *this = Reader{};
+            if (!local.fresh(now)) myName = {};
             local = {id, now};
         } else if (api == "GameServer" && method == "GetSteamID") {
             localServer = {server.match(args).captured(1), now};
         } else if (api == "Friends" && method == "GetPersonaName") {
-            myName = {name(persona.match(args).captured(1)), now};
+            // Only bind a local display name to an observed, current account.
+            if (!local.value.isEmpty() && local.fresh(now))
+                myName = {name(persona.match(args).captured(1)), now};
         } else if (api == "Friends" && method == "GetFriendPersonaName") {
             const auto m = other.match(args);
             if (!m.hasMatch()) return;
@@ -107,6 +112,8 @@ public:
                 const auto m = indexed.match(rest);
                 const int index = m.captured(1).toInt();
                 const auto id = m.captured(2);
+                // Re-reading exactly the same slot cannot extend the roster lifetime.
+                if (m.hasMatch() && index < members.size() && members[index] == id) return;
                 if (!m.hasMatch() || index >= members.size() || !members[index].isEmpty() || members.contains(id)) {
                     members.clear();
                     return;

@@ -46,8 +46,8 @@ O diagnóstico UDP e o diagnóstico do [leitor de lobby Steam](../mw3/LEIA-ME.md
 
 O indicador acompanha os datagramas com dados que usam a porta **local** UDP 3074, com direção determinada pelo IPv4 da interface. Todas as portas remotas participam. O aplicativo mostra “porta remota alternativa” quando a conexão que lidera usa outra porta na ponta remota. Essa indicação por si só não comprova Force Host.
 
-A comparação exige uma única conexão com o maior número de pacotes enviados e o maior número de pacotes recebidos, com pelo menos três pacotes no total e tráfego nos dois sentidos. Empates ou líderes diferentes deixam o resultado inconclusivo. O TXT informa também se a mesma conexão liderou nos bytes de envio e recebimento.
+A comparação exige uma única conexão com o maior número de pacotes enviados e o maior número de pacotes recebidos, com pelo menos três pacotes em cada sentido. Empates ou líderes diferentes deixam o resultado inconclusivo. O TXT informa também se a mesma conexão liderou nos bytes de envio e recebimento.
 
-O indicador ao vivo usa a janela dos 15 segundos mais recentes. O TXT compara a janela e a captura completa separadamente. A indicação é estatística e não atribui um nick nem modifica a marcação de host fornecida pela lista da sala.
+O indicador ao vivo usa o segundo atual e os 14 segundos anteriores, com o horário de captura de cada pacote. Ao parar, o programa processa as atualizações pendentes e mantém a janela final no relatório. O TXT compara a janela e a captura completa separadamente. A indicação é estatística e não atribui um nick nem modifica a marcação de host fornecida pela lista da sala.
 
 O relatório usa NAT aberto e UDP 3074 aberta como critérios de elegibilidade local definidos para o projeto. Registra se o processo do MW3 está vinculado à porta local. O tipo de NAT e a acessibilidade externa dessa porta ficam sem medição. O aplicativo não muda a configuração de rede.

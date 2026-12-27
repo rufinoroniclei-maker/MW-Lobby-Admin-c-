@@ -55,6 +55,8 @@ struct History {
         if (second < 0) return;
         whole.add(outgoing, bytes);
         auto& bucket = window[second % window.size()];
+        // Delayed packets count towards the session, never overwrite a newer second.
+        if (second < bucket.second) return;
         if (second != bucket.second) bucket = {second, {}};
         bucket.data.add(outgoing, bytes);
     }
@@ -95,7 +97,7 @@ public:
         receivedBytes.add(v.receivedBytes, count);
     }
     Pattern pattern() const {
-        if (!sent.amount || !received.amount || sent.amount + received.amount < 3)
+        if (sent.amount < 3 || received.amount < 3)
             return Pattern::Insufficient;
         if (!sent.position || sent.position != received.position)
             return Pattern::Split;
