@@ -1,5 +1,9 @@
 #pragma once
 #include <QDialog>
+#include <QCheckBox>
+#include <QPlainTextEdit>
+#include <QScrollArea>
+#include <QPixmap>
 #include <QDialogButtonBox>
 #include <QFileInfo>
 #include <QImageReader>
@@ -49,6 +53,7 @@ inline QRect toPixels(const QRect& selection, QSize preview, QSize image) {
 struct Selection {
     QSize imageSize;
     QList<QRect> columns;
+    bool boost = false;
 };
 
 class Preview final : public QWidget {
@@ -104,7 +109,7 @@ private:
     }
 };
 
-inline QList<QRect> select(QWidget* owner, const QImage& image, const Selection& previous) {
+inline Selection select(QWidget* owner, const QImage& image, const Selection& previous) {
     QDialog dialog(owner);
     dialog.setWindowTitle(QStringLiteral("MW3 | Selecionar nomes do placar"));
     auto* layout = new QVBoxLayout(&dialog);
@@ -115,6 +120,9 @@ inline QList<QRect> select(QWidget* owner, const QImage& image, const Selection&
     auto* view = new Preview(image, &dialog);
     if (image.size() == previous.imageSize) view->columns = previous.columns;
     layout->addWidget(view, 0, Qt::AlignCenter);
+    auto* boost = new QCheckBox(QStringLiteral("Realçar letras claras sobre fundo irregular"), &dialog);
+    boost->setChecked(image.size() == previous.imageSize ? previous.boost : image.width() >= 800);
+    layout->addWidget(boost);
     auto* buttons = new QDialogButtonBox(&dialog);
     auto* clear = buttons->addButton(QStringLiteral("Limpar áreas"), QDialogButtonBox::ResetRole);
     auto* read = buttons->addButton(QStringLiteral("Ler"), QDialogButtonBox::AcceptRole);
@@ -139,6 +147,59 @@ inline QList<QRect> select(QWidget* owner, const QImage& image, const Selection&
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     if (dialog.exec() != QDialog::Accepted) return {};
-    return view->columns.isEmpty() ? QList<QRect>{image.rect()} : view->columns;
+    return {image.size(), view->columns.isEmpty() ? QList<QRect>{image.rect()} : view->columns,
+            boost->isChecked()};
+}
+
+// Review against the original pixels, including when the reading used contrast.
+inline bool review(QWidget* owner, const QImage& image, const QList<QRect>& areas, QString* text) {
+    QDialog dialog(owner);
+    dialog.setWindowTitle(QStringLiteral("MW3 | Conferir nomes"));
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* help = new QLabel(QStringLiteral("Confira os recortes e corrija a lista. Use um nome por linha. O placar não identifica o host."), &dialog);
+    help->setWordWrap(true);
+    layout->addWidget(help);
+    auto* row = new QHBoxLayout;
+    auto* scroll = new QScrollArea(&dialog);
+    auto* panel = new QWidget;
+    auto* previews = new QVBoxLayout(panel);
+    previews->setAlignment(Qt::AlignTop);
+    const auto selected = areas.isEmpty() ? QList<QRect>{image.rect()} : areas;
+    for (const auto& area : selected) {
+        const auto crop = image.copy(area);
+        auto* label = new QLabel(panel);
+        auto shown = crop.scaled(QSize(qMin(330, crop.width()*2), 4096), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        shown.setDevicePixelRatio(1.0);
+        label->setPixmap(QPixmap::fromImage(shown));
+        previews->addWidget(label);
+    }
+    scroll->setWidget(panel);
+    scroll->setWidgetResizable(true);
+    row->addWidget(scroll, 4);
+    auto* editor = new QPlainTextEdit(*text, &dialog);
+    editor->setLineWrapMode(QPlainTextEdit::NoWrap);
+    editor->setStyleSheet(QStringLiteral("QPlainTextEdit { background:#172235; padding:6px; font-size:12pt; }"));
+    row->addWidget(editor, 3);
+    layout->addLayout(row, 1);
+    auto* count = new QLabel(&dialog);
+    const auto recount = [editor, count] {
+        int lines = 0;
+        const auto rows = editor->toPlainText().split(QLatin1Char('\n'));
+        for (const auto& line : rows) if (!line.trimmed().isEmpty()) ++lines;
+        count->setText(QStringLiteral("%1 nomes na lista. Compare com o total das equipes.").arg(lines));
+    };
+    QObject::connect(editor, &QPlainTextEdit::textChanged, count, recount);
+    recount();
+    layout->addWidget(count);
+    auto* buttons = new QDialogButtonBox(&dialog);
+    buttons->addButton(QStringLiteral("Usar lista"), QDialogButtonBox::AcceptRole);
+    buttons->addButton(QStringLiteral("Cancelar"), QDialogButtonBox::RejectRole);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    dialog.resize(QSize(720,550).boundedTo(owner->screen()->availableGeometry().size() * 0.88));
+    if (dialog.exec() != QDialog::Accepted) return false;
+    *text = editor->toPlainText();
+    return true;
 }
 }

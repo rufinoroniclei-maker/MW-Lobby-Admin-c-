@@ -6651,10 +6651,10 @@ private:
             QMessageBox::warning(this, QStringLiteral("MW3 | Placar salvo"), error);
             return;
         }
-        const auto areas = mw3image::select(this, image, lastSelection_);
-        if (areas.isEmpty() || generation != localListGeneration_) return;
-        lastSelection_ = {image.size(), areas};
-        startOcr(image, areas);
+        const auto selection = mw3image::select(this, image, lastSelection_);
+        if (selection.columns.isEmpty() || generation != localListGeneration_) return;
+        lastSelection_ = selection;
+        startOcr(image, selection.columns, selection.boost);
     }
 
     void readScoreboardCrop() {
@@ -6664,13 +6664,13 @@ private:
         startOcr(crop, {});
     }
 
-    void startOcr(const QImage& crop, const QList<QRect>& areas) {
+    void startOcr(const QImage& crop, const QList<QRect>& areas, bool boost = false) {
         if (ocrRunning_ || game_ == GameKind::MW2) return;
         const auto generation = localListGeneration_;
         auto* task = new QFutureWatcher<mw3ocr::Result>(this);
         ocrRunning_ = true;
         status_->setText(QStringLiteral("Lendo os nomes localmente…"));
-        connect(task, &QFutureWatcher<mw3ocr::Result>::finished, this, [this, task, generation] {
+        connect(task, &QFutureWatcher<mw3ocr::Result>::finished, this, [this, task, generation, crop, areas] {
             ocrRunning_ = false;
             task->deleteLater();
             if (generation != localListGeneration_ || game_ == GameKind::MW2) return;
@@ -6681,10 +6681,10 @@ private:
                 return;
             }
             status_->setText(QStringLiteral("Leitura concluída. Confira os nomes antes de usar."));
-            chooseLocalList(false, result.text);
+            chooseLocalList(false, result.text, crop, areas);
         });
-        task->setFuture(QtConcurrent::run([crop, areas] {
-            return areas.isEmpty() ? mw3ocr::readColumn(crop) : mw3ocr::readAreas(crop, areas);
+        task->setFuture(QtConcurrent::run([crop, areas, boost] {
+            return areas.isEmpty() ? mw3ocr::readColumn(crop) : mw3ocr::readAreas(crop, areas, boost);
         }));
     }
 
@@ -6714,7 +6714,8 @@ private:
         showLocalList(names, QStringLiteral("log local do servidor"));
     }
 
-    void chooseLocalList(bool server, const QString& detectedNames = {}) {
+    void chooseLocalList(bool server, const QString& detectedNames = {},
+                         const QImage& image = {}, const QList<QRect>& areas = {}) {
         const auto originalGeneration = localListGeneration_;
         const auto sameSession = [&] {
             return originalGeneration == localListGeneration_;
@@ -6731,22 +6732,15 @@ private:
         }
         const bool detected = !detectedNames.isEmpty();
         QString pending = detectedNames;
-        const auto prompt = detected
-            ? QStringLiteral("Revise os nomes reconhecidos. Corrija os caracteres e remova cabeçalhos.\n"
-                             "Um nome por linha. A lista não determina IP ou host.")
-            : QStringLiteral("Cole somente a coluna de nomes, um por linha. Confira o texto antes de salvar.\n"
-                             "A lista é manual. Atualize ao trocar de sala. Não há vínculo com IP ou host.");
+        const auto prompt = QStringLiteral("Cole somente a coluna de nomes, um por linha. Confira o texto antes de salvar.\n"
+                                           "A lista é manual. Atualize ao trocar de sala. Não há vínculo com IP ou host.");
         while (sameSession()) {
             bool ok = false;
-            QString message = prompt;
-            if (detected) {
-                QString errorPreview;
-                const auto count = mw3list::fromScoreboard(pending, &errorPreview).size();
-                if (errorPreview.isEmpty())
-                    message.prepend(QStringLiteral("%1 nomes lidos. Compare o total com o placar.\n").arg(count));
-            }
-            pending = QInputDialog::getMultiLineText(this, QStringLiteral("MW3 | Placar"),
-                                                      message, pending, &ok);
+            if (detected)
+                ok = mw3image::review(this, image, areas, &pending);
+            else
+                pending = QInputDialog::getMultiLineText(this, QStringLiteral("MW3 | Placar"),
+                                                          prompt, pending, &ok);
             if (!ok || !sameSession()) return;
             QString error;
             const auto names = mw3list::fromScoreboard(pending, &error);

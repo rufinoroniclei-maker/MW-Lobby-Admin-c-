@@ -3,8 +3,10 @@
 #include <windows.h>
 #include "mw3_ocr.h"
 #include "mw3_image.h"
+#include "mw3_contrast.h"
 #include "mw3_list.h"
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
@@ -99,14 +101,23 @@ Result readColumn(QImage crop) {
     return {text, {}};
 }
 
-Result readAreas(const QImage& image, const QList<QRect>& areas) {
+Result readAreas(const QImage& image, const QList<QRect>& areas, bool boost) {
     if (areas.isEmpty() || areas.size() > 2)
         return {{}, QStringLiteral("Selecione uma ou duas áreas do placar.")};
     QStringList blocks;
     for (const auto& area : areas) {
         if (area.isEmpty() || !image.rect().contains(area))
             return {{}, QStringLiteral("Área fora dos limites da imagem.")};
-        const auto result = readColumn(image.copy(area));
+        auto crop = image.copy(area);
+        if (boost && crop.width() <= 2048 && crop.height() <= 4096) {
+            const auto gray = crop.convertToFormat(QImage::Format_Grayscale8);
+            QImage enhanced(gray.size(), QImage::Format_Grayscale8);
+            if (enhanced.isNull()) return {{}, QStringLiteral("Memória insuficiente para o recorte.")};
+            mw3image::enhance(gray.constBits(), int(gray.bytesPerLine()), enhanced.bits(),
+                int(enhanced.bytesPerLine()), gray.width(), gray.height());
+            crop = std::move(enhanced);
+        }
+        const auto result = readColumn(crop);
         if (!result.error.isEmpty())
             return {{}, QStringLiteral("Área %1. ").arg(blocks.size()+1) + result.error};
         blocks.append(result.text);
@@ -184,6 +195,25 @@ bool selfTest(QString* failure) {
         *failure = QStringLiteral("Invalid crop or preview coordinates");
         return false;
     }
+    // Drive the modal review without keyboard input, clipboard access, or a game.
+    QString revised = QStringLiteral("ALPHA");
+    bool updated = false;
+    QTimer::singleShot(0, &parent, [&] {
+        auto* dialog = parent.findChild<QDialog*>();
+        if (!dialog) return;
+        auto* editor = dialog->findChild<QPlainTextEdit*>();
+        if (editor) {
+            editor->setPlainText(QStringLiteral("ALPHA\nBRAVO"));
+            for (auto* label : dialog->findChildren<QLabel*>())
+                if (label->text().startsWith(QStringLiteral("2 nomes"))) updated = true;
+        }
+        dialog->accept();
+    });
+    if (!mw3image::review(&parent, board, columns, &revised) || !updated ||
+        revised != QStringLiteral("ALPHA\nBRAVO")) {
+        *failure = QStringLiteral("MW3 visual review failed to apply corrections or count");
+        return false;
+    }
     for (const auto& ext : {QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("bmp")}) {
         const auto path = folder.filePath(QStringLiteral("score board.") + ext);
         if (!board.save(path, nullptr, 95)) {
@@ -196,6 +226,13 @@ bool selfTest(QString* failure) {
             return false;
         }
         loaded.setDevicePixelRatio(2.0);
+        if (ext == QStringLiteral("png")) {
+            const auto boosted = readAreas(loaded, columns, true);
+            if (!boosted.error.isEmpty() || mw3list::fromScoreboard(boosted.text, &error) != expected) {
+                *failure = QStringLiteral("Contrast regression: ") + boosted.error + boosted.text;
+                return false;
+            }
+        }
         const auto result = readAreas(loaded, columns);
         if (!result.error.isEmpty() || mw3list::fromScoreboard(result.text, &error) != expected || !error.isEmpty()) {
             *failure = QStringLiteral("12-name scoreboard: ") + ext + result.error + error + result.text;
