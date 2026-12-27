@@ -32,6 +32,8 @@ inline QStringList parse(const QByteArray& utf8, QString* error) {
         QString name;
     };
     QMap<int, Occupant> roster;
+    // A late team event must not revive a departed occupant. J can rejoin.
+    QMap<int, Occupant> departed;
     const QRegularExpression timePrefix(QStringLiteral(
         R"(^[0-9]{1,19}(?::[0-5][0-9](?::[0-5][0-9])?)?(?:\.[0-9]{1,6})?[ \t]+)"));
     const QRegularExpression boundary(QStringLiteral(
@@ -52,6 +54,8 @@ inline QStringList parse(const QByteArray& utf8, QString* error) {
         line.remove(timePrefix);
         if (boundary.match(line).hasMatch()) {
             roster.clear();
+            departed.clear();
+            recognized = true;
             invalidLine = 0;
             continue;
         }
@@ -81,9 +85,14 @@ inline QStringList parse(const QByteArray& utf8, QString* error) {
             (current->id != id || (id == QStringLiteral("0") && current->name != name)))
             continue;
         if (quit) {
-            if (current != roster.end())
-                roster.erase(current);
+            departed.insert(slot, current != roster.end() ? current.value() : Occupant{id, name});
+            if (current != roster.end()) roster.erase(current);
         } else {
+            const auto previous = departed.constFind(slot);
+            if (team && previous != departed.cend() && previous->id == id &&
+                (id != QStringLiteral("0") || previous->name == name))
+                continue;
+            departed.remove(slot);
             roster.insert(slot, Occupant{id, name});
         }
     }
@@ -130,6 +139,16 @@ inline bool runMw3LogSelfTests(QString* failure) {
     for (const auto* marker : {"ShutdownGame:", "ExitLevel: done", "InitGame:"}) {
         if (!mw3log::parse(sample + "\n" + marker, &error).isEmpty() || !error.isEmpty())
             return fail(QStringLiteral("MW3 log: previous round leaked into empty round"));
+    }
+    const QByteArray late = "J;A;2;Lua\nQ;A;2;Lua\nJT;A;2;axis;Lua";
+    for (const auto& empty : QList<QByteArray>{late, "InitGame: map", "ShutdownGame:",
+            "Q;A;2;Lua\nJT;A;2;axis;Lua", "J;0;3;Ana\nQ;0;3;Ana\nJT;0;3;axis;Ana"}) {
+        if (!mw3log::parse(empty, &error).isEmpty() || !error.isEmpty())
+            return fail(QStringLiteral("MW3 log: empty round or stale team update"));
+    }
+    for (const auto* suffix : {"\nJ;A;2;Lua", "\nInitGame: map\nJT;A;2;axis;Lua", "\nJT;B;2;axis;Lua"}) {
+        if (mw3log::parse(late + suffix, &error) != QStringList{QStringLiteral("Lua")} || !error.isEmpty())
+            return fail(QStringLiteral("MW3 log: legitimate return after departure"));
     }
     for (const QByteArray& bad : QList<QByteArray>{
              {}, "unrelated text", "J;a;64;Ana", "J;a;0;^1", "J;a;0;Ana\nQ;a;0",

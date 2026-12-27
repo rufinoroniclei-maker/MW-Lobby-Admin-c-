@@ -8,7 +8,8 @@ struct Result {
     QString text;
     QString error;
 };
-// Explicitly selected clipboard crop only. Never reads a game window or process.
+// Only user-selected crops. No game window or process access.
 Result readColumn(QImage crop);
+Result readAreas(const QImage& image, const QList<QRect>& areas);
 bool selfTest(QString* failure);
 }

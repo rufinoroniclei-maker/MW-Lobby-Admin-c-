@@ -2,6 +2,9 @@
 #define NOMINMAX
 #include <windows.h>
 #include "mw3_ocr.h"
+#include "mw3_image.h"
+#include "mw3_list.h"
+#include <QTemporaryDir>
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
@@ -29,6 +32,7 @@ struct Library {
 };
 
 QImage prepare(QImage input) {
+    input.setDevicePixelRatio(1.0);
     // Scale small letters, keep aspect ratio and leave a clear margin for OCR.
     const int factor = qMin(3, 4096 / qMax(input.width(), input.height()));
     QImage gray = input.convertToFormat(QImage::Format_Grayscale8);
@@ -95,6 +99,21 @@ Result readColumn(QImage crop) {
     return {text, {}};
 }
 
+Result readAreas(const QImage& image, const QList<QRect>& areas) {
+    if (areas.isEmpty() || areas.size() > 2)
+        return {{}, QStringLiteral("Selecione uma ou duas áreas do placar.")};
+    QStringList blocks;
+    for (const auto& area : areas) {
+        if (area.isEmpty() || !image.rect().contains(area))
+            return {{}, QStringLiteral("Área fora dos limites da imagem.")};
+        const auto result = readColumn(image.copy(area));
+        if (!result.error.isEmpty())
+            return {{}, QStringLiteral("Área %1. ").arg(blocks.size()+1) + result.error};
+        blocks.append(result.text);
+    }
+    return {blocks.join(QLatin1Char('\n')), {}};
+}
+
 bool selfTest(QString* failure) {
     if (readColumn(QImage()).error.isEmpty()) {
         *failure = QStringLiteral("OCR accepted empty input");
@@ -114,6 +133,52 @@ bool selfTest(QString* failure) {
         const auto result = readColumn(sample);
         if (!result.error.isEmpty() || result.text != QStringLiteral("ALPHA\nBRAVO")) {
             *failure = QStringLiteral("OCR synthetic column: ") + result.error + result.text;
+            return false;
+        }
+    }
+    QTemporaryDir folder;
+    if (!folder.isValid()) { *failure = folder.errorString(); return false; }
+    QString error;
+    QImage board(1000, 500, QImage::Format_RGB32);
+    board.fill(Qt::black);
+    QPainter p(&board);
+    QFont font(QStringLiteral("Arial"));
+    font.setPixelSize(36);
+    p.setFont(font);
+    p.setPen(Qt::white);
+    QStringList expected;
+    QList<QRect> columns;
+    for (int team = 0; team < 2; ++team) {
+        columns << mw3image::toPixels(QRect(10 + team*250, 20, 160, 170), QSize(500,250), board.size());
+        for (int i = 0; i < 6; ++i) {
+            const QString name = (i + team) % 2 ? QStringLiteral("BRAVO") : QStringLiteral("ALPHA");
+            expected << name;
+            p.drawText(36 + team*500, 87 + i*52, name);
+            p.drawText(380 + team*500, 87 + i*52, QStringLiteral("450"));
+        }
+    }
+    p.end();
+    if (columns.first() != QRect(20,40,320,340) ||
+        readAreas(board, {QRect(-1,0,20,20)}).error.isEmpty() ||
+        readAreas(board, {}).error.isEmpty()) {
+        *failure = QStringLiteral("Invalid crop or preview coordinates");
+        return false;
+    }
+    for (const auto& ext : {QStringLiteral("png"), QStringLiteral("jpg"), QStringLiteral("bmp")}) {
+        const auto path = folder.filePath(QStringLiteral("score board.") + ext);
+        if (!board.save(path, nullptr, 95)) {
+            *failure = QStringLiteral("Missing image writer: ") + ext;
+            return false;
+        }
+        auto loaded = mw3image::load(path, &error);
+        if (!error.isEmpty() || loaded.size() != board.size()) {
+            *failure = QStringLiteral("Scoreboard image load: ") + ext + error;
+            return false;
+        }
+        loaded.setDevicePixelRatio(2.0);
+        const auto result = readAreas(loaded, columns);
+        if (!result.error.isEmpty() || mw3list::fromScoreboard(result.text, &error) != expected || !error.isEmpty()) {
+            *failure = QStringLiteral("12-name scoreboard: ") + ext + result.error + error + result.text;
             return false;
         }
     }

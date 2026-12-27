@@ -50,6 +50,8 @@ find_library(PACKET_LIBRARY NAMES Packet REQUIRED)
 qt_add_executable(MW-Lobby-Admin-Roni
     src/main.cpp
     src/mw3_list.h
+    src/mw3_image.h
+    src/mw3_totals.h
     src/mw3_ocr.h
     src/mw3_ocr.cpp
     src/mw3_log.h
