@@ -12,6 +12,7 @@ struct View {
     mw3list::Snapshot roster;
     int ownerIndex = -1;
     bool incomplete = false;
+    int expected = 0, indexed = 0, named = 0;
 };
 
 class Reader {
@@ -22,6 +23,7 @@ class Reader {
     };
     QString lobby;
     qint64 began = -1;
+    bool countAfterFullPass = false;
     Recent local, myName, localServer, declared, owner;
     QHash<QString, Recent> people;
     QVector<QString> members;
@@ -39,6 +41,7 @@ class Reader {
         lobby.clear();
         members.clear();
         began = -1;
+        countAfterFullPass = false;
         owner = {};
         declared = {};
         localServer = {};
@@ -55,12 +58,12 @@ public:
     }
 
     void push(const QByteArray& line, qint64 now) {
-        if (line.size() > 2048 || !line.contains("iw5mp.exe:") ||
+        if (line.size() > 2048 ||
             !line.contains("IClient") || line.contains('\0') || !line.isValidUtf8()) return;
         // Accept a single call with the documented process prefix. A quoted
         // display name or payload from a different application cannot be a call.
         static const QRegularExpression prefix(QStringLiteral(
-            R"(^(?:\[[0-9 :./-]{8,32}\]\s*)?[0-9]{1,20}\s+iw5mp\.exe:[0-9]{1,10}\s*>\s*IClient(Matchmaking|Friends|GameServer|User)::([a-zA-Z]{3,40})\s*\()"));
+            R"(^(?:\[[0-9 :./-]{8,32}\]\s*)?[0-9]{1,20}\s+(?i:iw5mp\.exe):[0-9]{1,10}\s*>\s*IClient(Matchmaking|Friends|GameServer|User)::([a-zA-Z]{3,40})\s*\()"));
         const auto text = QString::fromUtf8(line).trimmed();
         const auto header = prefix.match(text);
         if (!header.hasMatch()) return;
@@ -105,6 +108,13 @@ public:
                 static const QRegularExpression count(R"(^\)\s*=\s*(\d{1,2}),?$)");
                 const auto size = count.match(rest).captured(1).toInt();
                 if (!size || size > 64) { clearRoom(); return; }
+                // A for-loop can query the count before every index, including
+                // once after the final member. Never extend freshness on count alone.
+                if (members.size() == size && began >= 0 && now >= began && now-began <= 30000) {
+                    countAfterFullPass = !members.contains(QString());
+                    return;
+                }
+                countAfterFullPass = false;
                 members = QVector<QString>(size);
                 began = now;
             } else if (method == "GetLobbyMemberByIndex") {
@@ -112,6 +122,13 @@ public:
                 const auto m = indexed.match(rest);
                 const int index = m.captured(1).toInt();
                 const auto id = m.captured(2);
+                // A fresh scan can replace a player without changing the count.
+                // Never combine the new first index with old unvisited indexes.
+                if (countAfterFullPass && m.hasMatch() && index == 0 && !members.isEmpty()) {
+                    members.fill(QString());
+                    began = now;
+                }
+                countAfterFullPass = false;
                 // Re-reading exactly the same slot cannot extend the roster lifetime.
                 if (m.hasMatch() && index < members.size() && members[index] == id) return;
                 if (!m.hasMatch() || index >= members.size() || !members[index].isEmpty() || members.contains(id)) {
@@ -138,13 +155,18 @@ public:
         View result;
         if (began < 0) return result;
         result.incomplete = true;
-        if (members.isEmpty() || members.contains(QString())) return result;
+        if (members.isEmpty()) return result;
+        result.expected = int(members.size());
         QStringList names;
         for (const auto& id : members) {
+            if (id.isEmpty()) continue;
+            ++result.indexed;
             const auto nick = id == local.value && !myName.value.isEmpty() ? myName.value : people.value(id).value;
-            if (nick.isEmpty()) return result;
+            if (nick.isEmpty()) continue;
+            ++result.named;
             names.append(nick);
         }
+        if (result.named != result.expected) return result;
         result.incomplete = false;
         result.roster.names = names;
         result.roster.imported = QDateTime::currentDateTime();

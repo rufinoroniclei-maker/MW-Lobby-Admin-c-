@@ -11,7 +11,8 @@
 #include <QApplication>
 #include <QEvent>
 #include <QPlainTextEdit>
-#include "mw3_totals.h"
+#include "mw3_periods.h"
+#include "mw3_periods_tests.h"
 #include <QMainWindow>
 #include <QWidget>
 #include <QVBoxLayout>
@@ -107,6 +108,7 @@ struct EndpointStats {
     quint32 lastPlaylistComputedHash = 0;
     QString lastPlaylistStatus;
     mw3diag::History local3074;
+    std::uint64_t captureOrdinal = 0;
 };
 
 bool ensureNpcapRuntime() {
@@ -5893,6 +5895,26 @@ public:
             !mw3Report.contains(QStringLiteral("\nHost da partida: nao confirmado\n")) ||
             !mw3Report.contains(QStringLiteral("\nTOTAIS: ")))
             return fail(QStringLiteral("incorrect MW3 diagnostic or missing newlines"));
+        if (!mw3diag::testPeriods()) return fail(QStringLiteral("MW3 period boundaries or counts"));
+        auto& synthetic = stats_[QStringLiteral("fixture")];
+        for (const qint64 when : {100, 117}) {
+            for (int i = 0; i < 4; ++i) {
+                recordMw3Sample(synthetic, when, true, 90, false);
+                recordMw3Sample(synthetic, when, false, 120, false);
+            }
+        }
+        recordMw3Sample(synthetic, 200, true, 10, false);
+        refreshMw3Label();
+        const auto segments = buildRoomDiagnosticReport();
+        if (!segments.contains(QStringLiteral("Períodos com tráfego nos dois sentidos | 2")) ||
+            !segments.contains(QStringLiteral("Mesma conexão dominante do período anterior")) ||
+            !segments.contains(QStringLiteral("Conexão dominante | enviados 4 | recebidos 4")) ||
+            !gameLabel_->text().contains(QStringLiteral("Última atividade bidirecional")) ||
+            gameLabel_->text().contains(QStringLiteral("Host provável")))
+            return fail(QStringLiteral("MW3 idle summary or historical host shown as active"));
+        resetPlayerSessionUi();
+        if (activity_.snapshot().recorded || nextOrdinal_)
+            return fail(QStringLiteral("MW3 historical data survived a session change"));
         const QString ip = QStringLiteral("192.0.2.15");
         showPendingEndpoint(ip, 3001);
         showPendingEndpoint(ip, 3001);
@@ -6044,7 +6066,8 @@ public:
         beginSteamRoster(steamFixture.fileName());
         refreshMw3Roster();
         if (localList_.imported.isValid() || !appendSteam(members) || localList_.imported.isValid() ||
-            !buildRoomDiagnosticReport().contains(QStringLiteral("lista incompleta de membros")))
+            !buildRoomDiagnosticReport().contains(QStringLiteral("lista incompleta de membros")) ||
+            !gameLabel_->text().contains(QStringLiteral("posições 1/1 | nicks 0/1")))
             return fail(QStringLiteral("MW3 Steam stale or partial list"));
         if (!appendSteam(nick) || !showingSteam_ || localList_.names != QStringList{QStringLiteral("Alba")} ||
             !localRoster_->toPlainText().contains(QStringLiteral("Alba")) || localList_.hostIndex >= 0 ||
@@ -6101,6 +6124,8 @@ private:
     QPlainTextEdit* localRoster_{};
     quint64 localListGeneration_ = 0;
     mw3diag::Totals roomTotals_;
+    mw3diag::PeriodLog activity_;
+    std::uint64_t nextOrdinal_ = 0;
     // A dedicated receiver allows flushing only pending MW3 samples at stop.
     QObject mw3PacketEvents_;
     qint64 mw3StoppedSecond_ = -1;
@@ -6228,6 +6253,8 @@ private:
         stateStart_ = QDateTime();
         captureRetry_ = {};
         roomTotals_ = {};
+        activity_ = {};
+        nextOrdinal_ = 0;
         mw3StoppedSecond_ = -1;
         search_->clear();
         extractPlayersMw2saStyle(nullptr, 0, true);
@@ -6443,6 +6470,14 @@ private:
         report << QStringLiteral("A captura UDP não registra as chamadas locais de lobby da Steam.");
     }
 
+    void recordMw3Sample(EndpointStats& row, qint64 second, bool outgoing,
+                         quint64 bytes, bool alternative) {
+        if (!row.captureOrdinal) row.captureOrdinal = ++nextOrdinal_;
+        row.local3074.alternativePort = alternative;
+        row.local3074.add(second, outgoing, bytes);
+        activity_.add(second, row.captureOrdinal, alternative, outgoing, bytes);
+    }
+
     mw3diag::Comparison trafficPattern(bool recent) const {
         mw3diag::Comparison comparison;
         const auto now = mw3StoppedSecond_ >= 0 ? mw3StoppedSecond_ : QDateTime::currentSecsSinceEpoch();
@@ -6466,10 +6501,41 @@ private:
         return summary;
     }
 
+    static QString periodTime(qint64 second) {
+        return QDateTime::fromSecsSinceEpoch(second).toString(QStringLiteral("HH:mm:ss"));
+    }
+
+    void appendMw3Periods(QStringList& report) const {
+        const auto history = activity_.snapshot();
+        auto number = history.recorded - history.periods.size();
+        report << QStringLiteral("Períodos com tráfego nos dois sentidos | %1").arg(history.recorded);
+        if (number)
+            report << QStringLiteral("Exibindo os 12 períodos mais recentes.");
+        if (history.late)
+            report << QStringLiteral("Pacotes atrasados incluídos só no total da captura | %1").arg(history.late);
+        if (history.periods.empty()) return;
+        report << QStringLiteral("UDP 3074 local | pausa de %1 s separa períodos | mínimo de 3 pacotes por sentido na mesma conexão")
+            .arg(mw3diag::PeriodLog::gap);
+        report << QStringLiteral("Os intervalos mostram atividade de rede. Uma pausa pode ocorrer dentro da mesma sala.");
+        for (const auto& segment : history.periods) {
+            report << QStringLiteral("Período %1 | %2 a %3 | enviados %4 | recebidos %5")
+                .arg(++number).arg(periodTime(segment.first), periodTime(segment.last))
+                .arg(segment.total.sent).arg(segment.total.received);
+            report << QStringLiteral("  ") + describeTraffic(segment.comparison);
+            if (!segment.comparison.hasLeader()) continue;
+            report << QStringLiteral("  Conexão dominante | enviados %1 | recebidos %2 | bytes enviados %3 | bytes recebidos %4")
+                .arg(segment.leader.sent).arg(segment.leader.received)
+                .arg(segment.leader.sentBytes).arg(segment.leader.receivedBytes);
+            if (segment.sameLeader)
+                report << QStringLiteral("  Mesma conexão dominante do período anterior.");
+        }
+    }
+
     void appendMw3TrafficSummary(QStringList& report) const {
         report << QStringLiteral("Regra de host por tráfego | maior envio e recebimento na UDP 3074 local");
         report << QStringLiteral("Últimos 15 s | ") + describeTraffic(trafficPattern(true));
         report << QStringLiteral("Na captura inteira | ") + describeTraffic(trafficPattern(false));
+        appendMw3Periods(report);
         report << QStringLiteral("Critérios locais de elegibilidade | NAT aberto e UDP 3074 aberta");
         bool bound = false;
         {
@@ -6957,8 +7023,22 @@ private:
                     ? QStringLiteral(" | Host provável por tráfego · porta remota alternativa")
                     : QStringLiteral(" | Host provável por tráfego · UDP remota 3074");
         }
+        const auto history = activity_.snapshot();
+        if (!history.periods.empty()) {
+            const auto& latest = history.periods.back();
+            if (signalText.isEmpty())
+                signalText = QStringLiteral(" | Última atividade bidirecional até %1").arg(periodTime(latest.last));
+            if (history.recorded > 1) {
+                signalText += QStringLiteral(" | %1 períodos").arg(history.recorded);
+                if (latest.sameLeader)
+                    signalText += QStringLiteral(" | mesma conexão nos dois últimos");
+            }
+        }
+        auto source = mw3source::describe(sourceState_);
+        if (!localList_.imported.isValid() && steamClock_.isValid() && !steamSummary_.isEmpty())
+            source += QStringLiteral(" | Steam · ") + steamSummary_;
         gameLabel_->setText(QStringLiteral("MW3 Steam | ") + state + signalText +
-            QStringLiteral(" | ") + mw3source::describe(sourceState_));
+            QStringLiteral(" | ") + source);
     }
 
     void refreshMw3Roster() {
@@ -6980,7 +7060,7 @@ private:
             showingSteam_ = false;
             if (steamClock_.isValid()) {
                 const auto lobby = steamTail_.read(steamClock_.elapsed());
-                steamSummary_ = steamTail_.summary(lobby);
+                steamSummary_ = steamTail_.progress(lobby);
                 // Keep explicit lists (including empty ones) authoritative. Never
                 // merge Steam names into a session file, a log or a network row.
                 const auto state = localReader_.status;
@@ -7390,6 +7470,8 @@ private:
         // Npcap device. Never mix in IPs from Intel, Wi-Fi, VPN or virtual NICs.
         localIPv4_ = getAdapterIPv4Addresses(selectedDevice);
         roomTotals_ = {};
+        activity_ = {};
+        nextOrdinal_ = 0;
         mw3StoppedSecond_ = -1;
         fragmentCache_.clear();
         extractPlayersMw2saStyle(nullptr, 0, true);
@@ -7910,8 +7992,7 @@ private:
             if (endpointDirectionKnown && !remoteIp.isEmpty() && remotePort != 0) {
                 EndpointStats& traffic = self->stats_[endpointKey(remoteIp, remotePort)];
                 if (mw3Local3074) {
-                    traffic.local3074.alternativePort = remotePort != 3074;
-                    traffic.local3074.add(sampleSecond, outgoing, trafficBytes);
+                    self->recordMw3Sample(traffic, sampleSecond, outgoing, trafficBytes, remotePort != 3074);
                 }
                 // UDP length counts the datagram (header + payload) once after
                 // IPv4 fragment reassembly; it is not Ethernet wire size.

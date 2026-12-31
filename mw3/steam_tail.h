@@ -37,6 +37,15 @@ public:
         default: return QStringLiteral("monitor inativo");
         }
     }
+    QString progress(const View& view) const {
+        auto message = summary(view);
+        if (view.incomplete && view.expected > 0)
+            message += QStringLiteral(" | posições %1/%2 | nicks %3/%2")
+                .arg(view.indexed).arg(view.expected).arg(view.named);
+        else if (view.incomplete)
+            message += QStringLiteral(" | aguardando nova enumeração");
+        return message;
+    }
     void begin(const QString& file) {
         *this = {};
         state = State::Missing;

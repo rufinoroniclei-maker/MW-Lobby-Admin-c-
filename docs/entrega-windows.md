@@ -59,3 +59,11 @@ O MW-Lobby-Admin-Roni acompanha o mesmo [diagnóstico local da Steam](../mw3/LEI
 Uma lista local atual tem prioridade, inclusive quando informa uma sala vazia. Se não houver uma fonte local atual, o aplicativo pode mostrar uma lista completa do lobby Steam. Nomes do lobby ficam separados dos endereços da captura. Uma sala parcialmente enumerada não fornece nomes. Ao sair do lobby, os nomes dessa fonte são descartados. A escolha manual de um arquivo ou a interrupção da leitura encerra o monitor automático da Steam nessa sessão.
 
 Os dois diagnósticos de rede mostram o estado do leitor e a quantidade de nomes. Esses campos não incluem nomes nem identificadores. O relatório detalhado do jogo pode incluir a lista em outra seção e a captura ampla contém informações de rede. Mantenha os arquivos privados.
+
+### Histórico do MW3 durante uma captura
+
+O TXT separa períodos quando os horários de dois pacotes consecutivos com dados na UDP 3074 local diferem por pelo menos 10 segundos. Um período só aparece quando pelo menos uma conexão tem três ou mais pacotes em cada sentido. O relatório mostra até 12 períodos recentes, seus horários, totais e, quando há um líder único em envio e recebimento, os volumes desse líder. Uma indicação de repetição se refere apenas à conexão dominante de dois períodos consecutivos. Uma pausa de rede pode ocorrer sem troca de sala.
+
+O cabeçalho distingue a janela móvel de 15 segundos do histórico. Mesmo após um intervalo sem tráfego, o último período permanece no relatório até o início de outra captura ou a troca de sessão. Os pacotes unidirecionais e os atrasados anteriores ao início do período atual continuam nos totais da captura. Os totais de um período contam cada pacote uma única vez.
+
+O leitor da Steam exibe o progresso das posições e dos nicks no cabeçalho e nos diagnósticos. Consultas repetidas à contagem de membros preservam posições pendentes da mesma lista. A contagem sozinha não mantém a lista viva. Quando uma nova leitura começa na posição inicial após uma enumeração completa, o monitor aguarda a nova lista para evitar misturar jogadores. O leitor continua dependendo de uma fonte local. Ele não ativa a geração de arquivos da Steam.

@@ -95,7 +95,7 @@ class Window final : public QWidget {
         source->setText(fromSteam() ? QString("Steam  /  Registro local de chamadas do MW3") : reader.modified.isValid()
             ? QFileInfo(selected.path).fileName() + "   /   Última gravação em " +
               reader.modified.toLocalTime().toString("dd/MM/yyyy HH:mm:ss")
-            : game.client && !review ? "Steam  /  " + steam.summary(lobby)
+            : game.client && !review ? "Steam  /  " + steam.progress(lobby)
             : QString("Fontes compatíveis  /  Log de servidor ou lista de provedor externo"));
         total->setText(QString("Jogadores  ·  %1").arg(roster.names.size()));
         host->setText(fromSteam() && roster.hostIndex >= 0 ?
@@ -158,7 +158,7 @@ class Window final : public QWidget {
         // UI fields can contain names, paths, server metadata or raw file errors.
         QStringList lines{"MW3 Lobby Admin  /  Windows x64", QDateTime::currentDateTime().toString(Qt::ISODate),
             QStringLiteral("Revisão  /  ") + QString::fromLatin1(MW3_REVISION),
-            mode->text(), "Steam  /  " + steam.summary(lobby),
+            mode->text(), "Steam  /  " + steam.progress(lobby),
             QString("Dono do lobby Steam  /  ") + (fromSteam() && lobby.ownerIndex >= 0 ? "identificado" : "desconhecido"),
             QString("Fonte  /  ") + (list.source.isEmpty() ? QStringLiteral("indisponível") : list.source)};
         if (!fromSteam()) {

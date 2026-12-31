@@ -182,6 +182,44 @@ inline bool test(QString* failure) {
         r.push(prefix + "IClientFriends::GetFriendPersonaName( [U:1:13], ) = \"" + invalid + "\",", 701);
         if (!r.view(702).roster.names.isEmpty()) return fail("invalid persona was exposed");
     }
+    {
+        Reader r;
+        const QByteArray upper("00000009 IW5MP.EXE:05 > ");
+        for (const auto& event : {count, first, lua, count}) r.push(upper + event, 100);
+        auto v = r.view(101);
+        if (!empty(v) || !v.incomplete || v.expected != 2 || v.indexed != 1 || v.named != 1)
+            return fail("same count lost a slot or published a partial name");
+        for (const auto& event : {second, count, sol}) r.push(prefix + event, 102);
+        if (r.view(103).roster.names != expected) return fail("interleaved count or uppercase image");
+        r.push(prefix + count, 30099);
+        if (!empty(r.view(30101))) return fail("count extended old enumeration");
+    }
+    {
+        Reader r;
+        for (const auto& event : {count, first, second, lua, sol}) r.push(prefix + event, 50);
+        r.push(prefix + "IClientMatchmaking::GetNumLobbyMembers( [L:1:9], ) = 1,", 51);
+        auto v = r.view(52);
+        if (!empty(v) || v.expected != 1 || v.indexed || v.named) return fail("resize reused slots");
+        r.push(prefix + first, 53);
+        if (r.view(54).roster.names != QStringList{"Lua"}) return fail("resize recovery");
+        r.push(prefix + count, 55);
+        r.push(prefix + first, 56);
+        r.push(prefix + count, 57);
+        r.push(prefix + "IClientMatchmaking::GetLobbyMemberByIndex( [L:1:9], 0, ) = [U:1:13],", 58);
+        if (!empty(r.view(59)) || r.view(59).indexed) return fail("conflict after repeated count");
+    }
+    {
+        Reader r;
+        for (const auto& event : {count, first, second, lua, sol, count}) r.push(prefix + event, 100);
+        if (r.view(101).roster.names != expected) return fail("last count erased the complete list");
+        r.push(prefix + first, 102);
+        if (!empty(r.view(103))) return fail("fresh scan retained unobserved member");
+        r.push(prefix + count, 104);
+        r.push(prefix + "IClientMatchmaking::GetLobbyMemberByIndex( [L:1:9], 1, ) = [U:1:14],", 105);
+        if (!empty(r.view(106))) return fail("new slot inherited a name");
+        r.push(prefix + "IClientFriends::GetFriendPersonaName( [U:1:14], ) = \"Mar\",", 107);
+        if (r.view(108).roster.names != QStringList{"Lua", "Mar"}) return fail("same-size replacement");
+    }
     return true;
 }
 
