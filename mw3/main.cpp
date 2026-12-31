@@ -1,5 +1,6 @@
 #include "mw3_local.h"
 #include "steam_tail.h"
+#include "server_tests.h"
 #include "steam_view_tests.h"
 #include "mw_diagnostics_tests.h"
 #include <QApplication>
@@ -213,6 +214,9 @@ public:
         title->setText("MW3 Lobby Admin");
         top->addWidget(title, 1);
         top->addWidget(mode = label("accent"));
+        auto* manageRoom = new QPushButton(QStringLiteral("Minha sala MW3"));
+        top->addWidget(manageRoom);
+        mw3host::wire(manageRoom, this);
         layout->addLayout(top);
         layout->addWidget(status = label("status"));
         layout->addWidget(info = label("hint"));
@@ -399,7 +403,7 @@ int main(int argc, char** argv) {
     window.show();
     if (testing) QTimer::singleShot(50, &window, [&]{
         QString why;
-        const bool ok = steamview::test(&why) && steamview::testTail(&why) &&
+        const bool ok = mw3host::testPanel(&why) && steamview::test(&why) && steamview::testTail(&why) &&
                         runMw3LogSelfTests(&why) && mw3list::selfTest(&why) &&
                         mw3local::selfTest(&why) && runDiagnosticIoSelfTests(&why) && window.testUi(&why);
         if (!ok) {

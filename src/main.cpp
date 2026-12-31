@@ -64,6 +64,7 @@
 #include "mw3_list.h"
 #include "mw3_local.h"
 #include "../mw3/steam_tail.h"
+#include "../mw3/server_tests.h"
 #include "mw3_sources.h"
 
 #include <atomic>
@@ -5659,6 +5660,9 @@ public:
         autoCaptureCheck_ = new QCheckBox(QStringLiteral("Captura automatica"));
         autoCaptureCheck_->setChecked(true);
         gameRow->addWidget(gameLabel_, 1);
+        auto* manageRoom = new QPushButton(QStringLiteral("Minha sala MW3"));
+        gameRow->addWidget(manageRoom);
+        mw3host::wire(manageRoom, this);
         gameRow->addWidget(autoCaptureCheck_);
         layout->addLayout(gameRow);
 
@@ -5796,6 +5800,7 @@ public:
     }
 
     bool testRosterUi(QString* failure) {
+        if (!mw3host::testPanel(failure)) return false;
         const auto fail = [failure](const QString& why) {
             *failure = QStringLiteral("Roster UI: ") + why;
             return false;
