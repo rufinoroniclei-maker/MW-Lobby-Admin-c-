@@ -49,6 +49,30 @@ inline bool testPanel(QString* error) {
     if (!panel.summary->text().contains("manual")) return false;
     panel.display({},true);
     if (panel.players->count()) return false;
+    *error = "MW3 session log fallback and source priority";
+    QTemporaryDir tmp;
+    if (!tmp.isValid() || !QDir(tmp.path()).mkdir("logs")) return false;
+    panel.folder = tmp.path();
+    const auto now = QDateTime::currentDateTimeUtc();
+    panel.logSince = now.addSecs(-1);
+    const auto seed = [&](const QString& file) {
+        QSaveFile out(QDir(tmp.path()).filePath("logs/" + file));
+        const QByteArray rows = "0:01 InitGame: \\sv_hostname\\Casa\\mapname\\mp_alpha\\g_gametype\\war\r\n"
+                                "0:02 J;A;2;Lua\r\n0:03 J;B;3;Sol\r\n0:04 Q;A;2;Lua\r\n";
+        return out.open(QIODevice::WriteOnly) && out.write(rows) == rows.size() && out.commit();
+    };
+    if (!seed("games_mp.log")) return false;
+    panel.checkLog(QDateTime::currentDateTimeUtc());
+    if (!panel.logList || panel.players->count()!=1 || panel.players->item(0)->text()!="Sol" ||
+        !panel.summary->text().contains("mp_alpha")) return false;
+    panel.display(s,false);
+    panel.checkLog(QDateTime::currentDateTimeUtc());
+    if (panel.logList || !panel.summary->text().contains("mp_dome")) return false;
+    panel.clearData();
+    panel.checkLog(now.addSecs(20));
+    if (panel.players->count() || !seed("game_mp.log")) return false;
+    panel.checkLog(QDateTime::currentDateTimeUtc());
+    if (panel.players->count()) return false;
     error->clear();
     return true;
 }

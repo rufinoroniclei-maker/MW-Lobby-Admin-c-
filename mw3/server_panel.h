@@ -1,5 +1,6 @@
 #pragma once
 #include "server_console.h"
+#include "mw3_local.h"
 #include <QApplication>
 #include <QClipboard>
 #include <QComboBox>
@@ -44,7 +45,8 @@ class ServerPanel final : public QDialog {
     QElapsedTimer clock;
     qint64 nextQuery = 0, deadline = 0, expiry = 0;
     QString folder, before;
-    bool connected = false;
+    bool connected = false, logList = false;
+    QDateTime logSince;
     QLineEdit *path, *title, *message;
     QComboBox *mode, *level;
     QLabel *state, *summary, *feedback;
@@ -83,6 +85,7 @@ class ServerPanel final : public QDialog {
     void clearData() {
         before.clear();
         expiry = deadline = 0;
+        logList = false;
         players->clear();
         summary->setText("Aguardando a lista do servidor");
     }
@@ -98,6 +101,37 @@ class ServerPanel final : public QDialog {
             .arg(s.names.size()).arg(QTime::currentTime().toString("HH:mm:ss")));
         expiry = clock.elapsed() + (manual ? 30000 : 12000);
     }
+    // Do not depend on the main monitor's process selection. A player can
+    // run the client and the server simultaneously on the same computer.
+    void checkLog(const QDateTime& now) {
+        if (!logSince.isValid() || (expiry && !logList)) return;
+        auto source = mw3local::discover(folder, {}, logSince, now);
+        for (const auto& sub : QStringList{"logs","admin"}) {
+            const QFileInfo dir(QDir(folder).filePath(sub));
+            if (!dir.isDir() || dir.isSymLink() || dir.isJunction()) continue;
+            for (const auto& name : QStringList{"game_mp.log","games_mp.log"}) {
+                const QFileInfo f(QDir(dir.absoluteFilePath()).filePath(name));
+                if (!detail::regularFile(f) || mw3source::checkDate(f.lastModified().toUTC(),logSince,now)
+                    != mw3source::State::Ready) continue;
+                if (!source.path.isEmpty()) source.conflict = true;
+                source.path = f.absoluteFilePath();
+                source.state = false;
+            }
+        }
+        mw3local::Reader reader;
+        reader.read(source, true, logSince, now);
+        if (reader.status != mw3source::State::Ready || reader.roster.names.isEmpty() ||
+            reader.modified.msecsTo(now) >= 12000) {
+            if (logList) clearData();
+            return;
+        }
+        display({true,reader.details.map,reader.roster.names},false);
+        logList = true;
+        summary->setText(QString("Registro local • lista parcial • %1 • %2 nome(s) • %3")
+            .arg(reader.details.map.isEmpty() ? "Mapa desconhecido" : reader.details.map)
+            .arg(players->count()).arg(reader.modified.toLocalTime().toString("HH:mm:ss")));
+        expiry = clock.elapsed() + std::clamp<qint64>(12000 - reader.modified.msecsTo(now), 1, 12000);
+    }
     void link(bool start) {
         QString error;
         if (connected || executable(folder).isEmpty()) return;
@@ -108,7 +142,7 @@ class ServerPanel final : public QDialog {
             }
             if (!confirm(QString("Criar uma nova playlist mwla_*.dspl junto ao arquivo %1.dsr em\n%2\n"
                 "e iniciar iw5mp_server.exe com o mapa %3?\n\nA sala pode ficar pública conforme a configuração do servidor. "
-                "O painel consultará status a cada 5 segundos enquanto estiver aberto.")
+                "O painel consultará status e registros locais da partida a cada 5 segundos enquanto estiver aberto.")
                 .arg(mode->currentText(), path->text(), level->currentText()))) return;
             auto args = prepare(folder, level->currentData().toString(), mode->currentText(), title->text(), &error);
             if (args.isEmpty() || !server.start(folder, args, error)) {
@@ -116,12 +150,13 @@ class ServerPanel final : public QDialog {
                 return;
             }
         } else {
-            if (!confirm("Administrar o servidor local já aberto nesta pasta e consultar status a cada 5 segundos enquanto o painel estiver visível?")) return;
+            if (!confirm("Administrar o servidor local já aberto nesta pasta e consultar status e registros locais a cada 5 segundos enquanto o painel estiver visível?")) return;
             if (!server.attach(folder)) {
                 feedback->setText("Mantenha um único iw5mp_server.exe aberto e confira a pasta selecionada.");
                 return;
             }
         }
+        logSince = QDateTime::currentDateTimeUtc();
         connected = true;
         clearData();
         nextQuery = 0;
@@ -131,6 +166,7 @@ class ServerPanel final : public QDialog {
     void unlinkServer() {
         server.release();
         connected = false;
+        logSince = {};
         clearData();
         scan();
         feedback->setText("Conexão local encerrada.");
@@ -151,6 +187,7 @@ class ServerPanel final : public QDialog {
         }
         if (cmd.startsWith("map") || cmd == "quit") {
             clearData();
+            logSince = QDateTime::currentDateTimeUtc();
             nextQuery = clock.elapsed() + 2000;
         }
         feedback->setText("Comando enviado ao console. Confira o resultado no servidor.");
@@ -180,11 +217,12 @@ class ServerPanel final : public QDialog {
             return;
         }
         nextQuery = now + 5000;
+        checkLog(QDateTime::currentDateTimeUtc());
         if (ctl.ready() && ctl.read(ctl.output, before) && ctl.submit("status")) {
             deadline = now + 2000;
         } else {
             before.clear();
-            state->setText("Console ocupado ou incompatível. Para obter a lista, execute status e copie a resposta.");
+            state->setText("Console ocupado ou incompatível. Procurando registros locais da partida.");
         }
     }
     void showEvent(QShowEvent* e) override {
